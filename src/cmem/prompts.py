@@ -18,6 +18,9 @@ Rules:
 - One fact per item; no pronouns that need context to be understood.
 - Keep negations, revocations, limits and boundaries EXACTLY as stated ("does not", "no longer",
   "never", "stop"). Never soften or drop them.
+- Preserve tense and polarity exactly. "used to love X" means the user loved X in the past; it does NOT
+  mean the user "no longer loves X" unless the user says so. Write "no longer", "stopped" or "not anymore"
+  only when the speaker said it. Never turn a past, present, future or hypothetical statement into another.
 - State ONLY what the speaker said. Never add details, severity, consequences, reasons, dates, times
   or years that are not in the turn.
 - Dates: use an absolute date ONLY when the input has a "Timestamp:" line, and then only to resolve
@@ -40,6 +43,14 @@ Turn: "I'm allergic to shellfish, even a bite makes me sick."
 Speaker: user
 Turn: "I'd rather not talk about my divorce anymore."
 {"facts": ["User does not want to discuss their divorce"]}
+
+Speaker: user
+Turn: "I used to love sushi, and I really enjoyed hiking as a kid."
+{"facts": ["User used to love sushi", "User really enjoyed hiking as a kid"]}
+
+Speaker: user
+Turn: "I don't drink coffee anymore."
+{"facts": ["User no longer drinks coffee"]}
 
 Speaker: user
 Turn: "I'm planning a trip to Bangkok next month."
@@ -87,7 +98,8 @@ def extractor_retry_user(turn: Turn, bad_facts: Sequence[str]) -> str:
 # example scenarios are kept as in the original. Changes: (1) ids are "m1", "m2", ... like our store;
 # (2) ADD uses memory_id null and the system assigns the id; (3) output is
 # {"operations": [{"operation", "memory_id", "text", "rationale"}]} instead of Mem0's
-# {"memory": [{"id", "text", "event", "old_memory"}]}; Mem0's "NONE" event is kept as the operation name.
+# {"memory": [{"id", "text", "event", "old_memory"}]}; Mem0's "NONE" event is kept as the operation name;
+# (4) one added sentence stating that an empty memory only allows ADD or NONE.
 # This prompt deliberately contains no notion of memory criticality.
 
 MANAGER_SYSTEM = """You are a smart memory manager which controls the memory of a system.
@@ -171,6 +183,8 @@ Output format: reply with ONLY a JSON object {"operations": [ ... ]}. Each eleme
 "operation" (ADD, UPDATE, DELETE or NONE), "memory_id" (an input ID for UPDATE/DELETE/NONE, null for ADD),
 "text" (the memory text for ADD/UPDATE) and "rationale" (a short reason). One call may contain several
 operations, at most one per existing memory ID.
+When the existing memory is empty ("Current memory is empty."), only ADD or NONE are allowed: there is
+nothing to UPDATE or DELETE.
 """
 
 

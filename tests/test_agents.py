@@ -73,6 +73,24 @@ def test_extractor_without_timestamp_prompt_has_no_timestamp_line_and_forbids_da
     assert "never write a month name" in prompts.EXTRACTOR_SYSTEM
 
 
+def test_extractor_prompt_preserves_tense_and_polarity():
+    system = prompts.EXTRACTOR_SYSTEM
+    assert "Preserve tense and polarity exactly" in system
+    assert 'does NOT\n  mean the user "no longer loves X"' in system
+    # few-shot: "used to love" stays past tense, and does not turn into "no longer"
+    example = re.search(r'Turn: "I used to love sushi[^"]*"\n(\{.*\})', system)
+    assert example, "missing 'used to love' few-shot example"
+    assert "User used to love sushi" in example.group(1) and "no longer" not in example.group(1)
+    # and the genuine "no longer" case is also shown, so the model sees both polarities
+    assert '"User no longer drinks coffee"' in system
+
+
+def test_extractor_keeps_past_tense_fact_from_model_untouched():
+    llm = FakeLLM(queue=[{"facts": ["User used to love sushi"]}])
+    assert Extractor(llm).extract(Turn(user_id="u", text="I used to love sushi")) == ["User used to love sushi"]
+    assert "I used to love sushi" in llm.calls[0]["user"]
+
+
 def test_extractor_asks_to_rewrite_facts_with_invented_dates():
     llm = FakeLLM(queue=[
         {"facts": ["User plans to travel to Bangkok in June 2023", "User likes Thai food"]},
@@ -162,7 +180,8 @@ def test_manager_discards_irrelevant_fields():
 @pytest.mark.parametrize(
     "bad",
     [
-        mop("UPDATE", "m99", "x"),  # unknown id
+        mop("DELETE", "m99"),  # unknown id (DELETE is never converted)
+        mop("UPDATE", "m99", None),  # unknown id and no text: nothing to convert
         mop("DELETE", None),  # no id
         mop("UPDATE", "m1", "  "),  # no text
         mop("ADD", None, None),  # no text
@@ -175,6 +194,46 @@ def test_manager_skips_invalid_ops_individually(bad):
     assert [o.op for o in ops if o.op != OpType.NOOP] == [OpType.ADD, OpType.DELETE]  # valid ones survive
     noops = [o for o in ops if o.op == OpType.NOOP]
     assert len(noops) == 1 and noops[0].reason.startswith("invalid_output:")
+
+
+def test_manager_converts_update_with_unknown_id_to_add(caplog):
+    with caplog.at_level("INFO", logger="cmem.agents.manager"):
+        ops, _ = propose(batch(mop("UPDATE", "m99", "User lives in Berlin", "moved")))
+    assert [(o.op, o.memory_id, o.text) for o in ops] == [(OpType.ADD, None, "User lives in Berlin")]
+    assert "moved" in ops[0].reason and "converted UPDATE->ADD" in ops[0].reason
+    assert any("converted to ADD" in r.getMessage() for r in caplog.records)  # conversion is logged
+
+
+def test_manager_converts_update_to_add_when_memory_is_empty():
+    ops, _ = propose(batch(mop("UPDATE", None, "User has a dog")), similar=[])
+    assert [(o.op, o.text) for o in ops] == [(OpType.ADD, "User has a dog")]
+    assert "no existing memories" in ops[0].reason
+    ops, _ = propose(batch(mop("UPDATE", "m1", "x"), mop("DELETE", "m1")), similar=[])
+    assert [o.op for o in ops] == [OpType.ADD, OpType.NOOP]  # DELETE is still dropped as invalid
+    assert ops[1].reason.startswith("invalid_output:")
+
+
+def test_manager_converted_adds_still_deduplicated():
+    ops, _ = propose(batch(mop("UPDATE", "m98", "Same"), mop("UPDATE", "m99", "same")))
+    assert [o.op for o in ops] == [OpType.ADD, OpType.NOOP] and "duplicates" in ops[1].reason
+
+
+def test_manager_update_with_identical_text_becomes_noop():
+    ops, _ = propose(batch(
+        mop("UPDATE", "m1", "  user LIVES   in paris "),  # whitespace/case only
+        mop("UPDATE", "m2", "User likes jazz and blues"),
+    ))
+    assert [o.op for o in ops] == [OpType.NOOP, OpType.UPDATE]
+    assert "identical" in ops[0].reason and ops[0].memory_id is None
+    assert (ops[1].memory_id, ops[1].text) == ("m2", "User likes jazz and blues")
+    ops, _ = propose(batch(mop("UPDATE", "m1", "User lives in Paris")))
+    assert len(ops) == 1 and ops[0].op == OpType.NOOP
+    ops, _ = propose(batch(mop("UPDATE", "m1", "User lives in Paris."), ))  # punctuation is a real difference
+    assert ops[0].op == OpType.UPDATE
+
+
+def test_manager_prompt_says_empty_memory_allows_only_add_or_none():
+    assert "only ADD or NONE are allowed" in prompts.MANAGER_SYSTEM
 
 
 def test_manager_rejects_repeat_target_and_duplicate_adds():

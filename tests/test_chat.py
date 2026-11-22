@@ -100,6 +100,26 @@ def test_retrieval_scores_recorded_for_update_and_delete_only():
     assert log[OpType.ADD].retrieval_score is None
 
 
+def test_update_on_empty_memory_is_stored_as_add():
+    """Run-2 failure: manager emitted UPDATE with no memories; the fact must not be lost."""
+    sys_ = make({EXTRACT: facts("User is allergic to peanuts"),
+                 MANAGE: ops(op("UPDATE", "m1", "User is allergic to peanuts"))})
+    res = sys_.ingest_turn("u", "x")
+    assert res.outcomes[0].operation.op == OpType.ADD and res.outcomes[0].applied
+    assert [r.text for r in sys_.store.list("u")] == ["User is allergic to peanuts"]
+
+
+def test_identical_update_never_reaches_the_store():
+    sys_ = make({EXTRACT: facts("User lives in Paris"),
+                 MANAGE: ops(op("UPDATE", "m1", "user lives in  Paris"))})
+    sys_.store.add("u", "User lives in Paris")
+    res = sys_.ingest_turn("u", "x")
+    assert [o.operation.op for o in res.outcomes] == [OpType.NOOP] and not res.outcomes[0].applied
+    rec = sys_.store.get("u", "m1")
+    assert rec.version == 1 and rec.text == "User lives in Paris"  # no version bump, no history row
+    assert len(sys_.store.history("u", "m1")) == 1
+
+
 def test_baseline_has_no_gate_protected_memory_gets_deleted():
     sys_ = make({EXTRACT: facts("User is no longer allergic"), MANAGE: ops(op("DELETE", "m1"))})
     sys_.store.add("u", "User is allergic to penicillin",

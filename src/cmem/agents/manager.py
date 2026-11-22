@@ -76,12 +76,14 @@ class MemoryManager:
         except LLMError as exc:
             logger.warning("manager failed, using NOOP: %s", exc)
             return [_noop(f"invalid_output: {exc}")]
-        ops = self._validate_batch(batch.operations, {m["id"] for m in similar})
+        ops = self._validate_batch(batch.operations, {m["id"]: m["text"] for m in similar})
         if not ops:
             ops = [_noop("no change")]
         return ops
 
-    def _validate_batch(self, raw_ops: list[Any], shown_ids: set[str]) -> list[ProposedOperation]:
+    def _validate_batch(self, raw_ops: list[Any], shown: dict[str, str]) -> list[ProposedOperation]:
+        """`shown` maps the ids of the memories shown to the manager to their current text."""
+        shown_ids = set(shown)
         ops: list[ProposedOperation] = []
         targeted: set[str] = set()
         added: set[str] = set()
@@ -93,6 +95,14 @@ class MemoryManager:
                 continue
             if item.operation == OpType.NOOP:
                 continue  # "NONE" entries just restate unchanged memories
+            if _is_unaddressable_update(item, shown_ids):
+                item = _update_to_add(item, shown_ids, i)
+            elif item.operation == OpType.UPDATE and item.memory_id in shown_ids and item.memory_id not in targeted:
+                if item.text and _norm(item.text) == _norm(shown[item.memory_id]):
+                    targeted.add(item.memory_id)
+                    logger.info("manager UPDATE #%d identical to %s; converted to NOOP", i, item.memory_id)
+                    ops.append(_noop(f"update identical to current text of {item.memory_id}: no change"))
+                    continue
             problem = _problem(item, shown_ids, targeted, added)
             if problem:
                 logger.warning("skipping invalid manager op #%d (%s): %s", i, problem, item)
@@ -112,6 +122,33 @@ class MemoryManager:
                 )
             )
         return ops
+
+
+def _norm(text: str) -> str:
+    """Whitespace/case normalisation used to detect no-op updates."""
+    return " ".join(text.split()).casefold()
+
+
+def _is_unaddressable_update(item: ManagerOp, shown_ids: set[str]) -> bool:
+    """UPDATE whose target does not exist (or there is nothing to update) but which carries new text."""
+    return (
+        item.operation == OpType.UPDATE
+        and item.memory_id not in shown_ids
+        and bool(item.text and item.text.strip())
+    )
+
+
+def _update_to_add(item: ManagerOp, shown_ids: set[str], index: int) -> ManagerOp:
+    why = "no existing memories" if not shown_ids else f"memory_id {item.memory_id!r} is not one of the shown ids"
+    logger.info("manager UPDATE #%d converted to ADD (%s): %s", index, why, item.text)
+    note = f"[converted UPDATE->ADD: {why}]"
+    return item.model_copy(
+        update={
+            "operation": OpType.ADD,
+            "memory_id": None,
+            "rationale": f"{item.rationale} {note}".strip(),
+        }
+    )
 
 
 def _problem(item: ManagerOp, shown_ids: set[str], targeted: set[str], added: set[str]) -> Optional[str]:
