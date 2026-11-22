@@ -1,0 +1,55 @@
+# Default configuration. Precedence: defaults < this YAML < env vars (CMEM__SECTION__KEY) < explicit overrides.
+
+llm:
+  provider: ollama              # "ollama" or "openai_compat" (OpenAI / Groq / Gemini via OpenAI-compatible API)
+  model: qwen2.5:3b             # model name passed to the provider
+  base_url: http://localhost:11434  # Ollama host, or API base URL for openai_compat (e.g. https://api.openai.com/v1)
+  api_key_env: OPENAI_API_KEY   # NAME of the env var holding the API key (openai_compat); the key itself is never stored in config
+  temperature: 0.0              # sampling temperature; 0 for deterministic runs
+  seed: 42                      # fixed seed for reproducibility
+  max_tokens: 512               # max tokens generated per call
+  timeout_s: 120.0              # per-request timeout in seconds
+  max_retries: 3                # retries with exponential backoff on transient errors
+  retry_backoff_s: 1.0          # base backoff delay in seconds
+  cache_enabled: true           # cache LLM responses in SQLite
+  cache_path: data/llm_cache.sqlite  # location of the response cache
+
+embeddings:
+  provider: hashing             # "hashing" (no deps), "sentence_transformer", or "ollama"
+  model: sentence-transformers/all-MiniLM-L6-v2  # model name (ignored by hashing)
+  dim: 512                      # embedding dimension (used by hashing)
+  base_url: http://localhost:11434  # Ollama host (used by ollama provider)
+  device: null                  # "cpu", "cuda" or null for auto (sentence_transformer)
+
+store:
+  path: data/cmem.sqlite        # SQLite file holding memories, history and audit log
+
+pipeline:
+  use_extractor: true           # extract atomic facts from turns; false = passthrough (turn text is the fact)
+  manager_top_k: 5              # similar memories shown to the Memory Manager per fact
+  answer_top_k: 30              # memories retrieved for the Answer Agent
+  answer_mode: benchmark        # "benchmark" = short answers, "I don't know" without evidence (LoCoMo); "chat" = helpful, may use general knowledge (cmem chat forces this)
+  distill: true               # Answer Agent selects relevant memories before answering (memory distillation)
+
+classifier:
+  type: keyword                 # "keyword", "llm" or "transformer"
+  model_path: models/classifier # directory of the fine-tuned classifier (transformer type)
+  base_model: microsoft/deberta-v3-small  # encoder to fine-tune
+  device: null                  # "cpu", "cuda" or null for auto
+
+gate:
+  enabled: true                 # master switch; false = baseline pipeline without gate
+  protected_labels:             # labels that are protected from agent DELETE/UPDATE
+    - medical_safety
+    - privacy_boundary
+    - revoked_preference
+  guarded_ops:                  # operations the gate intercepts
+    - DELETE
+    - UPDATE
+  min_confidence: 0.5           # classifier confidence needed for a label to be protected
+  on_blocked_update: block      # "block" (drop op) or "preserve_append" (keep memory, ADD new info separately)
+
+api:
+  host: 127.0.0.1               # bind address for the FastAPI service
+  port: 8000                    # bind port
+  auth_token: null              # bearer token for user/admin requests that bypass the gate; null disables bypass

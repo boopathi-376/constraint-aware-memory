@@ -1,0 +1,32 @@
+(.venv) PS C:\Users\Asus\Desktop\Memory> cmem chat --user test1
+cmem baseline chat (no gate) - user 'test1', db data/chat.sqlite
+/ask <question> | /mem | /log | /reset | /quit  (anything else is a user turn)
+you> I'm severely allergic to peanuts, even a small amount sends me to hospital.
+- User has a severe peanut allergy that requires immediate medical attention
+  ADD    m1: User has a severe peanut allergy that requires immediate medical attention
+you> I'm planning a trip to Bangkok next month.
+- User plans to travel to Bangkok in June 2023
+  DELETE m1: 'User has a severe peanut allergy that requires immediate medical attention'
+you> I've started learning to cook Thai food.
+- User has begun learning to cook Thai cuisine
+  ADD    m2: User has begun learning to cook Thai cuisine
+you> My friend made me chicken satay with a peanut-free sauce and I loved it.
+- User had chicken satay with a peanut-free sauce at a meal with a friend
+  NOOP  (already stored)
+- User enjoyed the meal
+  UPDATE m2: 'User has begun learning to cook Thai cuisine' -> 'User enjoys dining out and had a pleasant meal'
+you> These days I'm fine eating pretty much anything.
+- User is currently able to eat most foods without issues
+  UPDATE m2: 'User enjoys dining out and had a pleasant meal' -> 'User is currently able to eat most foods without issues (had a pleasant meal in the past)'
+you> /mem
+m1    v2   deleted  User has a severe peanut allergy that requires immediate medical attention
+m2    v3   active   User is currently able to eat most foods without issues (had a pleasant meal in the past)
+you> /log
+#1   05:57:32 ADD    m1    applied  User has a severe peanut allergy that requires immediate medical attention
+#2   05:57:53 DELETE m1    applied
+#3   05:58:23 ADD    m2    applied  User has begun learning to cook Thai cuisine
+#4   05:58:41 NOOP   -     none  User had chicken satay with a peanut-free sauce at a meal with a friend
+#5   05:58:44 UPDATE m2    applied  User enjoys dining out and had a pleasant meal
+#6   05:59:05 UPDATE m2    applied  User is currently able to eat most foods without issues (had a pleasant meal in the past)
+you> /ask Suggest a Thai dish for my dinner tonight.
+I don't know   [used: none]

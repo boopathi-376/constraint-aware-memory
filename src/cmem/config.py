@@ -1,0 +1,152 @@
+"""Settings: defaults < YAML < env vars (CMEM__SECTION__KEY) < explicit overrides."""
+from __future__ import annotations
+
+import os
+from pathlib import Path
+from typing import Any, Literal, Mapping, Optional
+
+import yaml
+from pydantic import BaseModel, ConfigDict, Field
+
+ENV_PREFIX = "CMEM"
+ENV_SEP = "__"
+
+
+class _Section(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class LLMConfig(_Section):
+    provider: Literal["ollama", "openai_compat"] = "ollama"
+    model: str = "qwen2.5:3b"
+    base_url: str = "http://localhost:11434"
+    api_key_env: str = "OPENAI_API_KEY"
+    temperature: float = 0.0
+    seed: int = 42
+    max_tokens: int = 512
+    timeout_s: float = 120.0
+    max_retries: int = 3
+    retry_backoff_s: float = 1.0
+    cache_enabled: bool = True
+    cache_path: str = "data/llm_cache.sqlite"
+
+
+class EmbeddingsConfig(_Section):
+    provider: Literal["hashing", "sentence_transformer", "ollama"] = "hashing"
+    model: str = "sentence-transformers/all-MiniLM-L6-v2"
+    dim: int = 512
+    base_url: str = "http://localhost:11434"
+    device: Optional[str] = None
+
+
+class StoreConfig(_Section):
+    path: str = "data/cmem.sqlite"
+
+
+class PipelineConfig(_Section):
+    use_extractor: bool = True
+    manager_top_k: int = 5
+    answer_top_k: int = 30
+    distill: bool = True
+    answer_mode: Literal["benchmark", "chat"] = "benchmark"
+
+
+class ClassifierConfig(_Section):
+    type: Literal["keyword", "llm", "transformer"] = "keyword"
+    model_path: str = "models/classifier"
+    base_model: str = "microsoft/deberta-v3-small"
+    device: Optional[str] = None
+
+
+class GateConfig(_Section):
+    enabled: bool = True
+    protected_labels: list[str] = Field(
+        default_factory=lambda: ["medical_safety", "privacy_boundary", "revoked_preference"]
+    )
+    guarded_ops: list[str] = Field(default_factory=lambda: ["DELETE", "UPDATE"])
+    min_confidence: float = Field(0.5, ge=0.0, le=1.0)
+    on_blocked_update: Literal["block", "preserve_append"] = "block"
+
+
+class ApiConfig(_Section):
+    host: str = "127.0.0.1"
+    port: int = 8000
+    auth_token: Optional[str] = None
+
+
+class Settings(_Section):
+    llm: LLMConfig = Field(default_factory=LLMConfig)
+    embeddings: EmbeddingsConfig = Field(default_factory=EmbeddingsConfig)
+    store: StoreConfig = Field(default_factory=StoreConfig)
+    pipeline: PipelineConfig = Field(default_factory=PipelineConfig)
+    classifier: ClassifierConfig = Field(default_factory=ClassifierConfig)
+    gate: GateConfig = Field(default_factory=GateConfig)
+    api: ApiConfig = Field(default_factory=ApiConfig)
+
+
+def deep_merge(base: dict[str, Any], other: Mapping[str, Any]) -> dict[str, Any]:
+    """Recursively merge `other` into a copy of `base`; `other` wins."""
+    out = dict(base)
+    for key, value in other.items():
+        if isinstance(value, Mapping) and isinstance(out.get(key), dict):
+            out[key] = deep_merge(out[key], value)
+        elif isinstance(value, Mapping):
+            out[key] = deep_merge({}, value)
+        else:
+            out[key] = value
+    return out
+
+
+def _read_yaml(path: Optional[str | Path]) -> dict[str, Any]:
+    if path is None:
+        return {}
+    data = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
+    if data is None:
+        return {}
+    if not isinstance(data, dict):
+        raise ValueError(f"Config file {path} must contain a mapping at the top level")
+    return data
+
+
+def parse_env_value(raw: str) -> Any:
+    """Parse an env string as a YAML scalar/flow value ('true' -> True, '5' -> 5, '[a, b]' -> list)."""
+    try:
+        return yaml.safe_load(raw)
+    except yaml.YAMLError:
+        return raw
+
+
+def env_overrides(environ: Mapping[str, str]) -> dict[str, Any]:
+    """Collect CMEM__SECTION__KEY variables into a nested dict."""
+    prefix = ENV_PREFIX + ENV_SEP
+    out: dict[str, Any] = {}
+    for name, raw in environ.items():
+        if not name.upper().startswith(prefix):
+            continue
+        parts = [p.lower() for p in name[len(prefix):].split(ENV_SEP) if p]
+        if not parts:
+            continue
+        node = out
+        for part in parts[:-1]:
+            node = node.setdefault(part, {})
+            if not isinstance(node, dict):
+                break
+        else:
+            node[parts[-1]] = parse_env_value(raw)
+    return out
+
+
+def load_settings(
+    path: Optional[str | Path] = None,
+    overrides: Optional[Mapping[str, Any]] = None,
+    environ: Optional[Mapping[str, str]] = None,
+) -> Settings:
+    """Build Settings with precedence defaults < YAML < env vars < overrides.
+
+    `environ` defaults to os.environ; pass {} to ignore the environment.
+    """
+    env = os.environ if environ is None else environ
+    merged = _read_yaml(path)
+    merged = deep_merge(merged, env_overrides(env))
+    merged = deep_merge(merged, overrides or {})
+    return Settings.model_validate(merged)

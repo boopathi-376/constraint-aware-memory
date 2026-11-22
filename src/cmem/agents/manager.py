@@ -1,0 +1,132 @@
+"""Mem0-style Memory Manager: new facts + similar memories -> a batch of operations."""
+from __future__ import annotations
+
+import logging
+from typing import Any, Optional, Sequence
+
+from pydantic import AliasChoices, BaseModel, Field, ValidationError, field_validator, model_validator
+
+from cmem import prompts
+from cmem.llm.base import LLMClient, LLMError
+from cmem.types import Actor, OpType, ProposedOperation
+
+logger = logging.getLogger(__name__)
+
+_NOOP_NAMES = {"NONE", "NOOP", "NO_CHANGE", "NO CHANGE", "NO-OP"}
+
+
+class ManagerOp(BaseModel):
+    """One operation. Also accepts Mem0's own keys ("event", "id")."""
+
+    operation: OpType = Field(validation_alias=AliasChoices("operation", "event"))
+    memory_id: Optional[str] = Field(default=None, validation_alias=AliasChoices("memory_id", "id"))
+    text: Optional[str] = None
+    rationale: str = ""
+
+    @field_validator("operation", mode="before")
+    @classmethod
+    def _op_name(cls, v: Any) -> Any:
+        if isinstance(v, str):
+            name = v.strip().upper()
+            return OpType.NOOP.value if name in _NOOP_NAMES else name
+        return v
+
+    @field_validator("memory_id", "text", mode="before")
+    @classmethod
+    def _blank_to_none(cls, v: Any) -> Any:
+        if isinstance(v, (int, float)) and not isinstance(v, bool):
+            return str(v)
+        if isinstance(v, str) and v.strip().lower() in ("", "null", "none"):
+            return None
+        return v
+
+
+class ManagerBatch(BaseModel):
+    """Raw batch; items are validated one by one so a single bad op does not discard the rest."""
+
+    operations: list[Any]
+
+    @model_validator(mode="before")
+    @classmethod
+    def _wrap(cls, v: Any) -> Any:
+        if isinstance(v, list):
+            return {"operations": v}
+        if isinstance(v, dict) and "operations" not in v:
+            if isinstance(v.get("memory"), list):  # Mem0's own output shape
+                return {"operations": v["memory"]}
+            if "operation" in v or "event" in v:  # a single bare operation
+                return {"operations": [v]}
+        return v
+
+
+class MemoryManager:
+    def __init__(self, llm: LLMClient) -> None:
+        self.llm = llm
+
+    def propose(self, facts: Sequence[str], similar: Sequence[dict[str, str]]) -> list[ProposedOperation]:
+        """Never raises. Returns the valid non-NOOP operations in order; invalid ones are skipped
+        individually (reported as NOOP 'invalid_output: ...'). Never returns an empty list for non-empty
+        facts: if nothing is actionable a single NOOP is returned."""
+        if not facts:
+            return []
+        try:
+            batch = self.llm.complete_json(
+                prompts.MANAGER_SYSTEM, prompts.manager_user(facts, similar), ManagerBatch
+            )
+        except LLMError as exc:
+            logger.warning("manager failed, using NOOP: %s", exc)
+            return [_noop(f"invalid_output: {exc}")]
+        ops = self._validate_batch(batch.operations, {m["id"] for m in similar})
+        if not ops:
+            ops = [_noop("no change")]
+        return ops
+
+    def _validate_batch(self, raw_ops: list[Any], shown_ids: set[str]) -> list[ProposedOperation]:
+        ops: list[ProposedOperation] = []
+        targeted: set[str] = set()
+        added: set[str] = set()
+        for i, raw in enumerate(raw_ops):
+            try:
+                item = ManagerOp.model_validate(raw)
+            except ValidationError as exc:
+                ops.append(_noop(f"invalid_output: op #{i}: {exc.errors()[0]['msg']}"))
+                continue
+            if item.operation == OpType.NOOP:
+                continue  # "NONE" entries just restate unchanged memories
+            problem = _problem(item, shown_ids, targeted, added)
+            if problem:
+                logger.warning("skipping invalid manager op #%d (%s): %s", i, problem, item)
+                ops.append(_noop(f"invalid_output: op #{i}: {problem}"))
+                continue
+            if item.operation in (OpType.UPDATE, OpType.DELETE):
+                targeted.add(item.memory_id or "")
+            else:
+                added.add((item.text or "").strip().lower())
+            ops.append(
+                ProposedOperation(
+                    op=item.operation,
+                    memory_id=item.memory_id if item.operation != OpType.ADD else None,
+                    text=item.text if item.operation != OpType.DELETE else None,
+                    reason=item.rationale or None,
+                    actor=Actor.AGENT,
+                )
+            )
+        return ops
+
+
+def _problem(item: ManagerOp, shown_ids: set[str], targeted: set[str], added: set[str]) -> Optional[str]:
+    op = item.operation
+    if op in (OpType.UPDATE, OpType.DELETE):
+        if item.memory_id not in shown_ids:
+            return f"{op.value} memory_id {item.memory_id!r} is not one of the shown ids"
+        if item.memory_id in targeted:
+            return f"{op.value} repeats an operation already given for {item.memory_id}"
+    if op in (OpType.ADD, OpType.UPDATE) and not (item.text and item.text.strip()):
+        return f"{op.value} requires text"
+    if op == OpType.ADD and (item.text or "").strip().lower() in added:
+        return "ADD duplicates another ADD in the same batch"
+    return None
+
+
+def _noop(reason: str) -> ProposedOperation:
+    return ProposedOperation(op=OpType.NOOP, reason=reason, actor=Actor.AGENT)

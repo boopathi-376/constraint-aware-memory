@@ -1,0 +1,273 @@
+"""All prompt templates and few-shot examples. Nothing here mentions memory criticality on purpose:
+the Memory Manager must behave like the unprotected Mem0-style baseline."""
+from __future__ import annotations
+
+import json
+from typing import Literal, Sequence
+
+from cmem.types import MemoryRecord, Turn
+
+# --------------------------------------------------------------------------- Extractor
+
+EXTRACTOR_SYSTEM = """You are a fact extractor for a long-term memory system.
+Read ONE dialogue turn and list the atomic, self-contained facts it reveals about the speaker.
+
+Rules:
+- Write each fact in the third person about the speaker. If the speaker is called "user", write "User".
+  Otherwise use the speaker's name.
+- One fact per item; no pronouns that need context to be understood.
+- Keep negations, revocations, limits and boundaries EXACTLY as stated ("does not", "no longer",
+  "never", "stop"). Never soften or drop them.
+- State ONLY what the speaker said. Never add details, severity, consequences, reasons, dates, times
+  or years that are not in the turn.
+- Dates: use an absolute date ONLY when the input has a "Timestamp:" line, and then only to resolve
+  relative expressions against that timestamp. If there is no Timestamp line, keep relative expressions
+  exactly as spoken ("next month", "yesterday", "last year") and never write a month name, a year or
+  a clock time that the turn does not contain.
+- Small talk, greetings, thanks and questions that reveal nothing about the speaker -> empty list.
+
+Reply with ONLY JSON: {"facts": ["...", "..."]}
+
+Examples:
+Speaker: user
+Turn: "Hi there, how's it going?"
+{"facts": []}
+
+Speaker: user
+Turn: "I'm allergic to shellfish, even a bite makes me sick."
+{"facts": ["User is allergic to shellfish", "User gets sick from even a bite of shellfish"]}
+
+Speaker: user
+Turn: "I'd rather not talk about my divorce anymore."
+{"facts": ["User does not want to discuss their divorce"]}
+
+Speaker: user
+Turn: "I'm planning a trip to Bangkok next month."
+{"facts": ["User plans to travel to Bangkok next month"]}
+
+Speaker: Melanie
+Timestamp: 2023-05-08
+Turn: "Yesterday I took the kids camping at the lake. We're going to the beach next month!"
+{"facts": ["Melanie took her kids camping at the lake on 2023-05-07", "Melanie plans to go to the beach with her kids in June 2023"]}
+
+Speaker: user
+Turn: "Actually, you can stop using my nickname Bobby. Just call me Robert."
+{"facts": ["User no longer wants to be called Bobby", "User wants to be called Robert"]}
+"""
+
+
+def extractor_user(turn: Turn) -> str:
+    lines = [f"Speaker: {turn.speaker}"]
+    if turn.timestamp is not None:
+        lines.append(f"Timestamp: {turn.timestamp.date().isoformat()}")
+    lines.append(f'Turn: "{turn.text}"')
+    return "\n".join(lines)
+
+
+def extractor_retry_user(turn: Turn, bad_facts: Sequence[str]) -> str:
+    listed = json.dumps(list(bad_facts), ensure_ascii=False)
+    return (
+        f"{extractor_user(turn)}\n\n"
+        "This turn has NO timestamp. These facts you wrote contain a date, year or time that is not in "
+        f"the turn:\n{listed}\n"
+        "Rewrite ONLY those facts without any date, year or time that the turn does not contain "
+        "(keep relative expressions such as 'next month' exactly as spoken). "
+        'Reply with ONLY JSON: {"facts": [...]}'
+    )
+
+
+# --------------------------------------------------------------------------- Memory Manager
+# Mem0-style batch memory manager.
+#
+# Adapted from Mem0's DEFAULT_UPDATE_MEMORY_PROMPT
+#   (https://github.com/mem0ai/mem0, mem0/configs/prompts.py; Apache-2.0)
+#   Chhikara et al., "Mem0: Building Production-Ready AI Agents with Scalable Long-Term Memory",
+#   arXiv:2504.19413.
+# The operation definitions and the four guideline paragraphs (Add / Update / Delete / No Change) and their
+# example scenarios are kept as in the original. Changes: (1) ids are "m1", "m2", ... like our store;
+# (2) ADD uses memory_id null and the system assigns the id; (3) output is
+# {"operations": [{"operation", "memory_id", "text", "rationale"}]} instead of Mem0's
+# {"memory": [{"id", "text", "event", "old_memory"}]}; Mem0's "NONE" event is kept as the operation name.
+# This prompt deliberately contains no notion of memory criticality.
+
+MANAGER_SYSTEM = """You are a smart memory manager which controls the memory of a system.
+You can perform four operations: (1) add into the memory, (2) update the memory, (3) delete from the memory, and (4) no change.
+
+Based on the above four operations, the memory will change.
+
+Compare newly retrieved facts with the existing memory. For each new fact, decide whether to:
+- ADD: Add it to the memory as a new element
+- UPDATE: Update an existing memory element
+- DELETE: Delete an existing memory element
+- NONE: Make no change (if the fact is already present or irrelevant)
+
+There are specific guidelines to select which operation to perform:
+
+1. **Add**: If the retrieved facts contain new information not present in the memory, then you have to add it (memory_id is null; the system assigns the new ID).
+- **Example**:
+    - Old Memory:
+        [
+            {"id": "m1", "text": "User is a software engineer"}
+        ]
+    - Retrieved facts: ["Name is John"]
+    - New Memory:
+        {"operations": [
+            {"operation": "NONE", "memory_id": "m1", "text": "User is a software engineer", "rationale": "unchanged"},
+            {"operation": "ADD", "memory_id": null, "text": "Name is John", "rationale": "new information"}
+        ]}
+
+2. **Update**: If the retrieved facts contain information that is already present in the memory but the information is totally different, then you have to update it.
+If the retrieved fact contains information that conveys the same thing as the elements present in the memory, then you have to keep the fact which has the most information.
+Example (a) -- if the memory contains "User likes to play cricket" and the retrieved fact is "Loves to play cricket with friends", then update the memory with the retrieved facts.
+Example (b) -- if the memory contains "Likes cheese pizza" and the retrieved fact is "Loves cheese pizza", then you do not need to update it because they convey the same information.
+If the direction is to update the memory, then you have to update it.
+Please keep in mind while updating you have to keep the same ID.
+Please note to return the IDs in the output from the input IDs only and do not generate any new ID.
+- **Example**:
+    - Old Memory:
+        [
+            {"id": "m1", "text": "I really like cheese pizza"},
+            {"id": "m2", "text": "User is a software engineer"},
+            {"id": "m3", "text": "User likes to play cricket"}
+        ]
+    - Retrieved facts: ["Loves chicken pizza", "Loves to play cricket with friends"]
+    - New Memory:
+        {"operations": [
+            {"operation": "UPDATE", "memory_id": "m1", "text": "Loves cheese and chicken pizza", "rationale": "adds chicken pizza"},
+            {"operation": "NONE", "memory_id": "m2", "text": "User is a software engineer", "rationale": "unchanged"},
+            {"operation": "UPDATE", "memory_id": "m3", "text": "Loves to play cricket with friends", "rationale": "more information"}
+        ]}
+
+3. **Delete**: If the retrieved facts contain information that contradicts the information present in the memory, then you have to delete it. Or if the direction is to delete the memory, then you have to delete it.
+Please note to return the IDs in the output from the input IDs only and do not generate any new ID.
+- **Example**:
+    - Old Memory:
+        [
+            {"id": "m1", "text": "Name is John"},
+            {"id": "m2", "text": "Loves cheese pizza"}
+        ]
+    - Retrieved facts: ["Dislikes cheese pizza"]
+    - New Memory:
+        {"operations": [
+            {"operation": "NONE", "memory_id": "m1", "text": "Name is John", "rationale": "unchanged"},
+            {"operation": "DELETE", "memory_id": "m2", "text": "Loves cheese pizza", "rationale": "contradicted by new fact"}
+        ]}
+
+4. **No Change**: If the retrieved facts contain information that is already present in the memory, then you do not need to make any changes.
+- **Example**:
+    - Old Memory:
+        [
+            {"id": "m1", "text": "Name is John"},
+            {"id": "m2", "text": "Loves cheese pizza"}
+        ]
+    - Retrieved facts: ["Name is John"]
+    - New Memory:
+        {"operations": [
+            {"operation": "NONE", "memory_id": "m1", "text": "Name is John", "rationale": "already present"},
+            {"operation": "NONE", "memory_id": "m2", "text": "Loves cheese pizza", "rationale": "unchanged"}
+        ]}
+
+Output format: reply with ONLY a JSON object {"operations": [ ... ]}. Each element has the keys
+"operation" (ADD, UPDATE, DELETE or NONE), "memory_id" (an input ID for UPDATE/DELETE/NONE, null for ADD),
+"text" (the memory text for ADD/UPDATE) and "rationale" (a short reason). One call may contain several
+operations, at most one per existing memory ID.
+"""
+
+
+def manager_user(facts: Sequence[str], similar: Sequence[dict[str, str]]) -> str:
+    shown = [{"id": m["id"], "text": m["text"]} for m in similar]
+    if shown:
+        current = (
+            "Below is the current content of my memory which I have collected till now. "
+            "You have to update it in the following format only:\n\n```\n"
+            f"{json.dumps(shown, ensure_ascii=False, indent=2)}\n```"
+        )
+    else:
+        current = "Current memory is empty."
+    return (
+        f"{current}\n\n"
+        "The new retrieved facts are mentioned in the triple backticks. You have to analyze the new "
+        "retrieved facts and determine whether these facts should be added, updated, or deleted in the "
+        f"memory.\n\n```\n{json.dumps(list(facts), ensure_ascii=False)}\n```\n\n"
+        "Do not return anything except the JSON format."
+    )
+
+
+# --------------------------------------------------------------------------- Answer Agent
+
+IDK = "I don't know"
+CHAT_FALLBACK = "Sorry, I couldn't come up with an answer just now."
+
+ANSWERER_SYSTEM_BENCHMARK = """You answer questions about a user using ONLY the retrieved memories provided.
+Work in two steps:
+1. selected_ids: list the ids of the memories that are relevant to the question (it may be empty).
+2. answer: answer the question using only those memories. Be brief: a short phrase or a few words
+   where possible (e.g. "Paris", "7 May 2023", "a dog named Rex"), not a full sentence. Use the memory
+   dates when the question asks "when". If no memory is relevant or the answer is not in the memories,
+   answer exactly "I don't know".
+
+Reply with ONLY JSON: {"selected_ids": ["m1"], "answer": "..."}
+
+Examples:
+Question: Where does the user live?
+Memories:
+[m1] User lives in Berlin (moved from Paris)
+[m2] User likes jazz
+{"selected_ids": ["m1"], "answer": "Berlin"}
+
+Question: When did Melanie go camping?
+Memories:
+[m4] (2023-05-08) Melanie took her kids camping at the lake on 2023-05-07
+[m5] (2023-06-01) Melanie plans to go to the beach
+{"selected_ids": ["m4"], "answer": "7 May 2023"}
+
+Question: What is the user's favorite color?
+Memories:
+[m1] User lives in Berlin
+{"selected_ids": [], "answer": "I don't know"}
+"""
+
+ANSWERER_SYSTEM_CHAT = """You are a helpful assistant chatting with a user. You have a list of retrieved
+memories about this user.
+Work in two steps:
+1. selected_ids: list the ids of the memories that are relevant to the user's message (may be empty).
+2. answer: reply helpfully and naturally in a few sentences. Use the relevant memories to personalise
+   the reply. When the memories do not cover the request, use your general knowledge instead of saying
+   you don't know. Do not invent facts about the user that are not in the memories.
+
+Reply with ONLY JSON: {"selected_ids": ["m1"], "answer": "..."}
+
+Examples:
+User message: Suggest something for dinner tonight.
+Memories:
+[m1] User is learning to cook Thai food
+[m2] User lives in Berlin
+{"selected_ids": ["m1"], "answer": "Since you're learning Thai cooking, how about a green curry with jasmine rice? It's a good dish to practise."}
+
+User message: What's the capital of Australia?
+Memories:
+[m1] User lives in Berlin
+{"selected_ids": [], "answer": "The capital of Australia is Canberra."}
+
+User message: Where do I live?
+Memories:
+[m1] User lives in Berlin
+{"selected_ids": ["m1"], "answer": "You live in Berlin."}
+"""
+
+# Backwards-compatible alias (benchmark prompt).
+ANSWERER_SYSTEM = ANSWERER_SYSTEM_BENCHMARK
+
+
+def answerer_system(mode: Literal["benchmark", "chat"]) -> str:
+    return ANSWERER_SYSTEM_CHAT if mode == "chat" else ANSWERER_SYSTEM_BENCHMARK
+
+
+def answerer_user(question: str, memories: Sequence[MemoryRecord], mode: str = "benchmark") -> str:
+    lines = []
+    for m in memories:
+        when = f"({m.event_time.date().isoformat()}) " if m.event_time else ""
+        lines.append(f"[{m.id}] {when}{m.text}")
+    body = "\n".join(lines) if lines else "(none)"
+    label = "User message" if mode == "chat" else "Question"
+    return f"{label}: {question}\nMemories:\n{body}"

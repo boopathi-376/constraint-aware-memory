@@ -1,0 +1,229 @@
+"""LLM client base: JSON extraction, response cache, retries, validated JSON completion."""
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import re
+import sqlite3
+import threading
+import time
+from abc import ABC, abstractmethod
+from pathlib import Path
+from typing import Any, Callable, Optional, TypeVar
+
+from pydantic import BaseModel, ValidationError
+
+logger = logging.getLogger(__name__)
+
+Messages = list[dict[str, str]]
+T = TypeVar("T", bound=BaseModel)
+
+
+class LLMError(Exception):
+    """Permanent LLM failure (bad request, missing model, ...). Never retried."""
+
+
+class LLMOutputError(LLMError):
+    """The model answered, but the output was not valid JSON / did not match the schema."""
+
+
+# --------------------------------------------------------------------------- JSON extraction
+
+_FENCE_RE = re.compile(r"```(?:json|JSON)?\s*(.*?)```", re.DOTALL)
+
+
+def _scan_for_json(text: str) -> Optional[Any]:
+    decoder = json.JSONDecoder()
+    for i, ch in enumerate(text):
+        if ch in "{[":
+            try:
+                obj, _ = decoder.raw_decode(text[i:])
+            except ValueError:
+                continue
+            if isinstance(obj, (dict, list)):
+                return obj
+    return None
+
+
+def extract_json(text: str) -> Any:
+    """Parse the first JSON object/array in `text`, tolerating ```json fences and surrounding prose."""
+    if text is None or not text.strip():
+        raise LLMOutputError("empty model output")
+    stripped = text.strip()
+    try:
+        obj = json.loads(stripped)
+        if isinstance(obj, (dict, list)):
+            return obj
+    except ValueError:
+        pass
+    for block in _FENCE_RE.findall(text):
+        found = _scan_for_json(block)
+        if found is not None:
+            return found
+    found = _scan_for_json(text)
+    if found is not None:
+        return found
+    raise LLMOutputError(f"no JSON object found in model output: {stripped[:200]!r}")
+
+
+# --------------------------------------------------------------------------- cache
+
+
+class ResponseCache:
+    """Thread-safe SQLite cache of LLM responses."""
+
+    def __init__(self, path: str | Path = ":memory:") -> None:
+        if str(path) != ":memory:":
+            Path(path).parent.mkdir(parents=True, exist_ok=True)
+        self._conn = sqlite3.connect(str(path), check_same_thread=False)
+        self._lock = threading.Lock()
+        with self._lock, self._conn:
+            self._conn.execute(
+                "CREATE TABLE IF NOT EXISTS llm_cache (key TEXT PRIMARY KEY, response TEXT NOT NULL)"
+            )
+
+    @staticmethod
+    def make_key(
+        provider: str,
+        model: str,
+        messages: Messages,
+        json_mode: bool,
+        temperature: float,
+        seed: Optional[int],
+    ) -> str:
+        payload = json.dumps(
+            [provider, model, messages, json_mode, temperature, seed],
+            sort_keys=True,
+            ensure_ascii=False,
+        )
+        return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+    def get(self, key: str) -> Optional[str]:
+        with self._lock:
+            row = self._conn.execute("SELECT response FROM llm_cache WHERE key=?", (key,)).fetchone()
+        return row[0] if row else None
+
+    def put(self, key: str, response: str) -> None:
+        with self._lock, self._conn:
+            self._conn.execute(
+                "INSERT OR REPLACE INTO llm_cache (key, response) VALUES (?, ?)", (key, response)
+            )
+
+    def close(self) -> None:
+        with self._lock:
+            self._conn.close()
+
+
+# --------------------------------------------------------------------------- client
+
+
+class LLMClient(ABC):
+    provider: str = "base"
+
+    def __init__(
+        self,
+        model: str,
+        *,
+        temperature: float = 0.0,
+        seed: Optional[int] = 42,
+        max_tokens: int = 512,
+        max_retries: int = 3,
+        retry_backoff_s: float = 1.0,
+        cache: Optional[ResponseCache] = None,
+        sleep: Callable[[float], None] = time.sleep,
+    ) -> None:
+        self.model = model
+        self.temperature = temperature
+        self.seed = seed
+        self.max_tokens = max_tokens
+        self.max_retries = max_retries
+        self.retry_backoff_s = retry_backoff_s
+        self.cache = cache
+        self._sleep = sleep
+        self._stats_lock = threading.Lock()
+        self.stats: dict[str, int] = {
+            "calls": 0,
+            "cache_hits": 0,
+            "retries": 0,
+            "failures": 0,
+            "repairs": 0,
+        }
+
+    def _bump(self, name: str) -> None:
+        with self._stats_lock:
+            self.stats[name] += 1
+
+    @abstractmethod
+    def _complete(self, messages: Messages, json_mode: bool) -> str:
+        """One raw provider call. Raise LLMError for permanent failures, any other exception for transient."""
+
+    def complete(self, messages: Messages, json_mode: bool = False) -> str:
+        key = None
+        if self.cache is not None:
+            key = ResponseCache.make_key(
+                self.provider, self.model, messages, json_mode, self.temperature, self.seed
+            )
+            cached = self.cache.get(key)
+            if cached is not None:
+                self._bump("cache_hits")
+                return cached
+
+        last_exc: Optional[Exception] = None
+        for attempt in range(self.max_retries + 1):
+            try:
+                self._bump("calls")
+                text = self._complete(messages, json_mode)
+            except LLMError:
+                self._bump("failures")
+                raise
+            except Exception as exc:  # transient: network, 5xx, 429, ...
+                last_exc = exc
+                if attempt < self.max_retries:
+                    delay = self.retry_backoff_s * (2**attempt)
+                    logger.warning(
+                        "LLM call failed (%s: %s); retry %d/%d in %.1fs",
+                        type(exc).__name__, exc, attempt + 1, self.max_retries, delay,
+                    )
+                    self._bump("retries")
+                    self._sleep(delay)
+                continue
+            if self.cache is not None and key is not None:
+                self.cache.put(key, text)
+            return text
+
+        self._bump("failures")
+        raise LLMError(
+            f"LLM call failed after {self.max_retries + 1} attempts: {type(last_exc).__name__}: {last_exc}"
+        ) from last_exc
+
+    def complete_json(
+        self, system: str, user: str, schema: type[T], repair_attempts: int = 1
+    ) -> T:
+        """Ask for JSON, validate against `schema`; on failure send the error back for correction."""
+        messages: Messages = [
+            {"role": "system", "content": system},
+            {"role": "user", "content": user},
+        ]
+        last_error: Optional[Exception] = None
+        for attempt in range(repair_attempts + 1):
+            text = self.complete(messages, json_mode=True)
+            try:
+                return schema.model_validate(extract_json(text))
+            except (LLMOutputError, ValidationError) as exc:
+                last_error = exc
+                if attempt >= repair_attempts:
+                    break
+                self._bump("repairs")
+                logger.info("Invalid JSON from model, requesting repair: %s", exc)
+                messages = messages + [
+                    {"role": "assistant", "content": text},
+                    {
+                        "role": "user",
+                        "content": (
+                            f"Your previous reply was invalid: {exc}\n"
+                            "Reply again with ONLY corrected JSON that matches the required schema."
+                        ),
+                    },
+                ]
+        raise LLMOutputError(f"invalid model output after {repair_attempts + 1} attempt(s): {last_error}")
