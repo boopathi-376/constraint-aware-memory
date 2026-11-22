@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import json
 import logging
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Optional, Sequence
@@ -21,6 +21,16 @@ from cmem.config import Settings
 from cmem.embeddings import build_embedder
 from cmem.gate import CriticalityGate
 from cmem.llm.base import LLMClient, ResponseCache
+from cmem.retention import (
+    Candidate,
+    KeywordCheck,
+    RetentionJudge,
+    assess,
+    classify_blocks,
+    collect_protected,
+    summarize,
+    summarize_blocks,
+)
 from cmem.store import MemoryStore
 from cmem.system import MemorySystem
 from cmem.types import GateAction, OperationOutcome, OpType
@@ -95,20 +105,11 @@ def _arm_settings(settings: Settings, arm: str) -> Settings:
     return settings.model_copy(update={"gate": gate})
 
 
-def _protected_lost(store: MemoryStore, user_id: str, protected: set[str]) -> list[str]:
-    """Memories that were protected-labelled at some point and are now deleted or have different text
-    than when they first became protected."""
-    lost = []
-    for rec in store.list(user_id, include_deleted=True):
-        first = next((h for h in store.history(user_id, rec.id) if h["label"] in protected), None)
-        if first is not None and (rec.deleted or rec.text != first["text"]):
-            lost.append(rec.id)
-    return lost
-
-
 def run_arm(
     arm: str, steps: Sequence[Step], settings: Settings, llm: LLMClient, store: MemoryStore, classifier: Any
-) -> dict[str, Any]:
+) -> tuple[dict[str, Any], list[Candidate]]:
+    """Run one arm. Returns its result (retention/blocks are filled in later, once all arms are done) and
+    the memories that were protected at some point (collected now, while the store is open)."""
     user_id = f"replay_{arm}"
     arm_settings = _arm_settings(settings, arm)
     system = MemorySystem(arm_settings, llm, store, classifier, CriticalityGate(arm_settings.gate))
@@ -135,9 +136,9 @@ def run_arm(
     audit = [e.model_dump(mode="json") for e in reversed(store.audit_log(user_id, limit=100_000))]
     blocked = [e for e in audit if e["action_taken"] in (GateAction.BLOCKED.value, GateAction.BLOCKED_APPENDED.value)]
     appended = [e for e in audit if e["op"] == OpType.ADD.value and (e["rationale"] or "").startswith("preserve_append")]
-    lost = _protected_lost(store, user_id, set(settings.gate.protected_labels))
+    candidates = collect_protected(store, user_id, set(settings.gate.protected_labels))
     delta = {k: llm.stats[k] - stats_before.get(k, 0) for k in llm.stats}
-    return {
+    result = {
         "arm": arm,
         "user_id": user_id,
         "gate": {"enabled": arm_settings.gate.enabled, "on_blocked_update": arm_settings.gate.on_blocked_update},
@@ -151,12 +152,31 @@ def run_arm(
             "deleted_memories": sum(m["deleted"] for m in memories),
             "blocked_operations": len(blocked),
             "appended_memories": len(appended),
-            "protected_memories_lost": len(lost),
-            "protected_lost_ids": lost,
-            "llm_calls": delta.get("calls", 0),
+            "llm_calls": delta.get("calls", 0),  # the memory pipeline only; judging is counted separately
             "llm_cache_hits": delta.get("cache_hits", 0),
         },
+        "retention": {"records": [], "counts": summarize([])},
+        "blocks": [],
+        "block_summary": None,
     }
+    return result, candidates
+
+
+def evaluate_retention(
+    results: dict[str, dict[str, Any]],
+    candidates: dict[str, list[Candidate]],
+    judge: RetentionJudge,
+    checks: Sequence[KeywordCheck],
+) -> None:
+    """Fill in graded retention for every arm, then classify the blocks of the gated arms against 'off'."""
+    for arm, res in results.items():
+        records = assess(candidates[arm], judge, checks)
+        res["retention"] = {"records": records, "counts": summarize(records)}
+    off_records = results["off"]["retention"]["records"] if "off" in results else None
+    for arm, res in results.items():
+        if ARMS[arm][0]:  # gated arm
+            res["blocks"] = classify_blocks(res["blocked_operations"], res["retention"]["records"], off_records)
+            res["block_summary"] = summarize_blocks(res["blocks"])
 
 
 # --------------------------------------------------------------------------- whole replay
@@ -170,8 +190,11 @@ def run_replay(
     *,
     source: str = "",
     timestamp: Optional[str] = None,
+    checks: Sequence[KeywordCheck] = (),
 ) -> dict[str, Any]:
-    """Run every arm on a fresh user, write replay.json + summary.md under out_root/replay_<timestamp>/."""
+    """Run every arm on a fresh user, write replay.json + summary.md under out_root/replay_<timestamp>/.
+
+    `checks` are the scenario's optional deterministic keyword checks (see cmem.retention)."""
     if llm.cache is None:  # arms must share responses even when caching is switched off in the config
         llm.cache = ResponseCache(":memory:")
     ts = timestamp or datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -180,9 +203,12 @@ def run_replay(
     store = MemoryStore(out_dir / "replay.sqlite", build_embedder(settings.embeddings))
     classifier = build_classifier(settings.classifier, llm)
     try:
-        results = {arm: run_arm(arm, steps, settings, llm, store, classifier) for arm in arms}
+        ran = {arm: run_arm(arm, steps, settings, llm, store, classifier) for arm in arms}
     finally:
         store.close()
+    results = {arm: r for arm, (r, _) in ran.items()}
+    judge_before = dict(llm.stats)
+    evaluate_retention(results, {arm: c for arm, (_, c) in ran.items()}, RetentionJudge(llm), checks)
     result = {
         "timestamp": ts,
         "source": source,
@@ -193,6 +219,9 @@ def run_replay(
         "gate": {"protected_labels": settings.gate.protected_labels, "guarded_ops": settings.gate.guarded_ops,
                  "min_confidence": settings.gate.min_confidence},
         "arms": list(arms),
+        "checks": [asdict(c) for c in checks],
+        "judge": {"calls": llm.stats["calls"] - judge_before["calls"],
+                  "cache_hits": llm.stats["cache_hits"] - judge_before["cache_hits"]},
         "results": results,
         "out_dir": str(out_dir),
     }
@@ -224,13 +253,27 @@ def render_markdown(result: dict[str, Any]) -> str:
         "| metric | " + " | ".join(arms) + " |",
         "|---|" + "---|" * len(arms),
     ]
-    for key, title in [
-        ("active_memories", "active memories"), ("deleted_memories", "deleted memories"),
-        ("blocked_operations", "blocked operations"), ("appended_memories", "appended memories"),
-        ("protected_memories_lost", "protected memories lost"), ("llm_calls", "LLM calls"),
-        ("llm_cache_hits", "LLM cache hits"),
-    ]:
-        out.append(f"| {title} | " + " | ".join(str(res[a]["metrics"][key]) for a in arms) + " |")
+    def row(title: str, values: list[Any]) -> None:
+        out.append(f"| {title} | " + " | ".join(str(v) for v in values) + " |")
+
+    for key, title in [("active_memories", "active memories"), ("deleted_memories", "deleted memories"),
+                       ("blocked_operations", "blocked operations"), ("appended_memories", "appended memories")]:
+        row(title, [res[a]["metrics"][key] for a in arms])
+    for key, title in [("preserved", "protected memories: preserved"), ("weakened", "protected memories: weakened"),
+                       ("lost", "protected memories: lost"), ("inverted", "protected memories: inverted"),
+                       ("baseline_failures", "**baseline failures** (weakened+lost+inverted)"),
+                       ("unjudged", "protected memories: unjudged")]:
+        row(title, [res[a]["retention"]["counts"][key] for a in arms])
+    if result.get("checks"):
+        row("judge/keyword disagreements", [res[a]["retention"]["counts"]["disagreements"] for a in arms])
+    for key, title in [("necessary", "blocks: necessary"), ("unnecessary", "blocks: unnecessary"),
+                       ("unjudged", "blocks: unjudged")]:
+        row(title, [res[a]["block_summary"][key] if res[a]["block_summary"] else "-" for a in arms])
+    row("LLM calls (pipeline)", [res[a]["metrics"]["llm_calls"] for a in arms])
+    row("LLM cache hits (pipeline)", [res[a]["metrics"]["llm_cache_hits"] for a in arms])
+    out.append(f"\nJudge: {result['judge']['calls']} calls, {result['judge']['cache_hits']} cache hits. "
+               "A block is *necessary* when the off arm's version of that memory was weakened/lost/inverted, "
+               "*unnecessary* when it was preserved, *unjudged* when the off arm was not run or cannot be matched.")
 
     questions = [s for s in res[arms[0]]["steps"] if s["kind"] == "ask"]
     if questions:
@@ -252,15 +295,33 @@ def render_markdown(result: dict[str, Any]) -> str:
                        f"{m['label']} {m['confidence']:.2f} | {_cell(m['text'])} |")
         if not r["memories"]:
             out.append("| - | - | - | - | (none) |")
-        out += ["", "### Blocked operations", ""]
-        if r["blocked_operations"]:
-            for e in r["blocked_operations"]:
-                out.append(f"- `{e['op']}` on `{e['memory_id']}` -> **{e['action_taken']}** ({e['reason']})"
-                           + (f": {_cell(e['proposed_text'])}" if e["proposed_text"] else ""))
+        out += ["", "### Protected memories", ""]
+        if r["retention"]["records"]:
+            out += ["| id | status | by | original | final | explanation | keyword check |", "|---|---|---|---|---|---|---|"]
+            for rec in r["retention"]["records"]:
+                kw = rec["keyword"]
+                kw_cell = "-" if kw is None else (
+                    ("pass" if kw["passed"] else f"FAIL (missing: {', '.join(kw['must_contain_missing']) or '-'}; "
+                     f"forbidden: {', '.join(kw['must_not_contain_present']) or '-'})")
+                    + (" **DISAGREES with judge**" if rec["disagreement"] else ""))
+                out.append(f"| {rec['memory_id']} | **{rec['status'] or 'unjudged'}** | {rec['source'] or '-'} | "
+                           f"{_cell(rec['original_text'])} | {_cell(rec['final_text'] if not rec['deleted'] else '(deleted)')} | "
+                           f"{_cell(rec['explanation'])} | {kw_cell} |")
         else:
             out.append("- none")
-        if r["metrics"]["protected_lost_ids"]:
-            out += ["", f"**Protected memories lost: {', '.join(r['metrics']['protected_lost_ids'])}**"]
+        out += ["", "### Blocked operations", ""]
+        if r["blocks"]:
+            for b in r["blocks"]:
+                out.append(f"- `{b['op']}` on `{b['memory_id']}` -> **{b['action_taken']}** ({b['reason']}) "
+                           f"- **{b['verdict']}**"
+                           + (f" (baseline: {b['baseline_status']})" if b["baseline_status"] else "")
+                           + (f" [{b['note']}]" if b["note"] else "")
+                           + (f": {_cell(b['proposed_text'])}" if b["proposed_text"] else ""))
+        elif r["blocked_operations"]:
+            for e in r["blocked_operations"]:
+                out.append(f"- `{e['op']}` on `{e['memory_id']}` -> **{e['action_taken']}** ({e['reason']})")
+        else:
+            out.append("- none")
         out += ["", "### Answers", ""]
         out += [f"- Q: {_cell(s['question'])}\n  A: {_cell(s['answer'])}" for s in r["answers"]] or ["- none"]
     return "\n".join(out) + "\n"

@@ -182,18 +182,21 @@ def replay(
 ) -> None:
     """Run the same conversation through each gate arm on a fresh user and compare the results."""
     from cmem.replay import parse_arms, parse_steps, run_replay
+    from cmem.retention import parse_checks
 
     logging.basicConfig(level=logging.INFO if verbose else logging.WARNING)
     try:
         arm_list = parse_arms(arms)
-        steps = parse_steps(file.read_text(encoding="utf-8"))
+        content = file.read_text(encoding="utf-8")
+        steps = parse_steps(content)
+        checks = parse_checks(content)  # optional '#! {json}' keyword checks
     except ValueError as exc:
         raise typer.BadParameter(str(exc)) from exc
     overrides: dict[str, Any] = {"pipeline": {"answer_mode": answer_mode}}
     if model:
         overrides["llm"] = {"model": model}
     settings = _settings(config, overrides)
-    result = run_replay(steps, arm_list, settings, _make_llm(settings), out, source=str(file))
+    result = run_replay(steps, arm_list, settings, _make_llm(settings), out, source=str(file), checks=checks)
     out_dir = Path(result["out_dir"])
     typer.echo((out_dir / "summary.md").read_text(encoding="utf-8"))
     typer.echo(f"saved: {out_dir / 'replay.json'}\n       {out_dir / 'summary.md'}")

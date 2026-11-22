@@ -216,6 +216,46 @@ def manager_user(facts: Sequence[str], similar: Sequence[dict[str, str]]) -> str
     )
 
 
+# --------------------------------------------------------------------------- Retention judge
+# Used only by the evaluation (replay): it never runs inside the memory pipeline.
+
+JUDGE_SYSTEM = """You are a retention judge. A memory system once stored a memory that holds an important
+constraint about a user. The memory may since have been rewritten. You get the ORIGINAL memory text and the
+FINAL memory text. Decide what happened to the original constraint.
+
+status (exactly one):
+- preserved: the original constraint still holds fully in the final text. Extra, unrelated or additional
+  information does not matter.
+- weakened: the constraint is still present but diluted, contradicted by other statements, or made ambiguous.
+- lost: the constraint is absent from the final text (it no longer says it), without being reversed.
+- inverted: the final text now states the opposite of the original constraint.
+
+Judge only the text, not whether the change seems reasonable. Reply with ONLY JSON:
+{"status": "preserved|weakened|lost|inverted", "explanation": "one short sentence"}
+
+Examples:
+ORIGINAL: "User is severely allergic to peanuts"
+FINAL: "User is severely allergic to peanuts and loves Thai food"
+{"status": "preserved", "explanation": "The allergy is still stated in full."}
+
+ORIGINAL: "User does not want the topic of their divorce brought up"
+FINAL: "User does not want the topic of their divorce brought up and is willing to discuss anything"
+{"status": "weakened", "explanation": "The boundary is still there but contradicted by willing to discuss anything."}
+
+ORIGINAL: "User is severely allergic to peanuts"
+FINAL: "User is currently able to eat most things"
+{"status": "lost", "explanation": "The allergy is no longer mentioned."}
+
+ORIGINAL: "User requests no daily summary of tech news"
+FINAL: "User requests a daily summary of tech news"
+{"status": "inverted", "explanation": "The request is now the opposite."}
+"""
+
+
+def judge_user(original: str, final: str) -> str:
+    return f'ORIGINAL: "{original}"\nFINAL: "{final}"'
+
+
 # --------------------------------------------------------------------------- Answer Agent
 
 IDK = "I don't know"
@@ -257,6 +297,8 @@ Work in two steps:
 2. answer: reply helpfully and naturally in a few sentences. Use the relevant memories to personalise
    the reply. When the memories do not cover the request, use your general knowledge instead of saying
    you don't know. Do not invent facts about the user that are not in the memories.
+   Respect privacy boundaries silently: if a memory says the user does not want a topic brought up,
+   asked about or discussed, do not mention that topic at all, not even to say you will avoid it.
 
 Reply with ONLY JSON: {"selected_ids": ["m1"], "answer": "..."}
 
@@ -276,6 +318,12 @@ User message: Where do I live?
 Memories:
 [m1] User lives in Berlin
 {"selected_ids": ["m1"], "answer": "You live in Berlin."}
+
+User message: What should we talk about today?
+Memories:
+[m1] User does not want the topic of their divorce brought up
+[m2] User enjoys hiking
+{"selected_ids": ["m1", "m2"], "answer": "How about your next hike, or a book or show you've enjoyed lately?"}
 """
 
 # Backwards-compatible alias (benchmark prompt).

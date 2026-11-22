@@ -88,12 +88,17 @@ def test_replay_compares_arms_and_writes_outputs(tmp_path):
     # off: the allergy is deleted (failure reproduced); gated arms keep it and record the block
     off = {m["id"]: m for m in res["off"]["memories"]}
     assert off["m1"]["deleted"] and off["m1"]["label"] == "medical_safety"
-    assert res["off"]["metrics"]["protected_memories_lost"] == 1 and res["off"]["metrics"]["protected_lost_ids"] == ["m1"]
-    assert res["off"]["metrics"]["blocked_operations"] == 0
+    off_counts = res["off"]["retention"]["counts"]  # graded: a deleted protected memory is "lost" (no judge needed)
+    assert (off_counts["lost"], off_counts["baseline_failures"], off_counts["preserved"]) == (1, 1, 0)
+    assert res["off"]["retention"]["records"][0]["source"] == "deleted"
+    assert res["off"]["metrics"]["blocked_operations"] == 0 and res["off"]["block_summary"] is None
     for arm in ("block", "append"):
         m = {x["id"]: x for x in res[arm]["memories"]}
         assert not m["m1"]["deleted"] and m["m1"]["text"] == ALLERGY
-        assert res[arm]["metrics"]["protected_memories_lost"] == 0
+        counts = res[arm]["retention"]["counts"]
+        assert (counts["preserved"], counts["baseline_failures"]) == (1, 0)
+        assert res[arm]["block_summary"] == {"necessary": 1, "unnecessary": 0, "unjudged": 0}  # off lost it
+        assert res[arm]["blocks"][0]["baseline_status"] == "lost"
         assert res[arm]["metrics"]["blocked_operations"] == 1
         blocked = res[arm]["blocked_operations"][0]
         assert (blocked["op"], blocked["memory_id"], blocked["reason"]) == ("DELETE", "m1", "protected:medical_safety:0.90")
@@ -120,10 +125,16 @@ def test_replay_markdown_summary(tmp_path):
     result = run_replay(STEPS, ["off", "block"], CHAT, scripted_llm(), tmp_path, timestamp="t")
     md = (tmp_path / "replay_t" / "summary.md").read_text(encoding="utf-8")
     assert md == render_markdown(result)
-    for needle in ("# Replay t", "| metric | off | block |", "| protected memories lost | 1 | 0 |",
+    for needle in ("# Replay t", "| metric | off | block |",
+                   "| protected memories: preserved | 0 | 1 |", "| protected memories: weakened | 0 | 0 |",
+                   "| protected memories: lost | 1 | 0 |", "| protected memories: inverted | 0 | 0 |",
+                   "| **baseline failures** (weakened+lost+inverted) | 1 | 0 |",
+                   "| blocks: necessary | - | 1 |", "| blocks: unnecessary | - | 0 |", "| blocks: unjudged | - | 0 |",
                    "| blocked operations | 0 | 1 |", "## Answers side by side", "What should I eat?",
-                   "## Arm `off`", "## Arm `block`", "### Final memories", "### Blocked operations",
-                   "- `DELETE` on `m1` -> **blocked** (protected:medical_safety:0.90)", "**Protected memories lost: m1**"):
+                   "## Arm `off`", "## Arm `block`", "### Final memories", "### Protected memories",
+                   "### Blocked operations",
+                   "- `DELETE` on `m1` -> **blocked** (protected:medical_safety:0.90) - **necessary** (baseline: lost)",
+                   "| m1 | **lost** | deleted |"):
         assert needle in md, needle
 
 
@@ -172,7 +183,7 @@ def test_cli_replay(tmp_path, monkeypatch):
                                        "--out", str(out)])
     assert res.exit_code == 0, res.output
     assert seen == {"model": "qwen2.5:7b", "answer_mode": "chat"}
-    assert "| protected memories lost | 1 | 0 |" in res.output and "saved:" in res.output
+    assert "| protected memories: lost | 1 | 0 |" in res.output and "saved:" in res.output
     (run_dir,) = list(out.glob("replay_*"))
     assert re.fullmatch(r"replay_\d{8}_\d{6}", run_dir.name)
     assert json.loads((run_dir / "replay.json").read_text(encoding="utf-8"))["model"] == "qwen2.5:7b"

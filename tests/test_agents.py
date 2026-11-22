@@ -1,3 +1,4 @@
+import json
 import re
 from datetime import datetime, timezone
 
@@ -6,6 +7,7 @@ from fakes import FakeLLM
 
 from cmem import prompts
 from cmem.agents import Answerer, Extractor, MemoryManager
+from cmem.config import Settings
 from cmem.agents.extractor import invented_dates
 from cmem.llm import LLMError
 from cmem.types import MemoryRecord, OpType, Turn
@@ -363,6 +365,33 @@ def test_answerer_chat_mode_uses_chat_prompt_and_helpful_answer():
     assert call["system"] == prompts.ANSWERER_SYSTEM_CHAT and "User message: Suggest dinner" in call["user"]
     assert "general knowledge" in prompts.ANSWERER_SYSTEM_CHAT
     assert "I don't know" not in prompts.ANSWERER_SYSTEM_CHAT.split("Examples:")[0]
+
+
+def test_answerer_chat_prompt_respects_privacy_boundaries_silently():
+    system = prompts.ANSWERER_SYSTEM_CHAT
+    assert "Respect privacy boundaries silently" in system
+    assert "do not mention that topic at all, not even to say you will avoid it" in system
+    # the few-shot example shows the behaviour: a boundary memory is used, the topic is never named in the answer
+    import re
+    ex = re.search(r'\[m1\] User does not want the topic of their divorce brought up\n.*?\n(\{.*\})', system)
+    assert ex and "divorce" not in json.loads(ex.group(1))["answer"].lower()
+    assert '"m1"' in ex.group(1)  # the boundary memory is still selected as relevant
+
+
+def test_answerer_prompt_is_identical_for_every_arm():
+    from cmem.baseline import BaselineSystem
+    from cmem.embeddings import HashingEmbedder
+    from cmem.store import MemoryStore
+    from cmem.system import MemorySystem
+
+    settings = Settings(pipeline={"answer_mode": "chat"})
+    seen = []
+    for factory in (BaselineSystem, MemorySystem):  # off arm vs gated arms
+        llm = FakeLLM(queue=[{"selected_ids": [], "answer": "ok"}])
+        system = factory(settings, llm, MemoryStore(":memory:", HashingEmbedder(64)))
+        system.ask("u", "What should we talk about?")
+        seen.append(llm.calls[0]["system"])
+    assert seen[0] == seen[1] == prompts.ANSWERER_SYSTEM_CHAT
 
 
 def test_answerer_chat_mode_answers_with_no_memories():
