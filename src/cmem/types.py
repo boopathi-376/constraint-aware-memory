@@ -60,17 +60,29 @@ class ProposedOperation(BaseModel):
     text: Optional[str] = None  # new text for ADD / UPDATE
     reason: Optional[str] = None
     actor: Actor = Actor.AGENT
+    # 0-based indices into this turn's new facts that the operation is based on (manager-provided,
+    # validated); lets a blocked UPDATE be appended as just those facts instead of the merged text.
+    source_facts: Optional[list[int]] = None
+
+
+class GateAction(str, Enum):
+    APPLIED = "applied"  # op may proceed
+    BLOCKED = "blocked"  # op dropped
+    BLOCKED_APPENDED = "blocked_appended"  # UPDATE dropped, its new text is ADDed instead (preserve_append)
+    INVALID = "invalid"  # UPDATE/DELETE on a missing or already-deleted memory
 
 
 class GateDecision(BaseModel):
     allowed: bool
-    reason: str
+    action: GateAction = GateAction.APPLIED
+    reason: str  # machine-readable, e.g. "protected:medical_safety:0.90"
     blocked_op: Optional[OpType] = None
-    label: Optional[CriticalityLabel] = None
+    label: Optional[CriticalityLabel] = None  # target's label when a target was known
     confidence: Optional[float] = None
-    # Operations that replace the blocked one (e.g. an ADD under preserve_append).
+    # Operation that replaces the blocked one (an ADD under preserve_append).
     replacement: Optional[ProposedOperation] = None
-    bypassed: bool = False  # True when an authenticated user/admin bypassed the gate
+    # True when an authorized user/admin did something the gate would have blocked for the agent.
+    bypassed: bool = False
 
 
 class OperationOutcome(BaseModel):
@@ -114,7 +126,8 @@ class AuditEntry(BaseModel):
     proposed_text: Optional[str] = None
     allowed: bool = True
     action_taken: Optional[str] = None  # e.g. "applied", "blocked", "preserve_append"
-    reason: str = ""
+    reason: str = ""  # gate reason, machine-readable
+    rationale: Optional[str] = None  # the manager's / requester's free-text reason
     label: Optional[CriticalityLabel] = None  # target's label at decision time
     confidence: Optional[float] = None
     retrieval_score: Optional[float] = None  # similarity of the target memory to the facts (UPDATE/DELETE)

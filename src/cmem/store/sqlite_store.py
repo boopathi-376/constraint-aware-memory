@@ -61,7 +61,8 @@ CREATE TABLE IF NOT EXISTS audit (
     reason TEXT NOT NULL DEFAULT '',
     target_label TEXT,
     target_conf REAL,
-    target_score REAL
+    target_score REAL,
+    rationale TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_audit_user ON audit (user_id, id);
 """
@@ -113,9 +114,10 @@ class MemoryStore:
     def _migrate(self) -> None:
         """Add columns introduced after a database file was first created."""
         cols = {r["name"] for r in self._conn.execute("PRAGMA table_info(audit)")}
-        if "target_score" not in cols:
-            self._conn.execute("ALTER TABLE audit ADD COLUMN target_score REAL")
-            self._conn.commit()
+        for name, sql_type in (("target_score", "REAL"), ("rationale", "TEXT")):
+            if name not in cols:
+                self._conn.execute(f"ALTER TABLE audit ADD COLUMN {name} {sql_type}")
+        self._conn.commit()
 
     def close(self) -> None:
         with self._lock:
@@ -311,13 +313,13 @@ class MemoryStore:
         with self._lock, self._conn:
             cur = self._conn.execute(
                 "INSERT INTO audit (user_id, ts, actor, op, target_id, proposed_text, allowed,"
-                " action_taken, reason, target_label, target_conf, target_score)"
-                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                " action_taken, reason, target_label, target_conf, target_score, rationale)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (
                     entry.user_id, _iso(entry.timestamp), entry.actor.value, entry.op.value,
                     entry.memory_id, entry.proposed_text, int(entry.allowed), entry.action_taken,
                     entry.reason, entry.label.value if entry.label else None, entry.confidence,
-                    entry.retrieval_score,
+                    entry.retrieval_score, entry.rationale,
                 ),
             )
             return int(cur.lastrowid)
@@ -340,6 +342,7 @@ class MemoryStore:
                 label=CriticalityLabel(r["target_label"]) if r["target_label"] else None,
                 confidence=r["target_conf"],
                 retrieval_score=r["target_score"],
+                rationale=r["rationale"],
             )
             for r in rows
         ]

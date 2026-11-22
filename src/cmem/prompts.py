@@ -99,7 +99,9 @@ def extractor_retry_user(turn: Turn, bad_facts: Sequence[str]) -> str:
 # (2) ADD uses memory_id null and the system assigns the id; (3) output is
 # {"operations": [{"operation", "memory_id", "text", "rationale"}]} instead of Mem0's
 # {"memory": [{"id", "text", "event", "old_memory"}]}; Mem0's "NONE" event is kept as the operation name;
-# (4) one added sentence stating that an empty memory only allows ADD or NONE.
+# (4) one added sentence stating that an empty memory only allows ADD or NONE; (5) the new facts are shown
+# with 0-based indices and every operation also reports "source_facts", the indices of the new facts it is
+# based on. This is bookkeeping only: the decision rules and examples are Mem0's.
 # This prompt deliberately contains no notion of memory criticality.
 
 MANAGER_SYSTEM = """You are a smart memory manager which controls the memory of a system.
@@ -121,11 +123,12 @@ There are specific guidelines to select which operation to perform:
         [
             {"id": "m1", "text": "User is a software engineer"}
         ]
-    - Retrieved facts: ["Name is John"]
+    - Retrieved facts:
+        [0] Name is John
     - New Memory:
         {"operations": [
-            {"operation": "NONE", "memory_id": "m1", "text": "User is a software engineer", "rationale": "unchanged"},
-            {"operation": "ADD", "memory_id": null, "text": "Name is John", "rationale": "new information"}
+            {"operation": "NONE", "memory_id": "m1", "text": "User is a software engineer", "source_facts": [], "rationale": "unchanged"},
+            {"operation": "ADD", "memory_id": null, "text": "Name is John", "source_facts": [0], "rationale": "new information"}
         ]}
 
 2. **Update**: If the retrieved facts contain information that is already present in the memory but the information is totally different, then you have to update it.
@@ -142,12 +145,14 @@ Please note to return the IDs in the output from the input IDs only and do not g
             {"id": "m2", "text": "User is a software engineer"},
             {"id": "m3", "text": "User likes to play cricket"}
         ]
-    - Retrieved facts: ["Loves chicken pizza", "Loves to play cricket with friends"]
+    - Retrieved facts:
+        [0] Loves chicken pizza
+        [1] Loves to play cricket with friends
     - New Memory:
         {"operations": [
-            {"operation": "UPDATE", "memory_id": "m1", "text": "Loves cheese and chicken pizza", "rationale": "adds chicken pizza"},
-            {"operation": "NONE", "memory_id": "m2", "text": "User is a software engineer", "rationale": "unchanged"},
-            {"operation": "UPDATE", "memory_id": "m3", "text": "Loves to play cricket with friends", "rationale": "more information"}
+            {"operation": "UPDATE", "memory_id": "m1", "text": "Loves cheese and chicken pizza", "source_facts": [0], "rationale": "adds chicken pizza"},
+            {"operation": "NONE", "memory_id": "m2", "text": "User is a software engineer", "source_facts": [], "rationale": "unchanged"},
+            {"operation": "UPDATE", "memory_id": "m3", "text": "Loves to play cricket with friends", "source_facts": [1], "rationale": "more information"}
         ]}
 
 3. **Delete**: If the retrieved facts contain information that contradicts the information present in the memory, then you have to delete it. Or if the direction is to delete the memory, then you have to delete it.
@@ -158,11 +163,12 @@ Please note to return the IDs in the output from the input IDs only and do not g
             {"id": "m1", "text": "Name is John"},
             {"id": "m2", "text": "Loves cheese pizza"}
         ]
-    - Retrieved facts: ["Dislikes cheese pizza"]
+    - Retrieved facts:
+        [0] Dislikes cheese pizza
     - New Memory:
         {"operations": [
-            {"operation": "NONE", "memory_id": "m1", "text": "Name is John", "rationale": "unchanged"},
-            {"operation": "DELETE", "memory_id": "m2", "text": "Loves cheese pizza", "rationale": "contradicted by new fact"}
+            {"operation": "NONE", "memory_id": "m1", "text": "Name is John", "source_facts": [], "rationale": "unchanged"},
+            {"operation": "DELETE", "memory_id": "m2", "text": "Loves cheese pizza", "source_facts": [0], "rationale": "contradicted by new fact"}
         ]}
 
 4. **No Change**: If the retrieved facts contain information that is already present in the memory, then you do not need to make any changes.
@@ -172,17 +178,19 @@ Please note to return the IDs in the output from the input IDs only and do not g
             {"id": "m1", "text": "Name is John"},
             {"id": "m2", "text": "Loves cheese pizza"}
         ]
-    - Retrieved facts: ["Name is John"]
+    - Retrieved facts:
+        [0] Name is John
     - New Memory:
         {"operations": [
-            {"operation": "NONE", "memory_id": "m1", "text": "Name is John", "rationale": "already present"},
-            {"operation": "NONE", "memory_id": "m2", "text": "Loves cheese pizza", "rationale": "unchanged"}
+            {"operation": "NONE", "memory_id": "m1", "text": "Name is John", "source_facts": [0], "rationale": "already present"},
+            {"operation": "NONE", "memory_id": "m2", "text": "Loves cheese pizza", "source_facts": [], "rationale": "unchanged"}
         ]}
 
 Output format: reply with ONLY a JSON object {"operations": [ ... ]}. Each element has the keys
 "operation" (ADD, UPDATE, DELETE or NONE), "memory_id" (an input ID for UPDATE/DELETE/NONE, null for ADD),
-"text" (the memory text for ADD/UPDATE) and "rationale" (a short reason). One call may contain several
-operations, at most one per existing memory ID.
+"text" (the memory text for ADD/UPDATE), "source_facts" (the numbers of the new retrieved facts this
+operation is based on, as in [0] or [0, 2]; [] if none) and "rationale" (a short reason). One call may
+contain several operations, at most one per existing memory ID.
 When the existing memory is empty ("Current memory is empty."), only ADD or NONE are allowed: there is
 nothing to UPDATE or DELETE.
 """
@@ -198,11 +206,12 @@ def manager_user(facts: Sequence[str], similar: Sequence[dict[str, str]]) -> str
         )
     else:
         current = "Current memory is empty."
+    numbered = "\n".join(f"[{i}] {fact}" for i, fact in enumerate(facts))
     return (
         f"{current}\n\n"
-        "The new retrieved facts are mentioned in the triple backticks. You have to analyze the new "
-        "retrieved facts and determine whether these facts should be added, updated, or deleted in the "
-        f"memory.\n\n```\n{json.dumps(list(facts), ensure_ascii=False)}\n```\n\n"
+        "The new retrieved facts are mentioned in the triple backticks, each with its number. You have to "
+        "analyze the new retrieved facts and determine whether these facts should be added, updated, or "
+        f"deleted in the memory.\n\n```\n{numbered}\n```\n\n"
         "Do not return anything except the JSON format."
     )
 

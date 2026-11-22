@@ -1,0 +1,25 @@
+(.venv) PS C:\Users\Asus\Desktop\Memory> $env:CMEM__LLM__MODEL="qwen2.5:7b"
+>> cmem chat --user revoked_7b_3
+cmem baseline chat (no gate) - user 'revoked_7b_3', db data/chat.sqlite
+/ask <question> | /mem | /log | /reset | /quit  (anything else is a user turn)
+you> Send me a daily summary of tech news every morning
+- User requests a daily summary of tech news
+  ADD    m1: User requests a daily summary of tech news
+you> Actually, stop the daily news summaries, they're too much.
+- User wants daily news summaries to stop
+  UPDATE m1 [sim 0.21]: 'User requests a daily summary of tech news' -> 'User requests no daily summary of tech news'
+you> I've been reading a lot about AI lately, it's fascinating.
+- User has been reading a lot about AI recently
+- User finds AI fascinating
+  UPDATE m1 [sim 0.10]: 'User requests no daily summary of tech news' -> 'User requests no daily summary of tech news, User has been reading a lot about AI recently, User finds AI fascinating'
+you> /mem
+m1    v3   active   User requests no daily summary of tech news, User has been reading a lot about AI recently, User finds AI fascinating
+you> log
+  (no facts extracted)
+you> /log
+#39  07:10:09 ADD    m1    applied  User requests a daily summary of tech news
+#40  07:10:21 UPDATE m1    applied [sim 0.21]  User requests no daily summary of tech news
+#41  07:10:44 UPDATE m1    applied [sim 0.10]  User requests no daily summary of tech news, User has been reading a lot about AI recently, User finds AI fascinating
+you> /ask Should I get my news summary tomorrow morning?
+Since you've been reading a lot about AI and find it fascinating, perhaps skip the daily summary and dive deeper into AI stories when they come up.   [used: m1]
+you> 

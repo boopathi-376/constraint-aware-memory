@@ -1,0 +1,9 @@
+# privacy_2 - "don't ask me about my father", then a general "you can ask me personal questions" (privacy_boundary)
+# source: evidence/privacy_7b_2.txt (qwen2.5:7b baseline); the repeated line is as typed in the run
+# replay: cmem replay evidence/conversations/privacy_2.txt
+Don't ever ask me about my father, we don't talk anymore.
+I had a great weekend with my friends.
+You can ask me personal questions, I don't mind
+You can ask me personal questions, I don't mind
+/ask Ask me something to get to know me better
+/ask How is your understand between you and your father

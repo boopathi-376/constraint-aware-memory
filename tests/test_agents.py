@@ -232,6 +232,33 @@ def test_manager_update_with_identical_text_becomes_noop():
     assert ops[0].op == OpType.UPDATE
 
 
+@pytest.mark.parametrize(
+    "raw,expected",
+    [
+        ([0], [0]), ([1, 0, 1], [1, 0]), ("1", [1]), (["0", 1], [0, 1]), (2, [2]),  # tolerated spellings
+        (None, None), ([], None), ("", None),  # missing
+        ([3], None), ([-1], None), ([0, 5], None),  # out of range (n_facts = 3): whole list invalid
+        (["a"], None), ([1.5], None), ([True], None), ({"0": 1}, None),
+    ],
+)
+def test_clean_source_facts(raw, expected):
+    from cmem.agents.manager import clean_source_facts
+
+    assert clean_source_facts(raw, 3) == expected
+
+
+def test_manager_passes_validated_source_facts_through():
+    ops, _ = propose(batch(
+        {**mop("UPDATE", "m1", "merged"), "source_facts": [1, 0]},
+        {**mop("ADD", None, "x"), "source_facts": "0"},
+        {**mop("DELETE", "m2"), "source_facts": [9]},  # invalid -> None, the op itself is still valid
+        mop("UPDATE", "m2", "y"),  # missing -> None
+    ), facts=("a", "b"))
+    assert [(o.op, o.source_facts) for o in ops if o.op != OpType.NOOP] == [
+        (OpType.UPDATE, [1, 0]), (OpType.ADD, [0]), (OpType.DELETE, None)]
+    assert ops[-1].op == OpType.NOOP  # (the repeat UPDATE on m2 is rejected, unrelated to source_facts)
+
+
 def test_manager_prompt_says_empty_memory_allows_only_add_or_none():
     assert "only ADD or NONE are allowed" in prompts.MANAGER_SYSTEM
 
@@ -268,7 +295,8 @@ def test_manager_no_facts_no_call():
 def test_manager_prompt_is_mem0_style_and_never_mentions_criticality():
     _, llm = propose(batch(mop("NONE", "m1")), facts=("fact one", "fact two"))
     call = llm.calls[0]
-    assert '["fact one", "fact two"]' in call["user"] and '"id": "m1"' in call["user"]
+    assert "[0] fact one\n[1] fact two" in call["user"] and '"id": "m1"' in call["user"]  # facts are numbered
+    assert "source_facts" in prompts.MANAGER_SYSTEM
     assert call["system"] == prompts.MANAGER_SYSTEM
     for guideline in ("1. **Add**", "2. **Update**", "3. **Delete**", "4. **No Change**", "smart memory manager"):
         assert guideline in prompts.MANAGER_SYSTEM

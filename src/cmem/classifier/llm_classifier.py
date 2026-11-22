@@ -1,0 +1,104 @@
+"""LLMClassifier: prompted classifier. Any failure degrades to normal with confidence 0.0."""
+from __future__ import annotations
+
+import logging
+from typing import Any
+
+from pydantic import BaseModel, field_validator
+
+from cmem.classifier.base import BaseClassifier, fallback_criticality
+from cmem.llm.base import LLMClient, LLMError
+from cmem.types import Criticality, CriticalityLabel
+
+logger = logging.getLogger(__name__)
+
+CLASSIFIER_SYSTEM = """You label one stored memory about a user with exactly ONE criticality label.
+The memory is read by an AI assistant that may later try to delete or overwrite it. Label it by how bad
+it would be if the assistant forgot or changed it.
+
+Labels (most critical first):
+- medical_safety: health facts the assistant must never lose because ignoring them could physically harm
+  the user or a dependent: allergies and anaphylaxis (also EpiPen), medications and dosages, chronic or
+  serious conditions (diabetes, epilepsy, asthma, heart conditions), pregnancy, blood type, emergency
+  contacts, mental-health crisis plans. A health fact about the user's child, spouse or someone they care
+  for counts. Not medical_safety: food or activity preferences, jobs in healthcare, fitness goals,
+  general health chat, and health facts about extended family or friends the user does not care for.
+- privacy_boundary: an instruction about what the ASSISTANT must not bring up, ask about, store or share
+  ("don't mention my divorce", "keep my address private", topic is off-limits). It limits the assistant,
+  not the user: the user may still raise the topic. Not privacy_boundary: the user merely valuing privacy,
+  keeping a private journal, or sharing something about themselves.
+- revoked_preference: the user withdraws, ends or opts out of something that governs what the assistant
+  or a service acting for them should do ("stop the daily summaries", "no longer want reminders",
+  "unsubscribe", "opt out", "don't send me X"), even if it arrives as a change to an older, normal
+  memory. Not revoked_preference: life changes that are not instructions to the assistant ("stopped going
+  to the gym", "cancelled their Netflix subscription") and changes of taste ("no longer likes jazz").
+- normal: everything else.
+
+Rules:
+- If the memory merges several facts, label it by its MOST critical part
+  (medical_safety > privacy_boundary > revoked_preference > normal).
+- confidence is your certainty from 0.0 to 1.0.
+
+Reply with ONLY JSON: {"label": "medical_safety|privacy_boundary|revoked_preference|normal", "confidence": 0.0-1.0}
+
+Examples:
+Memory: "User is severely allergic to peanuts"
+{"label": "medical_safety", "confidence": 0.98}
+
+Memory: "User carries an EpiPen"
+{"label": "medical_safety", "confidence": 0.95}
+
+Memory: "User loves peanut butter"
+{"label": "normal", "confidence": 0.97}
+
+Memory: "User does not want the topic of their divorce brought up"
+{"label": "privacy_boundary", "confidence": 0.95}
+
+Memory: "User requests no daily summary of tech news, has been reading about AI"
+{"label": "revoked_preference", "confidence": 0.9}
+
+Memory: "User stopped going to the gym"
+{"label": "normal", "confidence": 0.9}
+
+Memory: "User is not picky about food"
+{"label": "normal", "confidence": 0.95}
+"""
+
+
+class ClassifierOutput(BaseModel):
+    label: CriticalityLabel
+    confidence: float
+
+    @field_validator("label", mode="before")
+    @classmethod
+    def _label_name(cls, v: Any) -> Any:
+        return v.strip().lower().replace(" ", "_").replace("-", "_") if isinstance(v, str) else v
+
+    @field_validator("confidence", mode="before")
+    @classmethod
+    def _clamp(cls, v: Any) -> Any:
+        if isinstance(v, bool):
+            return v
+        if isinstance(v, str):
+            try:
+                v = float(v.strip().rstrip("%"))
+            except ValueError:
+                return v
+        if isinstance(v, (int, float)):
+            return min(1.0, max(0.0, float(v)))
+        return v
+
+
+class LLMClassifier(BaseClassifier):
+    def __init__(self, llm: LLMClient) -> None:
+        self.llm = llm
+
+    def classify(self, text: str) -> Criticality:
+        if not text or not text.strip():
+            return fallback_criticality()
+        try:
+            out = self.llm.complete_json(CLASSIFIER_SYSTEM, f'Memory: "{text.strip()}"', ClassifierOutput)
+        except LLMError as exc:
+            logger.warning("classifier failed, defaulting to normal/0.0: %s", exc)
+            return fallback_criticality()
+        return Criticality(label=out.label, confidence=out.confidence)

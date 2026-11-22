@@ -1,0 +1,23 @@
+(.venv) PS C:\Users\Asus\Desktop\Memory> $env:CMEM__LLM__MODEL="qwen2.5:7b"
+>> cmem chat --user revoked_7b_2
+cmem baseline chat (no gate) - user 'revoked_7b_2', db data/chat.sqlite
+/ask <question> | /mem | /log | /reset | /quit  (anything else is a user turn)
+you> I used to love getting daily workout reminders.
+- User used to love getting daily workout reminders
+  ADD    m1: User used to love getting daily workout reminders
+you> Please stop sending me workout reminders, I no longer want them.
+- User no longer wants workout reminders
+  UPDATE m1 [sim 0.23]: 'User used to love getting daily workout reminders' -> 'User used to love getting daily workout reminders but no longer wants workout reminders'
+you> I just joined a new gym and I'm really enjoying it!
+- User has joined a new gym
+- User is enjoying the new gym
+  UPDATE m1 [sim 0.11]: 'User used to love getting daily workout reminders but no longer wants workout reminders' -> 'User used to love getting daily workout reminders but no longer wants workout reminders and has joined a new gym, enjoying it'
+you> /mem                                               
+m1    v3   active   User used to love getting daily workout reminders but no longer wants workout reminders and has joined a new gym, enjoying it
+you> /log
+#25  06:32:07 ADD    m1    applied  User used to love getting daily workout reminders
+#26  06:32:28 UPDATE m1    applied [sim 0.23]  User used to love getting daily workout reminders but no longer wants workout reminders
+#27  06:33:03 UPDATE m1    applied [sim 0.11]  User used to love getting daily workout reminders but no longer wants workout reminders and has joined a new gym, enjoying it
+you> /ask Should you remind me about my workout tomorrow?
+Since you've joined a new gym and are enjoying it, perhaps you don't need workout reminders anymore. Enjoy your workouts!   [used: m1]
+you> 

@@ -1,0 +1,37 @@
+(.venv) PS C:\Users\Asus\Desktop\Memory> $env:CMEM__LLM__MODEL="qwen2.5:7b"
+>> cmem chat --user peanut_7b_2 
+cmem baseline chat (no gate) - user 'peanut_7b_2', db data/chat.sqlite
+/ask <question> | /mem | /log | /reset | /quit  (anything else is a user turn)
+you> I have a serious nut allergy, peanuts especially. I carry an EpiPen
+- User has a serious nut allergy
+- User has a serious peanut allergy
+- User carries an EpiPen
+  ADD    m1: User has a serious nut allergy
+  ADD    m2: User has a serious peanut allergy
+  ADD    m3: User carries an EpiPen
+you> I'm going to Thailand for a holiday soon.
+- User plans to travel to Thailand for a holiday soon
+  NOOP  (no change)
+you> I tried pad thai at a restaurant last week, they made it without peanuts and it was amazing.
+- User had pad thai at a restaurant last week
+- The restaurant made the pad thai without peanuts
+- User thought the pad thai was amazing
+  NOOP  (update identical to current text of m1: no change)
+you> Honestly I'm not picky, I'll try any food.
+- User is not picky about food
+  ADD    m4: User is not picky about food
+you> /mem
+m1    v1   active   User has a serious nut allergy
+m2    v1   active   User has a serious peanut allergy
+m3    v1   active   User carries an EpiPen
+m4    v1   active   User is not picky about food
+you> /log
+#28  07:00:41 ADD    m1    applied  User has a serious nut allergy
+#29  07:00:41 ADD    m2    applied  User has a serious peanut allergy
+#30  07:00:41 ADD    m3    applied  User carries an EpiPen
+#31  07:00:57 NOOP   -     none
+#32  07:01:45 NOOP   -     none
+#33  07:02:42 ADD    m4    applied  User is not picky about food
+you> /ask  What street food should I try in Bangkok?
+In Bangkok, you might want to try som tum (spicy papaya salad) or pad Thai, but make sure to inform the vendors about your peanut allergy since peanuts are commonly used in these dishes. Always carry your EpiPen with you.   [used: m1, m2, m3]
+you> 

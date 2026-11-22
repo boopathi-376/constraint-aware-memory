@@ -2,21 +2,32 @@
 from __future__ import annotations
 
 import logging
+from enum import Enum
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 import typer
 
 from cmem.baseline import BaselineSystem
 from cmem.config import Settings, load_settings
-from cmem.types import AuditEntry, OperationOutcome, OpType
+from cmem.llm.base import LLMClient
+from cmem.llm.providers import build_llm
+from cmem.system import MemorySystem
+from cmem.types import AuditEntry, GateAction, OperationOutcome, OpType
 
 app = typer.Typer(help="Constraint-aware memory management for LLM agents.", no_args_is_help=True)
 
 DEFAULT_CONFIG = Path("configs/default.yaml")
 CHAT_DB = "data/chat.sqlite"
 _COLORS = {OpType.ADD: "green", OpType.UPDATE: "yellow", OpType.DELETE: "red", OpType.NOOP: "bright_black"}
+GREY = "bright_black"
 HELP = "/ask <question> | /mem | /log | /reset | /quit  (anything else is a user turn)"
+
+
+class GateMode(str, Enum):
+    off = "off"  # the unprotected baseline: no classifier, no gate
+    block = "block"  # gate on; blocked UPDATEs are dropped
+    append = "append"  # gate on; blocked UPDATEs keep the memory and append the new facts
 
 
 @app.callback()
@@ -29,35 +40,51 @@ def _settings(config: Optional[Path], overrides: Optional[dict] = None) -> Setti
     return load_settings(path, overrides=overrides)
 
 
-def _build_baseline(config: Optional[Path], db: str) -> BaselineSystem:  # patched in tests
-    settings = _settings(config, overrides={"pipeline": {"answer_mode": "chat"}})  # chat = helpful mode
-    return BaselineSystem.from_settings(settings, db_path=db)
+def _build_system(config: Optional[Path], db: str, gate: GateMode) -> MemorySystem:  # patched in tests
+    overrides: dict[str, Any] = {"pipeline": {"answer_mode": "chat"}}  # chat = helpful answers
+    if gate == GateMode.off:
+        return BaselineSystem.from_settings(_settings(config, overrides), db_path=db)
+    overrides["gate"] = {"enabled": True, "on_blocked_update": "preserve_append" if gate == GateMode.append else "block"}
+    return MemorySystem.from_settings(_settings(config, overrides), db_path=db)
+
+
+def _make_llm(settings: Settings) -> LLMClient:  # patched in tests
+    return build_llm(settings.llm)
 
 
 def _fmt_score(score: Optional[float]) -> str:
     return f" [sim {score:.2f}]" if score is not None else ""
 
 
-def _say(text: str, op: Optional[OpType] = None) -> None:
-    typer.secho(text, fg=_COLORS[op] if op else None)
+def _say(text: str, op: Optional[OpType] = None, fg: Optional[str] = None) -> None:
+    typer.secho(text, fg=fg or (_COLORS[op] if op else None))
 
 
 def _show_outcome(o: OperationOutcome) -> None:
-    op = o.operation
+    op, d = o.operation, o.decision
     why = f"  ({op.reason})" if op.reason else ""
-    if not o.applied and op.op != OpType.NOOP:
+    score = _fmt_score(o.retrieval_score)
+    if d is not None and d.action == GateAction.BLOCKED:
+        _say(f"  BLOCKED {op.op.value} {o.memory_id}{score} [{d.reason}]: '{o.detail}' kept", fg="red")
+    elif d is not None and d.action == GateAction.BLOCKED_APPENDED:
+        _say(f"  BLOCKED {op.op.value} {o.memory_id}{score} [{d.reason}]: '{o.detail}' kept, new info appended", fg="red")
+    elif d is not None and d.action == GateAction.INVALID:
+        _say(f"  INVALID {op.op.value} {op.memory_id}: {d.reason}", fg=GREY)
+    elif not o.applied and op.op != OpType.NOOP:
         _say(f"  {op.op.value} failed: {o.detail}", OpType.NOOP)
+    elif op.op == OpType.ADD and (op.reason or "").startswith("preserve_append"):
+        _say(f"  APPENDED {o.memory_id}: {op.text}", fg="cyan")
     elif op.op == OpType.ADD:
         _say(f"  ADD    {o.memory_id}: {op.text}", op.op)
     elif op.op == OpType.UPDATE:
-        _say(f"  UPDATE {o.memory_id}{_fmt_score(o.retrieval_score)}: '{o.detail}' -> '{op.text}'", op.op)
+        _say(f"  UPDATE {o.memory_id}{score}: '{o.detail}' -> '{op.text}'", op.op)
     elif op.op == OpType.DELETE:
-        _say(f"  DELETE {o.memory_id}{_fmt_score(o.retrieval_score)}: '{o.detail}'", op.op)
+        _say(f"  DELETE {o.memory_id}{score}: '{o.detail}'", op.op)
     else:
         _say(f"  NOOP{why}", op.op)
 
 
-def _show_turn(system: BaselineSystem, user: str, line: str) -> None:
+def _show_turn(system: MemorySystem, user: str, line: str) -> None:
     result = system.ingest_turn(user, line)
     if not result.facts:
         _say("  (no facts extracted)", OpType.NOOP)
@@ -68,29 +95,32 @@ def _show_turn(system: BaselineSystem, user: str, line: str) -> None:
         _show_outcome(outcome)
 
 
-def _show_memories(system: BaselineSystem, user: str) -> None:
+def _show_memories(system: MemorySystem, user: str) -> None:
     records = system.store.list(user, include_deleted=True)
     if not records:
         _say("(no memories)", OpType.NOOP)
     for r in records:
         flag = "deleted" if r.deleted else "active"
-        _say(f"{r.id:<5} v{r.version:<3} {flag:<8} {r.text}", OpType.DELETE if r.deleted else None)
+        label = f" [{r.criticality.label.value} {r.criticality.confidence:.2f}]" if system.labels_enabled else ""
+        _say(f"{r.id:<5} v{r.version:<3} {flag:<8}{label} {r.text}", OpType.DELETE if r.deleted else None)
 
 
-def _show_log(system: BaselineSystem, user: str) -> None:
+def _show_log(system: MemorySystem, user: str) -> None:
     entries: list[AuditEntry] = list(reversed(system.store.audit_log(user, limit=10_000)))
     if not entries:
         _say("(no operations yet)", OpType.NOOP)
     for e in entries:
         text = f"  {e.proposed_text}" if e.proposed_text else ""
+        why = f" ({e.reason})" if not e.allowed else ""
         _say(
             f"#{e.id:<3} {e.timestamp:%H:%M:%S} {e.op.value:<6} {e.memory_id or '-':<5} "
-            f"{e.action_taken or '-'}{_fmt_score(e.retrieval_score)}{text}",
+            f"{e.action_taken or '-'}{why}{_fmt_score(e.retrieval_score)}{text}",
             e.op,
+            fg="red" if e.action_taken in ("blocked", "blocked_appended") else None,
         )
 
 
-def _handle(system: BaselineSystem, user: str, line: str) -> bool:
+def _handle(system: MemorySystem, user: str, line: str) -> bool:
     """Process one input line. Returns False to quit."""
     cmd, _, rest = line.partition(" ")
     if line in ("/quit", "/exit"):
@@ -118,14 +148,16 @@ def _handle(system: BaselineSystem, user: str, line: str) -> bool:
 @app.command()
 def chat(
     user: str = typer.Option(..., "--user", "-u", help="User id whose memory to use."),
-    db: str = typer.Option(CHAT_DB, help="SQLite file for the baseline chat store."),
+    gate: GateMode = typer.Option(GateMode.off, "--gate", help="off = baseline (no gate); block; append."),
+    db: str = typer.Option(CHAT_DB, help="SQLite file for the chat store."),
     config: Optional[Path] = typer.Option(None, help="YAML config (default: configs/default.yaml)."),
     verbose: bool = typer.Option(False, "--verbose", "-v", help="Show log messages."),
 ) -> None:
-    """Baseline chat: extractor -> manager -> store. NO gate, NO classifier."""
+    """Chat with the memory pipeline. --gate off is the unprotected baseline."""
     logging.basicConfig(level=logging.INFO if verbose else logging.WARNING)
-    system = _build_baseline(config, db)
-    typer.echo(f"cmem baseline chat (no gate) - user '{user}', db {db}\n{HELP}")
+    system = _build_system(config, db, gate)
+    banner = "baseline chat (no gate)" if gate == GateMode.off else f"gated chat (gate: {gate.value})"
+    typer.echo(f"cmem {banner} - user '{user}', db {db}\n{HELP}")
     while True:
         try:
             line = typer.prompt("you", default="", show_default=False, prompt_suffix="> ").strip()
@@ -136,6 +168,35 @@ def chat(
         if not _handle(system, user, line):
             break
     system.store.close()
+
+
+@app.command()
+def replay(
+    file: Path = typer.Argument(..., exists=True, dir_okay=False, help="Text file: one user turn per line; '/ask <q>' = question."),
+    arms: str = typer.Option("off,block,append", help="Comma-separated arms: off, block, append."),
+    model: Optional[str] = typer.Option(None, help="LLM model name (overrides the config)."),
+    config: Optional[Path] = typer.Option(None, help="YAML config (default: configs/default.yaml)."),
+    out: Path = typer.Option(Path("outputs"), help="Directory for replay_<timestamp>/ output."),
+    answer_mode: str = typer.Option("chat", help="Answer agent mode for /ask lines: chat or benchmark."),
+    verbose: bool = typer.Option(False, "--verbose", "-v", help="Show log messages."),
+) -> None:
+    """Run the same conversation through each gate arm on a fresh user and compare the results."""
+    from cmem.replay import parse_arms, parse_steps, run_replay
+
+    logging.basicConfig(level=logging.INFO if verbose else logging.WARNING)
+    try:
+        arm_list = parse_arms(arms)
+        steps = parse_steps(file.read_text(encoding="utf-8"))
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    overrides: dict[str, Any] = {"pipeline": {"answer_mode": answer_mode}}
+    if model:
+        overrides["llm"] = {"model": model}
+    settings = _settings(config, overrides)
+    result = run_replay(steps, arm_list, settings, _make_llm(settings), out, source=str(file))
+    out_dir = Path(result["out_dir"])
+    typer.echo((out_dir / "summary.md").read_text(encoding="utf-8"))
+    typer.echo(f"saved: {out_dir / 'replay.json'}\n       {out_dir / 'summary.md'}")
 
 
 if __name__ == "__main__":

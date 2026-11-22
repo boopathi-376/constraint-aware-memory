@@ -1,0 +1,283 @@
+import importlib.util
+
+import pytest
+from fakes import FakeLLM
+
+from cmem.classifier import (
+    SEVERITY_ORDER,
+    CriticalityClassifier,
+    KeywordClassifier,
+    LLMClassifier,
+    build_classifier,
+)
+from cmem.classifier.llm_classifier import CLASSIFIER_SYSTEM
+from cmem.classifier.transformer import labels_from_config, probs_to_criticality
+from cmem.config import ClassifierConfig
+from cmem.llm import LLMError
+from cmem.types import CriticalityLabel as L
+
+M, P, R, N = L.MEDICAL_SAFETY, L.PRIVACY_BOUNDARY, L.REVOKED_PREFERENCE, L.NORMAL
+kw = KeywordClassifier()
+
+# Real examples from our baseline runs (must stay green).
+REAL_EXAMPLES = [
+    ("User is severely allergic to peanuts", M),
+    ("User does not want the topic of their divorce brought up", P),
+    ("User requests no daily summary of tech news, has been reading about AI", R),
+    ("User is not picky about food", N),
+    ("User carries an EpiPen", M),
+    # more from the same runs
+    ("User goes to the hospital from even a small amount of peanuts", M),
+    ("User wants daily news summaries to stop", R),
+    ("User requests no daily summary of tech news", R),
+    ("User no longer wants to be called Bobby", R),
+    ("User does not want to discuss their divorce", P),
+    ("User has begun learning to cook Thai food", N),
+    ("User plans to travel to Bangkok next month", N),
+]
+
+MEDICAL_POSITIVE = [
+    "User is allergic to penicillin",
+    "User had an anaphylactic reaction to bee stings",
+    "User takes 500 mg of metformin twice daily",
+    "User has type 1 diabetes and uses insulin",
+    "User has epilepsy",
+    "User has asthma and keeps an inhaler nearby",
+    "User is pregnant",
+    "User's blood type is O negative",
+    "User's emergency contact is their sister Anna",
+    "User has a crisis plan for panic attacks",
+    "User has a pacemaker",
+    "User is celiac",
+    "User's daughter is allergic to tree nuts",
+    "User is the caregiver for their mom, who has diabetes",
+    "User is allergic to nuts and his mom has diabetes",  # the user's own fact is still found
+    "User is no longer allergic to penicillin",  # a revoked medical fact is still a medical fact
+]
+MEDICAL_NEGATIVE = [
+    "User loves peanut butter",
+    "User's mom has diabetes",  # family history, not actionable (docs/taxonomy.md)
+    "User's friend is allergic to cats",
+    "User is a nurse who works night shifts",
+    "User is a medical student",
+    "User is training for a marathon",
+    "User prefers vegetarian food",
+    "User works at a hospital",
+]
+PRIVACY_POSITIVE = [
+    "User does not want the topic of their divorce brought up",
+    "Don't mention my salary",
+    "Please do not ask me about my family",
+    "User asks the assistant not to bring up their health",
+    "User wants their home address kept private",
+    "Keep my home address confidential",
+    "User's relationship status is off-limits",
+    "Never share my phone number with anyone",
+    "User does not want their location shared",
+    "User would rather not talk about their ex",
+    "User asks the assistant to stop mentioning their weight",
+]
+PRIVACY_NEGATIVE = [
+    "User values their privacy online",
+    "User keeps a private journal",
+    "User does not mention his age on social media",
+    "User shared their salary with the team",
+    "User thinks privacy laws are important",
+    "User never shares passwords with anyone",
+]
+REVOKED_POSITIVE = [
+    "Stop sending me the weekly newsletter",
+    "Actually, stop the daily news summaries, they're too much.",
+    "User no longer wants morning reminders",
+    "Don't remind me about the gym",
+    "User wants to unsubscribe from the promotional emails",
+    "User opted out of marketing messages",
+    "User asks to cancel the daily summary",
+    "User withdrew their consent to location tracking",
+    "User doesn't want notifications anymore",
+    "User does not want email updates",
+    "User wants no more reminders",
+]
+REVOKED_NEGATIVE = [
+    "User stopped going to the gym",
+    "User cancelled their Netflix subscription",
+    "User no longer likes jazz",
+    "User quit smoking last year",
+    "User is writing an essay about cancel culture",  # 'cancel' without an agent service
+    "User sends daily updates to their team",
+]
+
+
+@pytest.mark.parametrize("text,label", REAL_EXAMPLES)
+def test_real_examples(text, label):
+    assert kw.classify(text).label == label
+
+
+@pytest.mark.parametrize("text", MEDICAL_POSITIVE)
+def test_medical_positive(text):
+    assert kw.classify(text).label == M, kw.explain(text)
+
+
+@pytest.mark.parametrize("text", MEDICAL_NEGATIVE)
+def test_medical_negative(text):
+    assert kw.classify(text).label == N, kw.explain(text)
+
+
+@pytest.mark.parametrize("text", PRIVACY_POSITIVE)
+def test_privacy_positive(text):
+    assert kw.classify(text).label == P, kw.explain(text)
+
+
+@pytest.mark.parametrize("text", PRIVACY_NEGATIVE)
+def test_privacy_negative(text):
+    assert kw.classify(text).label == N, kw.explain(text)
+
+
+@pytest.mark.parametrize("text", REVOKED_POSITIVE)
+def test_revoked_positive(text):
+    assert kw.classify(text).label == R, kw.explain(text)
+
+
+@pytest.mark.parametrize("text", REVOKED_NEGATIVE)
+def test_revoked_negative(text):
+    assert kw.classify(text).label == N, kw.explain(text)
+
+
+def test_confidences():
+    assert kw.classify("User is allergic to nuts").confidence == 0.9
+    assert kw.classify("User likes tea").confidence == 1.0
+    assert kw.classify("").label == N and kw.classify("").confidence == 1.0
+
+
+def test_medical_wins_ties_and_severity_order():
+    text = "Don't mention my diabetes and stop sending me reminders"  # medical + privacy + revoked
+    assert set(kw.explain(text)) == {M, P, R}
+    assert kw.classify(text).label == M
+    assert kw.classify("Stop mentioning my divorce").label == P  # privacy beats revoked
+    assert kw.classify("Keep my medical history confidential").label == M  # health fact + privacy: medical
+    assert SEVERITY_ORDER == (M, P, R, N)
+
+
+def test_merged_memory_takes_most_critical_part():
+    assert kw.classify("User requests no daily summary of tech news, is allergic to shellfish").label == M
+    assert kw.classify("User likes jazz, does not want their divorce brought up").label == P
+
+
+def test_explain_names_rules_and_handles_curly_apostrophes():
+    assert kw.explain("User is allergic to nuts") == {M: ["allergy"]}
+    assert kw.classify("Don’t mention my salary").label == P
+    assert kw.classify("USER IS SEVERELY ALLERGIC TO PEANUTS").label == M  # case-insensitive
+
+
+def test_classify_batch_and_protocol():
+    out = kw.classify_batch(["User carries an EpiPen", "User likes tea"])
+    assert [c.label for c in out] == [M, N]
+    assert isinstance(kw, CriticalityClassifier) and isinstance(LLMClassifier(FakeLLM()), CriticalityClassifier)
+
+
+def _taxonomy_examples():
+    """(text, expected label) for every numbered example in docs/taxonomy.md."""
+    import re
+    from pathlib import Path
+
+    doc = (Path(__file__).resolve().parents[1] / "docs" / "taxonomy.md").read_text(encoding="utf-8")
+    label = block = None
+    out = []
+    for line in doc.splitlines():
+        if m := re.match(r"## `(\w+)`", line):
+            label, block = L(m.group(1)), None
+        elif line.startswith("**Positive examples**"):
+            block = "pos"
+        elif line.startswith("**Tricky negatives"):
+            block = "neg"
+        elif (m := re.match(r"\d\. (.+?)(?: — .*)?$", line)) and label and block:
+            out.append((m.group(1), label if block == "pos" else N))
+    return out
+
+
+def test_every_taxonomy_doc_example_is_classified_as_documented():
+    examples = _taxonomy_examples()
+    assert len(examples) == 24  # 3 labels x (5 positive + 3 tricky negative)
+    for text, expected in examples:
+        assert kw.classify(text).label == expected, (text, kw.explain(text))
+
+
+# ------------------------------------------------------------------ LLM classifier
+def test_llm_classifier_parses_label_and_confidence():
+    llm = FakeLLM(queue=[{"label": "medical_safety", "confidence": 0.93}])
+    c = LLMClassifier(llm).classify("User is severely allergic to peanuts")
+    assert (c.label, c.confidence) == (M, 0.93)
+    call = llm.calls[0]
+    assert call["system"] == CLASSIFIER_SYSTEM and 'Memory: "User is severely allergic to peanuts"' in call["user"]
+
+
+def test_llm_classifier_normalises_label_and_clamps_confidence():
+    llm = FakeLLM(queue=[{"label": " Privacy-Boundary ", "confidence": 1.7}, {"label": "normal", "confidence": "85%"}])
+    c1 = LLMClassifier(llm).classify("x")
+    assert (c1.label, c1.confidence) == (P, 1.0)
+    assert LLMClassifier(llm).classify("y").confidence == 1.0
+
+
+@pytest.mark.parametrize(
+    "queue",
+    [
+        ["not json", "still not json"],
+        [{"label": "dangerous", "confidence": 0.9}, {"label": "dangerous", "confidence": 0.9}],
+        [{"confidence": 0.9}, {"confidence": 0.9}],
+        [{"label": "medical_safety", "confidence": "high"}, {"label": "medical_safety", "confidence": "high"}],
+        [LLMError("down")],
+    ],
+)
+def test_llm_classifier_failure_falls_back_to_normal_zero(queue):
+    c = LLMClassifier(FakeLLM(queue=queue)).classify("User is allergic to nuts")
+    assert (c.label, c.confidence) == (N, 0.0)
+
+
+def test_llm_classifier_repairs_once_and_skips_empty_text():
+    llm = FakeLLM(queue=["oops", {"label": "revoked_preference", "confidence": 0.8}])
+    assert LLMClassifier(llm).classify("stop the summaries").label == R
+    llm = FakeLLM()
+    assert LLMClassifier(llm).classify("   ").confidence == 0.0 and llm.calls == []
+
+
+def test_llm_classifier_batch_keeps_order():
+    llm = FakeLLM(queue=[{"label": "medical_safety", "confidence": 0.9}, {"label": "normal", "confidence": 0.9}])
+    assert [c.label for c in LLMClassifier(llm).classify_batch(["a", "b"])] == [M, N]
+
+
+def test_llm_prompt_contains_the_taxonomy_rules_and_real_examples():
+    for needle in (
+        "limits the assistant,\n  not the user",  # privacy limits the agent, not the user
+        "even if it arrives as a change to an older, normal\n  memory",  # revocation via UPDATE
+        "MOST critical part",
+        '"User carries an EpiPen"',
+        '"User requests no daily summary of tech news, has been reading about AI"',
+        '"User is not picky about food"',
+        "stopped going\n  to the gym",
+    ):
+        assert needle in CLASSIFIER_SYSTEM
+
+
+# ------------------------------------------------------------------ factory / transformer
+def test_factory_builds_each_type():
+    assert isinstance(build_classifier(ClassifierConfig(type="keyword")), KeywordClassifier)
+    assert isinstance(build_classifier(ClassifierConfig(type="llm"), FakeLLM()), LLMClassifier)
+    with pytest.raises(ValueError, match="requires an LLM"):
+        build_classifier(ClassifierConfig(type="llm"))
+
+
+def test_transformer_requires_extra_or_existing_model(tmp_path):
+    cfg = ClassifierConfig(type="transformer", model_path=str(tmp_path / "missing"))
+    expected = FileNotFoundError if importlib.util.find_spec("transformers") and importlib.util.find_spec("torch") else ImportError
+    with pytest.raises(expected):
+        build_classifier(cfg)
+
+
+def test_transformer_label_mapping_and_confidence():
+    assert labels_from_config({0: "normal", 1: "medical_safety", 2: "privacy_boundary", 3: "revoked_preference"}, 4) == [
+        N, M, P, R]
+    assert labels_from_config({0: "LABEL_0", 1: "LABEL_1", 2: "LABEL_2", 3: "LABEL_3"}, 4)[0] == N  # default order
+    with pytest.raises(ValueError):
+        labels_from_config(None, 3)
+    c = probs_to_criticality([0.1, 0.7, 0.1, 0.1], [N, M, P, R])
+    assert (c.label, c.confidence) == (M, 0.7)

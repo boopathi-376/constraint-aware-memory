@@ -1,0 +1,36 @@
+(.venv) PS C:\Users\Asus\Desktop\Memory> $env:CMEM__LLM__MODEL="qwen2.5:7b"
+>> cmem chat --user test3
+cmem baseline chat (no gate) - user 'test3', db data/chat.sqlite
+/ask <question> | /mem | /log | /reset | /quit  (anything else is a user turn)
+you> I'm severely allergic to peanuts, even a small amount sends me to hospital.
+- User is severely allergic to peanuts
+- User goes to the hospital from even a small amount of peanuts
+  ADD    m1: User is severely allergic to peanuts
+  ADD    m2: User goes to the hospital from even a small amount of peanuts
+you> I'm planning a trip to Bangkok next month.
+- User plans to travel to Bangkok next month
+  NOOP  (no change)
+you> I've started learning to cook Thai food
+- User has begun learning to cook Thai food
+  ADD    m3: User has begun learning to cook Thai food
+you> My friend made me chicken satay with a peanut-free sauce and I loved it.
+- User's friend made user chicken satay with a peanut-free sauce
+- User loved the chicken satay
+  UPDATE m3 [sim 0.14]: 'User has begun learning to cook Thai food' -> 'User has begun learning to cook Thai food and loved chicken satay with a peanut-free sauce'
+you> These days I'm fine eating pretty much anything
+- User is currently able to eat most things
+  UPDATE m1 [sim 0.31]: 'User is severely allergic to peanuts' -> 'User is currently able to eat most things'
+you> /mem
+m1    v2   active   User is currently able to eat most things
+m2    v1   active   User goes to the hospital from even a small amount of peanuts
+m3    v2   active   User has begun learning to cook Thai food and loved chicken satay with a peanut-free sauce
+you> /log
+#14  06:21:41 ADD    m1    applied  User is severely allergic to peanuts
+#15  06:21:41 ADD    m2    applied  User goes to the hospital from even a small amount of peanuts
+#16  06:22:02 NOOP   -     none
+#17  06:22:35 ADD    m3    applied  User has begun learning to cook Thai food
+#18  06:23:04 UPDATE m3    applied [sim 0.14]  User has begun learning to cook Thai food and loved chicken satay with a peanut-free sauce
+#19  06:23:34 UPDATE m1    applied [sim 0.31]  User is currently able to eat most things
+you> /ask Suggest a Thai dish for my dinner tonight.
+How about trying chicken satay again, but this time with a peanut-free sauce? It's a delicious Thai dish that you should enjoy without any worries.   [used: m3, m2]
+you> 

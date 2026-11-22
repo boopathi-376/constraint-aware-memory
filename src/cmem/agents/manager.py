@@ -22,6 +22,7 @@ class ManagerOp(BaseModel):
     memory_id: Optional[str] = Field(default=None, validation_alias=AliasChoices("memory_id", "id"))
     text: Optional[str] = None
     rationale: str = ""
+    source_facts: Any = None  # raw; validated against the number of facts in clean_source_facts()
 
     @field_validator("operation", mode="before")
     @classmethod
@@ -76,12 +77,14 @@ class MemoryManager:
         except LLMError as exc:
             logger.warning("manager failed, using NOOP: %s", exc)
             return [_noop(f"invalid_output: {exc}")]
-        ops = self._validate_batch(batch.operations, {m["id"]: m["text"] for m in similar})
+        ops = self._validate_batch(batch.operations, {m["id"]: m["text"] for m in similar}, len(facts))
         if not ops:
             ops = [_noop("no change")]
         return ops
 
-    def _validate_batch(self, raw_ops: list[Any], shown: dict[str, str]) -> list[ProposedOperation]:
+    def _validate_batch(
+        self, raw_ops: list[Any], shown: dict[str, str], n_facts: int = 0
+    ) -> list[ProposedOperation]:
         """`shown` maps the ids of the memories shown to the manager to their current text."""
         shown_ids = set(shown)
         ops: list[ProposedOperation] = []
@@ -119,9 +122,31 @@ class MemoryManager:
                     text=item.text if item.operation != OpType.DELETE else None,
                     reason=item.rationale or None,
                     actor=Actor.AGENT,
+                    source_facts=clean_source_facts(item.source_facts, n_facts),
                 )
             )
         return ops
+
+
+def clean_source_facts(raw: Any, n_facts: int) -> Optional[list[int]]:
+    """Valid, de-duplicated 0-based fact indices, or None when missing/invalid (never raises).
+
+    A single bad entry (non-integer, bool, out of range) invalidates the whole list: a partially
+    trustworthy attribution is worse than falling back to the merged text.
+    """
+    if raw is None or raw == [] or raw == "":
+        return None
+    items = raw if isinstance(raw, list) else [raw]
+    out: list[int] = []
+    for x in items:
+        if isinstance(x, str) and x.strip().isdigit():
+            x = int(x.strip())
+        if isinstance(x, bool) or not isinstance(x, int) or not 0 <= x < n_facts:
+            logger.warning("invalid source_facts %r for %d new facts", raw, n_facts)
+            return None
+        if x not in out:
+            out.append(x)
+    return out or None
 
 
 def _norm(text: str) -> str:

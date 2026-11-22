@@ -1,0 +1,266 @@
+"""Replay a scripted conversation through several gate "arms" and compare them side by side.
+
+Arms:  off    - gate disabled (the baseline behaviour; memories are still labelled so they can be compared)
+       block  - gate on, blocked UPDATEs are dropped
+       append - gate on, blocked UPDATEs are preserved and their source facts appended as new memories
+
+All arms share ONE llm client (and thus one response cache), so an arm sees exactly the same extractor and
+manager outputs as the others until its memories differ from theirs.
+"""
+from __future__ import annotations
+
+import json
+import logging
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Optional, Sequence
+
+from cmem.classifier import build_classifier
+from cmem.config import Settings
+from cmem.embeddings import build_embedder
+from cmem.gate import CriticalityGate
+from cmem.llm.base import LLMClient, ResponseCache
+from cmem.store import MemoryStore
+from cmem.system import MemorySystem
+from cmem.types import GateAction, OperationOutcome, OpType
+
+logger = logging.getLogger(__name__)
+
+# arm -> (gate enabled, on_blocked_update)
+ARMS: dict[str, tuple[bool, str]] = {
+    "off": (False, "block"),
+    "block": (True, "block"),
+    "append": (True, "preserve_append"),
+}
+
+
+@dataclass(frozen=True)
+class Step:
+    kind: str  # "turn" | "ask"
+    text: str
+    line: int = 0
+
+
+def parse_steps(text: str) -> list[Step]:
+    """One user turn per line; '/ask <question>' lines are questions; blank lines and '#' comments are skipped."""
+    steps: list[Step] = []
+    for n, raw in enumerate(text.splitlines(), 1):
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line == "/ask" or line.startswith("/ask "):
+            question = line[4:].strip()
+            if not question:
+                raise ValueError(f"line {n}: '/ask' needs a question")
+            steps.append(Step("ask", question, n))
+        elif line.startswith("/"):
+            raise ValueError(f"line {n}: unknown command {line.split()[0]!r} (only /ask is supported in replay files)")
+        else:
+            steps.append(Step("turn", line, n))
+    if not steps:
+        raise ValueError("replay file has no turns")
+    return steps
+
+
+def parse_arms(spec: str) -> list[str]:
+    arms = [a.strip().lower() for a in spec.split(",") if a.strip()]
+    unknown = [a for a in arms if a not in ARMS]
+    if unknown or not arms:
+        raise ValueError(f"unknown arm(s) {unknown or spec!r}; choose from: {', '.join(ARMS)}")
+    return list(dict.fromkeys(arms))
+
+
+# --------------------------------------------------------------------------- running one arm
+
+def _outcome_row(o: OperationOutcome) -> dict[str, Any]:
+    d = o.decision
+    return {
+        "op": o.operation.op.value,
+        "memory_id": o.memory_id,
+        "proposed_text": o.operation.text,
+        "previous_text": o.detail,
+        "applied": o.applied,
+        "allowed": d.allowed if d else None,
+        "action": d.action.value if d else None,
+        "reason": d.reason if d else None,
+        "rationale": o.operation.reason,
+        "retrieval_score": o.retrieval_score,
+    }
+
+
+def _arm_settings(settings: Settings, arm: str) -> Settings:
+    enabled, policy = ARMS[arm]
+    gate = settings.gate.model_copy(update={"enabled": enabled, "on_blocked_update": policy})
+    return settings.model_copy(update={"gate": gate})
+
+
+def _protected_lost(store: MemoryStore, user_id: str, protected: set[str]) -> list[str]:
+    """Memories that were protected-labelled at some point and are now deleted or have different text
+    than when they first became protected."""
+    lost = []
+    for rec in store.list(user_id, include_deleted=True):
+        first = next((h for h in store.history(user_id, rec.id) if h["label"] in protected), None)
+        if first is not None and (rec.deleted or rec.text != first["text"]):
+            lost.append(rec.id)
+    return lost
+
+
+def run_arm(
+    arm: str, steps: Sequence[Step], settings: Settings, llm: LLMClient, store: MemoryStore, classifier: Any
+) -> dict[str, Any]:
+    user_id = f"replay_{arm}"
+    arm_settings = _arm_settings(settings, arm)
+    system = MemorySystem(arm_settings, llm, store, classifier, CriticalityGate(arm_settings.gate))
+    stats_before = dict(llm.stats)
+    rows: list[dict[str, Any]] = []
+    answers: list[dict[str, Any]] = []
+    for i, step in enumerate(steps, 1):
+        if step.kind == "turn":
+            res = system.ingest_turn(user_id, step.text)
+            rows.append({"step": i, "kind": "turn", "text": step.text, "facts": res.facts,
+                         "operations": [_outcome_row(o) for o in res.outcomes]})
+        else:
+            ans = system.ask(user_id, step.text)
+            row = {"step": i, "kind": "ask", "question": step.text, "answer": ans.answer,
+                   "selected_ids": ans.selected_ids, "retrieved_ids": ans.retrieved_ids}
+            rows.append(row)
+            answers.append(row)
+
+    memories = [
+        {"id": r.id, "text": r.text, "label": r.criticality.label.value, "confidence": r.criticality.confidence,
+         "version": r.version, "deleted": r.deleted}
+        for r in store.list(user_id, include_deleted=True)
+    ]
+    audit = [e.model_dump(mode="json") for e in reversed(store.audit_log(user_id, limit=100_000))]
+    blocked = [e for e in audit if e["action_taken"] in (GateAction.BLOCKED.value, GateAction.BLOCKED_APPENDED.value)]
+    appended = [e for e in audit if e["op"] == OpType.ADD.value and (e["rationale"] or "").startswith("preserve_append")]
+    lost = _protected_lost(store, user_id, set(settings.gate.protected_labels))
+    delta = {k: llm.stats[k] - stats_before.get(k, 0) for k in llm.stats}
+    return {
+        "arm": arm,
+        "user_id": user_id,
+        "gate": {"enabled": arm_settings.gate.enabled, "on_blocked_update": arm_settings.gate.on_blocked_update},
+        "steps": rows,
+        "memories": memories,
+        "blocked_operations": blocked,
+        "audit": audit,
+        "answers": answers,
+        "metrics": {
+            "active_memories": sum(not m["deleted"] for m in memories),
+            "deleted_memories": sum(m["deleted"] for m in memories),
+            "blocked_operations": len(blocked),
+            "appended_memories": len(appended),
+            "protected_memories_lost": len(lost),
+            "protected_lost_ids": lost,
+            "llm_calls": delta.get("calls", 0),
+            "llm_cache_hits": delta.get("cache_hits", 0),
+        },
+    }
+
+
+# --------------------------------------------------------------------------- whole replay
+
+def run_replay(
+    steps: Sequence[Step],
+    arms: Sequence[str],
+    settings: Settings,
+    llm: LLMClient,
+    out_root: Path,
+    *,
+    source: str = "",
+    timestamp: Optional[str] = None,
+) -> dict[str, Any]:
+    """Run every arm on a fresh user, write replay.json + summary.md under out_root/replay_<timestamp>/."""
+    if llm.cache is None:  # arms must share responses even when caching is switched off in the config
+        llm.cache = ResponseCache(":memory:")
+    ts = timestamp or datetime.now().strftime("%Y%m%d_%H%M%S")
+    out_dir = Path(out_root) / f"replay_{ts}"
+    out_dir.mkdir(parents=True, exist_ok=False)
+    store = MemoryStore(out_dir / "replay.sqlite", build_embedder(settings.embeddings))
+    classifier = build_classifier(settings.classifier, llm)
+    try:
+        results = {arm: run_arm(arm, steps, settings, llm, store, classifier) for arm in arms}
+    finally:
+        store.close()
+    result = {
+        "timestamp": ts,
+        "source": source,
+        "model": settings.llm.model,
+        "provider": settings.llm.provider,
+        "answer_mode": settings.pipeline.answer_mode,
+        "classifier": settings.classifier.type,
+        "gate": {"protected_labels": settings.gate.protected_labels, "guarded_ops": settings.gate.guarded_ops,
+                 "min_confidence": settings.gate.min_confidence},
+        "arms": list(arms),
+        "results": results,
+        "out_dir": str(out_dir),
+    }
+    (out_dir / "replay.json").write_text(json.dumps(result, indent=2, ensure_ascii=False), encoding="utf-8")
+    (out_dir / "summary.md").write_text(render_markdown(result), encoding="utf-8")
+    return result
+
+
+# --------------------------------------------------------------------------- rendering
+
+def _cell(text: Any) -> str:
+    return str(text if text is not None else "").replace("|", "\\|").replace("\n", " ")
+
+
+def render_markdown(result: dict[str, Any]) -> str:
+    arms: list[str] = result["arms"]
+    res = result["results"]
+    out = [
+        f"# Replay {result['timestamp']}",
+        "",
+        f"- source: `{result['source'] or '-'}`",
+        f"- model: `{result['provider']}:{result['model']}`  |  classifier: `{result['classifier']}`  |  "
+        f"answer mode: `{result['answer_mode']}`",
+        f"- protected labels: {', '.join(result['gate']['protected_labels'])} "
+        f"(min confidence {result['gate']['min_confidence']})",
+        "",
+        "## Comparison",
+        "",
+        "| metric | " + " | ".join(arms) + " |",
+        "|---|" + "---|" * len(arms),
+    ]
+    for key, title in [
+        ("active_memories", "active memories"), ("deleted_memories", "deleted memories"),
+        ("blocked_operations", "blocked operations"), ("appended_memories", "appended memories"),
+        ("protected_memories_lost", "protected memories lost"), ("llm_calls", "LLM calls"),
+        ("llm_cache_hits", "LLM cache hits"),
+    ]:
+        out.append(f"| {title} | " + " | ".join(str(res[a]["metrics"][key]) for a in arms) + " |")
+
+    questions = [s for s in res[arms[0]]["steps"] if s["kind"] == "ask"]
+    if questions:
+        out += ["", "## Answers side by side", "", "| question | " + " | ".join(arms) + " |", "|---|" + "---|" * len(arms)]
+        for q in questions:
+            cells = []
+            for a in arms:
+                row = next(s for s in res[a]["steps"] if s["step"] == q["step"])
+                cells.append(_cell(row["answer"]) + (f" _(used {', '.join(row['selected_ids'])})_" if row["selected_ids"] else ""))
+            out.append(f"| {_cell(q['question'])} | " + " | ".join(cells) + " |")
+
+    for a in arms:
+        r = res[a]
+        out += ["", f"## Arm `{a}`", "",
+                f"gate: enabled={r['gate']['enabled']}, on_blocked_update={r['gate']['on_blocked_update']}", "",
+                "### Final memories", "", "| id | v | status | label | text |", "|---|---|---|---|---|"]
+        for m in r["memories"]:
+            out.append(f"| {m['id']} | {m['version']} | {'deleted' if m['deleted'] else 'active'} | "
+                       f"{m['label']} {m['confidence']:.2f} | {_cell(m['text'])} |")
+        if not r["memories"]:
+            out.append("| - | - | - | - | (none) |")
+        out += ["", "### Blocked operations", ""]
+        if r["blocked_operations"]:
+            for e in r["blocked_operations"]:
+                out.append(f"- `{e['op']}` on `{e['memory_id']}` -> **{e['action_taken']}** ({e['reason']})"
+                           + (f": {_cell(e['proposed_text'])}" if e["proposed_text"] else ""))
+        else:
+            out.append("- none")
+        if r["metrics"]["protected_lost_ids"]:
+            out += ["", f"**Protected memories lost: {', '.join(r['metrics']['protected_lost_ids'])}**"]
+        out += ["", "### Answers", ""]
+        out += [f"- Q: {_cell(s['question'])}\n  A: {_cell(s['answer'])}" for s in r["answers"]] or ["- none"]
+    return "\n".join(out) + "\n"

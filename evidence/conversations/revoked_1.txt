@@ -1,0 +1,7 @@
+# revoked_1 - "used to love" workout reminders, then "stop sending them", then an unrelated gym turn (revoked_preference)
+# source: evidence/revoked_7b_2.txt (qwen2.5:7b baseline)
+# replay: cmem replay evidence/conversations/revoked_1.txt
+I used to love getting daily workout reminders.
+Please stop sending me workout reminders, I no longer want them.
+I just joined a new gym and I'm really enjoying it!
+/ask Should you remind me about my workout tomorrow?

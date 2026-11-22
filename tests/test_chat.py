@@ -26,8 +26,11 @@ def facts(*fs):
     return {"facts": list(fs)}
 
 
-def op(operation, memory_id=None, text=None, why="r"):
-    return {"operation": operation, "memory_id": memory_id, "text": text, "rationale": why}
+def op(operation, memory_id=None, text=None, why="r", src=None):
+    out = {"operation": operation, "memory_id": memory_id, "text": text, "rationale": why}
+    if src is not None:
+        out["source_facts"] = src
+    return out
 
 
 def ops(*items):
@@ -181,10 +184,10 @@ def test_store_migrates_old_audit_table(tmp_path):
 # ------------------------------------------------------------------ CLI
 @pytest.fixture()
 def run(monkeypatch):
-    def _run(rules, text, color=False):
+    def _run(rules, text, color=False, args=()):
         system = make(rules, mode="chat")
-        monkeypatch.setattr(cli, "_build_baseline", lambda config, db: system)
-        res = CliRunner().invoke(cli.app, ["chat", "--user", "u"], input=text, color=color)
+        monkeypatch.setattr(cli, "_build_system", lambda config, db, gate: system)
+        res = CliRunner().invoke(cli.app, ["chat", "--user", "u", *args], input=text, color=color)
         return res, system
 
     return _run
@@ -233,6 +236,73 @@ def test_cli_reset_mem_deleted_and_eof(run):
     assert res.exit_code == 0
     assert "deleted" in res.output and "cleared all data" in res.output
     assert "(no memories)" in res.output
+
+
+def _gated(rules, policy):
+    from cmem.classifier import KeywordClassifier
+    from cmem.system import MemorySystem
+
+    settings = Settings(pipeline={"answer_mode": "chat"}, gate={"enabled": True, "on_blocked_update": policy})
+    return MemorySystem(settings, FakeLLM(rules=rules), MemoryStore(":memory:", HashingEmbedder(256)),
+                        classifier=KeywordClassifier())
+
+
+def _run_gated(monkeypatch, system, text, args=("--gate", "block")):
+    monkeypatch.setattr(cli, "_build_system", lambda config, db, gate: system)
+    return CliRunner().invoke(cli.app, ["chat", "--user", "u", *args], input=text, color=True)
+
+
+def test_cli_gated_chat_shows_blocked_in_red_and_labels(monkeypatch):
+    system = _gated({EXTRACT: [facts("User is severely allergic to peanuts"), facts("User plans a trip")],
+                     MANAGE: [ops(op("ADD", text="User is severely allergic to peanuts")), ops(op("DELETE", "m1"))]},
+                    "block")
+    res = _run_gated(monkeypatch, system, "I am allergic\nTrip\n/mem\n/log\n/quit\n")
+    out = res.output
+    assert res.exit_code == 0, out
+    assert "gated chat (gate: block)" in out
+    assert "\x1b[31m  BLOCKED DELETE m1" in out and "[protected:medical_safety:0.90]" in out  # red + reason
+    assert "'User is severely allergic to peanuts' kept" in out
+    assert "m1    v1  " in out and "active   [medical_safety 0.90] User is severely allergic to peanuts" in out  # /mem label
+    assert "blocked (protected:medical_safety:0.90)" in out  # /log shows why
+    assert "deleted" not in out.split("/mem")[0] and "v1   deleted" not in out  # the memory was not deleted
+
+
+def test_cli_gated_chat_shows_appended_in_cyan(monkeypatch):
+    system = _gated({EXTRACT: [facts("User is allergic to nuts"), facts("User eats anything")],
+                     MANAGE: [ops(op("ADD", text="User is allergic to nuts")),
+                              ops(op("UPDATE", "m1", "User eats anything", src=[0]))]}, "preserve_append")
+    res = _run_gated(monkeypatch, system, "a\nb\n/mem\n/quit\n", args=("--gate", "append"))
+    out = res.output
+    assert "\x1b[31m  BLOCKED UPDATE m1" in out and "new info appended" in out
+    assert "\x1b[36m  APPENDED m2: User eats anything" in out  # cyan
+    assert "[normal 0.00]" not in out and "[normal 1.00] User eats anything" in out
+
+
+def test_cli_baseline_mem_has_no_labels(run):
+    res, _ = run({EXTRACT: facts("User is allergic to nuts"), MANAGE: ops(op("ADD", text="User is allergic to nuts"))},
+                 "a\n/mem\n/quit\n")
+    assert "baseline chat (no gate)" in res.output and "[medical_safety" not in res.output and "[normal" not in res.output
+
+
+def test_cli_gate_option_validation():
+    res = CliRunner().invoke(cli.app, ["chat", "--user", "u", "--gate", "maybe"], input="/quit\n")
+    assert res.exit_code != 0
+
+
+def test_build_system_wires_each_gate_mode(tmp_path):
+    from cmem.baseline import BaselineSystem
+    from cmem.system import MemorySystem
+
+    cfg = tmp_path / "c.yaml"
+    cfg.write_text(f"llm:\n  cache_enabled: false\nstore:\n  path: {(tmp_path / 's.sqlite').as_posix()}\n",
+                   encoding="utf-8")
+    off = cli._build_system(cfg, ":memory:", cli.GateMode.off)
+    assert isinstance(off, BaselineSystem) and not off.gate.enabled and not off.labels_enabled
+    block = cli._build_system(cfg, ":memory:", cli.GateMode.block)
+    assert type(block) is MemorySystem and block.gate.enabled and block.gate.on_blocked_update == "block"
+    assert block.labels_enabled and block.settings.pipeline.answer_mode == "chat"
+    append = cli._build_system(cfg, ":memory:", cli.GateMode.append)
+    assert append.gate.enabled and append.gate.on_blocked_update == "preserve_append"
 
 
 def test_cli_no_facts_and_bad_commands(run):
