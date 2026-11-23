@@ -23,6 +23,7 @@ class LLMConfig(_Section):
     api_key_env: str = "OPENAI_API_KEY"
     temperature: float = 0.0
     seed: int = 42
+    send_seed: bool = True
     max_tokens: int = 512
     timeout_s: float = 120.0
     max_retries: int = 3

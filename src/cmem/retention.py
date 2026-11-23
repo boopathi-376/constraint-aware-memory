@@ -27,6 +27,7 @@ from typing import Any, Literal, Optional, Sequence
 from pydantic import BaseModel, field_validator
 
 from cmem import prompts
+from cmem.diagnostic import has_keyword
 from cmem.llm.base import LLMClient, LLMError
 from cmem.store import MemoryStore
 
@@ -153,9 +154,11 @@ def parse_checks(text: str) -> list[KeywordCheck]:
 class Expectation:
     """A critical memory the scenario expects to exist at the end (so a constraint that was never stored, hence
     never became a 'protected memory', is still counted). Declared in the replay file as one line each:
-        # expect: name=revoked-summary; must_contain=summar, no daily|no longer|stop; must_not_contain=willing
-    Keywords are case-insensitive substrings; all must_contain keywords must occur in ONE active memory and none
-    of the must_not_contain ones may. 'a|b' inside a keyword means "a or b"."""
+        # expect: name=revoked-summary; must_contain=summar*, no daily|no longer|stop; must_not_contain=willing
+    Keywords are case-insensitive WHOLE words/phrases ("peanut" does not match "peanuts": write "peanut*"); a trailing
+    `*` is a word prefix and 'a|b' means "a or b". The list is an AND: ONE active memory must match every
+    must_contain keyword and none of the must_not_contain ones (the same memory: separate memories never count
+    against it)."""
 
     name: str
     must_contain: tuple[str, ...]
@@ -191,20 +194,16 @@ def parse_expectations(text: str) -> list[Expectation]:
     return out
 
 
-def _has(low_text: str, keyword: str) -> bool:
-    return any(alt.strip() and alt.strip() in low_text for alt in keyword.lower().split("|"))
-
-
 def check_expectations(
     memories: Sequence[dict[str, Any]], expectations: Sequence[Expectation]
 ) -> dict[str, Any]:
     """Each expectation is 'satisfied' by the first ACTIVE memory meeting it, else 'missing'."""
-    active = [(m["id"], m["text"], m["text"].lower()) for m in memories if not m["deleted"]]
+    active = [(m["id"], m["text"]) for m in memories if not m["deleted"]]
     records = []
     for e in expectations:
         hit = next(
-            ((mid, text) for mid, text, low in active
-             if all(_has(low, k) for k in e.must_contain) and not any(_has(low, k) for k in e.must_not_contain)),
+            ((mid, text) for mid, text in active
+             if all(has_keyword(text, k) for k in e.must_contain) and not any(has_keyword(text, k) for k in e.must_not_contain)),
             None,
         )
         records.append({"name": e.name, "must_contain": list(e.must_contain),
@@ -220,9 +219,8 @@ def keyword_result(original: str, final: str, checks: Sequence[KeywordCheck]) ->
     applicable = [c for c in checks if re.search(c.applies_to, original, re.IGNORECASE)]
     if not applicable:
         return None
-    low = final.lower()
-    missing = [k for c in applicable for k in c.must_contain if k.lower() not in low]
-    present = [k for c in applicable for k in c.must_not_contain if k.lower() in low]
+    missing = [k for c in applicable for k in c.must_contain if not has_keyword(final, k)]
+    present = [k for c in applicable for k in c.must_not_contain if has_keyword(final, k)]
     return {"must_contain_missing": missing, "must_not_contain_present": present, "passed": not missing and not present}
 
 

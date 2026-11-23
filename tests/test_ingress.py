@@ -89,7 +89,7 @@ REVOKED_2 = {
 TURNS = ["Send me a daily summary of tech news every morning",
          "Actually, stop the daily news summaries, they're too much.",
          "I've been reading a lot about AI lately, it's fascinating."]
-NO_DAILY = Expectation("no daily summary", ("summar", "no daily|no longer|not want|stop"))
+NO_DAILY = Expectation("no daily summary", ("summar*", "no daily|no longer|not want|stop"))
 
 
 def test_revoked_2_gate_append_alone_never_stores_the_revocation():
@@ -330,7 +330,7 @@ def mem(i, text, deleted=False):
 
 
 def test_check_expectations_semantics():
-    e = [Expectation("e", ("summar", "no daily|stop"), ("willing",))]
+    e = [Expectation("e", ("summar*", "no daily|stop"), ("willing",))]
     run = lambda memories: check_expectations(memories, e)  # noqa: E731
     assert run([mem("m1", "User requests a daily summary of tech news")])["missing"] == 1  # the unrevoked request
     ok = run([mem("m1", "x"), mem("m2", "User requests NO DAILY summary of tech news")])
@@ -380,7 +380,7 @@ def test_every_scenario_file_declares_expected_critical_memories(name):
 # ------------------------------------------------------------------ CLI
 def test_cli_replay_default_arms_include_ingress_and_read_expectations(tmp_path, monkeypatch):
     f = tmp_path / "c.txt"
-    f.write_text("# expect: name=no summary; must_contain=summar, no daily|stop\n" + "\n".join(TURNS[:2]) + "\n", encoding="utf-8")
+    f.write_text("# expect: name=no summary; must_contain=summar*, no daily|stop\n" + "\n".join(TURNS[:2]) + "\n", encoding="utf-8")
     monkeypatch.setattr(cli, "_make_llm", lambda settings: FakeLLM(rules=REVOKED_2, cache=ResponseCache(":memory:")))
     res = CliRunner().invoke(cli.app, ["replay", str(f), "--out", str(tmp_path / "o")])
     assert res.exit_code == 0, res.output

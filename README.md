@@ -41,7 +41,9 @@ cmem replay evidence/conversations/revoked_2.txt --config configs/gemini.yaml
   the quota again.
 - **Privacy.** Everything the pipeline sends (conversation turns, memories) goes to Google. Read the Gemini API terms for
   how free-tier data is used before sending anything private.
-- **Optional request fields** (`seed`, JSON mode) are dropped automatically if the server rejects them.
+- **`seed` is not supported** by Gemini's endpoint (it answers 400; JSON mode and the other fields work), so
+  `configs/gemini.yaml` sets `send_seed: false`. Runs are still deterministic in the sense that matters here: temperature 0
+  plus the response cache. Other optional fields are dropped automatically if a server rejects them.
 - To judge or generate with a stronger model than the pipeline, uncomment the `judge:` / `generator:` blocks in the config.
 
 *Work in progress.*

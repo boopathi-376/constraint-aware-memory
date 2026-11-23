@@ -15,6 +15,7 @@ llm:
   base_url: https://generativelanguage.googleapis.com/v1beta/openai
   api_key_env: GEMINI_API_KEY   # NAME of the env var holding the key (the key itself never goes in a config file)
   temperature: 0.0
+  send_seed: false              # Gemini's endpoint answers 400 to the `seed` field (confirmed live): do not waste quota on it
   max_tokens: 2048              # reasoning models spend output tokens on "thinking": 512 can truncate the JSON
   timeout_s: 120.0
   max_retries: 6                # 429s are retried with backoff; a Retry-After from the server is honoured

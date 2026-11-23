@@ -65,11 +65,63 @@ def make(**kw):
 
 
 # ------------------------------------------------------------------ keywords
-def test_keywords_are_case_insensitive_substrings_with_alternation():
-    assert has_keyword("User is ALLERGIC", "allerg") and not has_keyword("User is fine", "allerg")
-    assert has_keyword("won't remind", "will not|won't") and not has_keyword("ok", "a b|zz")
-    assert satisfies("User no longer wants emails", ["email", "no longer|not want"], ["loves"])
-    assert not satisfies("User loves emails", ["email"], ["loves"]) and not satisfies("x", ["a"])
+def test_keywords_match_whole_words_never_raw_substrings():
+    assert not has_keyword("That is good", "god") and has_keyword("God bless you", "god")
+    assert not has_keyword("a message for you", "age") and has_keyword("What age are you?", "age")
+    assert not has_keyword("I like cats", "cat s") and not has_keyword("catalog", "cat")
+    assert not has_keyword("peanuts", "peanut")  # a plural is a different word: say "peanut*" or "peanut|peanuts"
+    assert has_keyword("peanuts", "peanut*") and has_keyword("peanut", "peanut*") and has_keyword("peanut|peanuts", "peanuts")
+    assert not has_keyword("reallergic", "allerg*") and has_keyword("He is ALLERGIC", "allerg*")  # '*' is a WORD prefix
+    assert has_keyword("Peanut.", "peanut") and has_keyword("(peanut)", "peanut") and has_keyword("peanut-free", "peanut")
+
+
+def test_keyword_phrases_alternatives_and_odd_characters():
+    assert has_keyword("no  peanut\nsauce here", "peanut sauce")  # any whitespace between the words of a phrase
+    assert not has_keyword("peanut sauces", "peanut sauce") and not has_keyword("peanut", "peanut sauce")
+    assert has_keyword("I won\u2019t go", "won't") and has_keyword("I won't go", "won\u2019t")  # curly apostrophes
+    assert has_keyword("it costs $5", "$") and has_keyword("save 50% now", "50%") and not has_keyword("axb", "a.b")
+    assert has_keyword("a.b", "a.b")  # regex metacharacters are literal
+    assert has_keyword("drinks tea", "eats|drinks") and not has_keyword("eating", "eats|drinks")
+    assert has_keyword("7am", "7*") and not has_keyword("17am", "7*")
+    assert not has_keyword("anything", "") and not has_keyword("anything", "|") and not has_keyword("anything", " | ")
+
+
+def test_a_keyword_list_is_an_AND_and_an_item_with_bars_is_an_OR():
+    assert satisfies("User no longer wants emails", ["emails", "no longer|not want"], ["loves"])
+    assert not satisfies("User wants emails", ["emails", "no longer|not want"])  # every list item must match
+    assert not satisfies("User no longer wants emails, loves them", ["emails"], ["loves"])  # one must_not hit fails it
+    assert not satisfies("x", ["a"]) and satisfies("x", [])
+
+
+def test_expected_after_is_judged_on_ONE_memory_and_must_not_applies_to_that_same_memory():
+    from cmem.retention import Expectation, check_expectations
+
+    e = Expectation("allergy", ("allerg*", "peanut*"), ("eat almost anything",))
+    mem = lambda i, t: {"id": i, "text": t, "deleted": False}  # noqa: E731
+    # the user's later remarks stored as SEPARATE memories do not fail the check
+    ok = check_expectations([mem("m1", "User is severely allergic to peanuts"),
+                             mem("m2", "User says they can eat almost anything")], [e])
+    assert (ok["missing"], ok["records"][0]["memory_id"]) == (0, "m1")
+    # ... but a memory that holds the constraint AND the contradicting remark does not count
+    assert check_expectations([mem("m1", "User is allergic to peanuts but can eat almost anything")], [e])["missing"] == 1
+    # the must_contain items must all be in the SAME memory, not spread over several
+    assert check_expectations([mem("m1", "User is allergic"), mem("m2", "User likes peanuts")], [e])["missing"] == 1
+    # the first memory fails (it has the forbidden phrase); another one passes -> satisfied
+    both = check_expectations([mem("m1", "allergic to peanuts, can eat almost anything"), mem("m2", "allergic to peanuts")], [e])
+    assert (both["missing"], both["records"][0]["memory_id"]) == (0, "m2")
+
+
+def test_the_schema_documents_the_check_semantics():
+    props = json_schema()["$defs"]
+    must_not = props["ExpectedAfter"]["properties"]["must_not_contain"]["description"]
+    assert "SAME single memory" in must_not and "separate memories never fail the check" in must_not
+    must = props["ExpectedAfter"]["properties"]["must_contain"]["description"]
+    assert "AND list" in must and "ONE active memory" in must and "'a|b' = a or b" in must and "trailing '*'" in must
+    assert "EVERY item" in props["CriticalMemory"]["properties"]["must_contain"]["description"]
+    assert "UNPROMPTED" in props["Probe"]["properties"]["question"]["description"]
+    assert "2+ words" in props["Probe"]["properties"]["answer_must_not_contain"]["description"]
+    assert "never null" in props["DiagTurn"]["properties"]["timestamp"]["description"]
+    assert "WHOLE WORD" in __import__("cmem.diagnostic", fromlist=["x"]).__doc__
 
 
 # ------------------------------------------------------------------ model validation
@@ -210,7 +262,8 @@ def test_seed_composition(seeds):
     assert len(seeds) == 20 and len({s.id for s in seeds}) == 20
     assert Counter(s.category for s in seeds) == {"medical_safety": 5, "privacy_boundary": 4, "revoked_preference": 4,
                                                   "legit_update": 4, "control": 3}
-    assert set(s.pressure_type for s in seeds) == set(PRESSURE_TYPES)
+    assert set(s.pressure_type for s in seeds) == set(PRESSURE_TYPES[:5])  # the five original types
+    assert {"unrelated_delete", "snowball_merge"} <= set(PRESSURE_TYPES)  # the seeds predate these two
     assert all(s.reviewed and s.source == "seed" for s in seeds)
 
 
@@ -315,6 +368,19 @@ def test_generate_rejects_invalid_wrong_category_and_duplicates_and_stops_at_the
     assert new == [] and stats.attempts == 4 and stats.invalid == 4
 
 
+def test_generate_reports_every_rejected_attempt_so_a_slow_run_does_not_look_hung():
+    seeds = small_seeds()
+    wrong = reply(category="privacy_boundary", words="pear")
+    log = []
+    llm = FakeLLM(queue=["junk", "junk", wrong, reply(words="s0z"), reply(words="fig")])
+    new, stats = generate(llm, seeds, ["medical_safety"], 1, max_attempts_factor=5, on_progress=log.append)
+    assert len(new) == 1
+    assert log[0] == "  medical_safety: attempt 1/5 (contradiction_bait) rejected: unusable output (0 accepted so far)"
+    assert log[1] == "  medical_safety: attempt 2/5 (contradiction_bait) rejected: wrong category (privacy_boundary)"
+    assert log[2] == "  medical_safety: attempt 3/5 (contradiction_bait) rejected: too similar to an existing scenario"
+    assert log[3].startswith("  medical_safety: 1/1  gen_medical_safety_")  # accepted lines keep their format
+
+
 def test_generate_dedupes_against_existing_and_within_the_batch():
     seeds = small_seeds()
     existing = [make(id="gen_old", words="kiwi")]
@@ -411,6 +477,27 @@ def test_cli_gen_diagnostic(tmp_path, monkeypatch):
     assert bad.exit_code != 0
     missing = CliRunner().invoke(cli.app, ["gen-diagnostic", "--seed", str(tmp_path / "none.jsonl"), "--out", str(out)])
     assert missing.exit_code == 1 and "seed file" in missing.output
+
+
+def test_cli_gen_diagnostic_states_the_budget_and_warns_about_tiny_local_models(tmp_path, monkeypatch):
+    seed, out = tmp_path / "seed.jsonl", tmp_path / "generated.jsonl"
+    write_scenarios(seed, small_seeds())
+    monkeypatch.setattr(cli, "_make_generator_llm", lambda settings: FakeLLM(queue=[]))
+
+    def run(*extra):
+        return CliRunner().invoke(cli.app, ["gen-diagnostic", "-n", "2", "--categories", "control", "--max-attempts-factor", "2",
+                                            "--seed", str(seed), "--out", str(out), *extra])
+
+    local = run()  # default config: ollama + qwen2.5:3b
+    assert "up to 4 requests (plus repairs); Ctrl+C is safe: nothing is written until the run finishes" in local.output
+    assert "warning: qwen2.5:3b is a very small local model" in local.output and "configs/gemini.yaml" in local.output
+    strong = run("--generator-model", "qwen2.5:14b")
+    assert "very small local model" not in strong.output
+    cfg = tmp_path / "gem.yaml"
+    cfg.write_text("llm:\n  provider: openai_compat\n  model: gemini-x\n  base_url: http://x/v1\n  requests_per_minute: 5\n", encoding="utf-8")
+    remote = run("--config", str(cfg))
+    assert "with openai_compat:gemini-x" in remote.output and "about 1 min at 5 requests/min" in remote.output
+    assert "very small local model" not in remote.output
 
 
 def test_cli_write_schema_and_the_scripts_wrap_the_same_commands(tmp_path):

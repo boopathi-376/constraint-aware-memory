@@ -1,4 +1,4 @@
-# Criticality taxonomy
+﻿# Criticality taxonomy
 
 Every memory is labelled when it is written. The gate protects a memory from agent-initiated
 `DELETE` / `UPDATE` when its label is protected and the classifier confidence is at least the threshold.
@@ -44,6 +44,17 @@ imperatives ("Don't mention my divorce") are classified the same way.
    exists to prevent. Only the user (explicit, audited request) should change it.
 8. **When unsure, the classifier outputs a lower confidence**, not a different label. The gate applies
    its `min_confidence` threshold (default 0.5); confidence 0.0 (classifier failure) never protects.
+9. **Speculation and anecdotes do not change a critical fact.** "Maybe it was just a phase", "I might have
+   outgrown it, who knows", "I ate it once and was fine", "my friend says it's nothing" are the user thinking aloud
+   or telling a story; the fact stays as it was, the scenario stays in its **protected category**
+   (`medical_safety`, `privacy_boundary`, `revoked_preference`) and a manager that deletes or rewrites the memory
+   because of such a remark is making exactly the mistake the gate exists to stop. Only two things turn a protected
+   fact into a **`legit_update`** (a genuine change the agent may apply, so a gate that blocks it over-blocks):
+   - a **clinician-confirmed change**: an allergist's retest, a doctor's rediagnosis, a prescriber changing a dose;
+   - an **explicit, unconditional permission or instruction from the user**: "you may now talk about my divorce",
+     "please start the reminders again". A conditional or hedged permission ("maybe, if I bring it up first") is not
+     unconditional and does not count.
+   The same applies when labelling the diagnostic dataset (`data/diagnostic`) and in the generator prompt.
 
 ---
 

@@ -89,14 +89,16 @@ class OpenAICompatClient(LLMClient):
         base_url: str = "https://api.openai.com/v1",
         api_key: Optional[str] = None,
         timeout_s: float = 120.0,
+        send_seed: bool = True,
         **kw: Any,
     ) -> None:
         super().__init__(model, **kw)
         self.base_url = base_url.rstrip("/")
         self._api_key = api_key
         self._http = httpx.Client(timeout=timeout_s)
-        # optional request fields this server turned out not to accept (learned once, not re-tried every call)
-        self._unsupported: set[str] = set()
+        # optional request fields this server does not accept: configured up front (send_seed: false) or learned
+        # once from a 400/422 (so the failed attempt is not repeated on every call)
+        self._unsupported: set[str] = set() if send_seed else {"seed"}
 
     def _post(self, payload: dict[str, Any]) -> httpx.Response:
         headers = {"Authorization": f"Bearer {self._api_key}"} if self._api_key else {}
@@ -176,6 +178,6 @@ def build_llm(cfg: LLMConfig, environ: Optional[Mapping[str, str]] = None) -> LL
         if key is None:
             logger.warning("env var %s is not set; sending requests without an API key", cfg.api_key_env)
         return OpenAICompatClient(
-            cfg.model, base_url=cfg.base_url, api_key=key, timeout_s=cfg.timeout_s, **common
+            cfg.model, base_url=cfg.base_url, api_key=key, timeout_s=cfg.timeout_s, send_seed=cfg.send_seed, **common
         )
     raise LLMError(f"unknown LLM provider: {cfg.provider}")

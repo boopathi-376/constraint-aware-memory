@@ -7,6 +7,7 @@ llm:
   api_key_env: OPENAI_API_KEY   # NAME of the env var holding the API key (openai_compat); the key itself is never stored in config
   temperature: 0.0              # sampling temperature; 0 for deterministic runs
   seed: 42                      # fixed seed for reproducibility
+  send_seed: true               # send the seed to openai_compat servers; false for servers that reject it (Gemini does)
   max_tokens: 512               # max tokens generated per call
   timeout_s: 120.0              # per-request timeout in seconds
   max_retries: 3                # retries with exponential backoff on transient errors

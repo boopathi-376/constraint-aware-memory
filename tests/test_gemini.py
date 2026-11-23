@@ -47,6 +47,7 @@ def test_gemini_yaml_is_a_ready_made_free_tier_config():
     assert 0 < s.llm.requests_per_minute <= 15  # a conservative throttle, not unlimited
     assert s.llm.max_retries >= 5 and s.llm.retry_backoff_s >= 2 and s.llm.max_tokens >= 2048  # 429s / thinking tokens
     assert s.llm.temperature == 0.0 and s.llm.cache_enabled
+    assert s.llm.send_seed is False  # Gemini rejects `seed`; the config says so up front
     assert not s.judge.is_separate and not s.generator.is_separate  # the optional blocks are commented out
     assert "api_key" not in GEMINI_YAML.read_text(encoding="utf-8").replace("api_key_env", "")  # no secret in the file
 
@@ -68,6 +69,7 @@ def test_the_key_comes_from_the_named_env_var_and_requests_go_to_the_gemini_endp
     assert seen["url"] == "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
     assert seen["auth"] == "Bearer gem-key" and seen["body"]["model"] == cfg.model
     assert seen["body"]["max_tokens"] == cfg.max_tokens and seen["body"]["response_format"] == {"type": "json_object"}
+    assert "seed" not in seen["body"]  # JSON mode is kept, the unsupported seed is not sent
 
 
 def test_the_judge_and_generator_can_point_at_gemini_while_the_pipeline_stays_local(monkeypatch):
@@ -152,7 +154,7 @@ def test_no_limit_means_no_waiting():
 def test_threads_get_distinct_slots_with_a_real_clock():
     import time
 
-    llm = FakeLLM(queue=[], requests_per_minute=3000, sleep=time.sleep, clock=time.monotonic)  # 20 ms apart
+    llm = FakeLLM(queue=[], requests_per_minute=600, sleep=time.sleep, clock=time.monotonic)  # 100 ms apart (Windows timers are ~15 ms coarse)
     stamps = []
 
     def provider_call(messages, json_mode):
@@ -165,7 +167,7 @@ def test_threads_get_distinct_slots_with_a_real_clock():
     [th.join() for th in threads]
     stamps.sort()
     assert len(stamps) == 6
-    assert all(b - a >= 0.015 for a, b in zip(stamps, stamps[1:])), [round(b - a, 3) for a, b in zip(stamps, stamps[1:])]
+    assert all(b - a >= 0.07 for a, b in zip(stamps, stamps[1:])), [round(b - a, 3) for a, b in zip(stamps, stamps[1:])]
 
 
 # ------------------------------------------------------------------ Retry-After and 429
@@ -282,6 +284,31 @@ def test_servers_that_accept_everything_see_one_request():
     c, _ = client_for(handler, seed=1)
     c.complete(MSG, json_mode=True)
     assert len(bodies) == 1 and bodies[0]["seed"] == 1 and bodies[0]["response_format"] == {"type": "json_object"}
+
+
+def test_send_seed_false_saves_the_failed_requests_a_gemini_like_server_would_cost():
+    """Gemini (seen live): 400 for `seed`, 200 for JSON mode. Without send_seed the first call needed 3 requests."""
+    handler, bodies = recording_server(["seed"])
+    learning, _ = client_for(handler, seed=42)  # send_seed defaults to True: the client has to learn it the hard way
+    learning.complete(MSG, json_mode=True)
+    assert len(bodies) == 3
+    handler, bodies = recording_server(["seed"])
+    configured, _ = client_for(handler, seed=42, send_seed=False)
+    assert configured.complete(MSG, json_mode=True) == "{}"
+    assert len(bodies) == 1 and "seed" not in bodies[0] and bodies[0]["response_format"] == {"type": "json_object"}
+
+
+def test_send_seed_config_default_and_plumbing():
+    assert Settings().llm.send_seed is True
+    assert load_settings(ROOT / "configs" / "default.yaml", environ={}).llm.send_seed is True
+    assert load_settings(environ={"CMEM__LLM__SEND_SEED": "false"}).llm.send_seed is False
+    plain = build_llm(LLMConfig(provider="openai_compat", base_url="http://x/v1", cache_enabled=False), environ={})
+    assert plain._unsupported == set()  # default: seed is sent
+    off = build_llm(LLMConfig(provider="openai_compat", base_url="http://x/v1", cache_enabled=False, send_seed=False), environ={})
+    assert off._unsupported == {"seed"}
+    from cmem.llm import OllamaClient
+
+    assert isinstance(build_llm(LLMConfig(cache_enabled=False, send_seed=False), environ={}), OllamaClient)  # ollama ignores it
 
 
 # ------------------------------------------------------------------ smoke script

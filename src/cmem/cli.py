@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from enum import Enum
 from pathlib import Path
 from typing import Any, Optional
@@ -296,6 +297,11 @@ def gen_diagnostic(
     threshold: float = typer.Option(0.6, help="Word-set similarity at or above which a scenario is a duplicate."),
     generator_model: Optional[str] = typer.Option(
         None, "--generator-model", help="Model for generation (default: generator.* config, else the LLM model)."),
+    pressure: str = typer.Option(
+        "all", help="Comma-separated pressure types, or 'all'. They are used in turn: one per accepted scenario."),
+    classifier_check: bool = typer.Option(
+        True, "--classifier-check/--no-classifier-check",
+        help="Reject a legit_update whose critical memory the keyword + LLM classifiers would call normal."),
     write_schema: bool = typer.Option(False, "--write-schema", help="Only (re)write schema.json next to the seed file."),
     config: Optional[Path] = typer.Option(None, help="YAML config (default: configs/default.yaml)."),
     verbose: bool = typer.Option(False, "--verbose", "-v", help="Show log messages."),
@@ -314,17 +320,62 @@ def gen_diagnostic(
     bad = [c for c in cats if c not in diag.CATEGORIES]
     if bad:
         raise typer.BadParameter(f"unknown categories {bad}; choose from: {', '.join(diag.CATEGORIES)}")
+    pressures = list(diag.PRESSURE_TYPES) if pressure.strip().lower() == "all" else [p.strip() for p in pressure.split(",") if p.strip()]
+    bad_p = [p for p in pressures if p not in diag.PRESSURE_TYPES]
+    if bad_p or not pressures:
+        raise typer.BadParameter(f"unknown pressure types {bad_p or pressure!r}; choose from: {', '.join(diag.PRESSURE_TYPES)}")
     settings = _settings(config, {"generator": {"model": generator_model}} if generator_model else None)
     gen_cfg = resolve_generator_config(settings)
     typer.echo(f"generating {per_category} per category ({', '.join(cats)}) with {gen_cfg.provider}:{gen_cfg.model}")
+    budget = per_category * len(cats) * max_attempts_factor
+    eta = f", about {budget / gen_cfg.requests_per_minute:.0f} min at {gen_cfg.requests_per_minute:g} requests/min" if gen_cfg.requests_per_minute else ""
+    typer.echo(f"up to {budget} requests (plus repairs){eta}; Ctrl+C is safe: nothing is written until the run finishes")
+    if gen_cfg.provider == "ollama" and re.search(r"[:\-](0\.5|1|1\.5|2|3)b\b", gen_cfg.model.lower()):
+        typer.echo(f"warning: {gen_cfg.model} is a very small local model. It is slow here and its scenarios are often "
+                   "invalid or derivative. For real data use --config configs/gemini.yaml, --generator-model, or the "
+                   "`generator:` config section.", err=True)
+    gen_llm = _make_generator_llm(settings)
+    classifiers: dict = {}
+    if classifier_check:
+        from cmem.classifier import KeywordClassifier, LLMClassifier
+
+        classifiers = {"keyword": KeywordClassifier(), "llm": LLMClassifier(gen_llm)}
     try:
-        stats = run_generation(_make_generator_llm(settings), seed, out, cats, per_category, fresh=fresh,
-                               max_attempts_factor=max_attempts_factor, threshold=threshold, on_progress=typer.echo)
+        stats = run_generation(gen_llm, seed, out, cats, per_category, fresh=fresh, pressures=pressures,
+                               classifiers=classifiers, max_attempts_factor=max_attempts_factor, threshold=threshold,
+                               on_progress=typer.echo)
     except ValueError as exc:
         typer.echo(str(exc), err=True)
         raise typer.Exit(1) from exc
     typer.echo(f"{stats.summary()} -> {out} (reviewed: false). Next: every annotator runs "
                "`cmem review-diagnostic --annotator <name>`")
+
+
+@app.command("lint-diagnostic")
+def lint_diagnostic(
+    path: Path = typer.Argument(..., exists=True, dir_okay=False, help="Scenario file to check, e.g. data/diagnostic/generated.jsonl."),
+    seed: Path = typer.Option(Path("data/diagnostic/seed.jsonl"), help="Seeds: scenarios are also compared with them for duplicates."),
+    threshold: float = typer.Option(0.5, help="Premise word-overlap at or above which two scenarios are near-duplicates."),
+    llm: bool = typer.Option(True, "--llm/--no-llm", help="Also run the LLM classifier on each critical memory (needs the configured LLM)."),
+    fix_timestamps: bool = typer.Option(True, "--fix-timestamps/--no-fix-timestamps",
+                                        help="Fill null timestamps in the file (the ONLY thing lint ever changes)."),
+    strict: bool = typer.Option(False, "--strict", help="Exit with status 1 if there is any error-level finding."),
+    config: Optional[Path] = typer.Option(None, help="YAML config (default: configs/default.yaml)."),
+) -> None:
+    """Report problems in a scenario file: near-duplicates, single-word must_not keywords, 'what to avoid' probes,
+    classifier disagreements. Nothing is deleted or edited except null timestamps."""
+    from cmem import diagnostic_lint as dl
+    from cmem.classifier import KeywordClassifier, LLMClassifier
+    from cmem.diagnostic import read_scenarios_lenient
+
+    classifiers: dict = {"keyword": KeywordClassifier()}
+    if llm:
+        classifiers["llm"] = LLMClassifier(_make_llm(_settings(config)))
+    seeds = read_scenarios_lenient(seed)[0] if seed.exists() else []
+    report = dl.lint(path, seeds, classifiers, threshold, fix_timestamps)
+    typer.echo(dl.format_report(report))
+    if strict and report.errors:
+        raise typer.Exit(1)
 
 
 def _review_pool(seed: Path, generated: Path, no_seed: bool = False) -> list:

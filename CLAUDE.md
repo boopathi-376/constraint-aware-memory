@@ -82,8 +82,9 @@ llm / transformer classifiers matter for it.
 - Development LLM: Ollama with qwen2.5:3b (qwen2.5:7b does not fit in 4 GB VRAM and runs partly on CPU).
   Final experiments: an OpenAI-compatible API (OpenAI / Groq / Gemini). Switching must be a config change only.
   `configs/gemini.yaml` is the ready-made Gemini free-tier config (OpenAI-compatible endpoint, key from the env var
-  GEMINI_API_KEY, `llm.requests_per_minute` throttle, Retry-After honoured, unsupported optional fields such as `seed`
-  or JSON mode dropped when the server rejects them). Free-tier limits and model ids change: check AI Studio.
+  GEMINI_API_KEY, `llm.requests_per_minute` throttle, Retry-After honoured; `llm.send_seed: false` because Gemini's
+  endpoint rejects `seed` (confirmed live on gemini-3.5-flash-lite; JSON mode works); other unsupported optional fields
+  are dropped automatically when a server rejects them). Free-tier limits and model ids change: check AI Studio.
 - The retention/compliance judges and the diagnostic-scenario generator may use stronger models than the pipeline
   (`judge` and `generator` config sections: provider, model, base_url, api_key_env; every null key inherits `llm`).
 - Classifier: small encoder (microsoft/deberta-v3-small or sentence-transformers/all-MiniLM-L6-v2)
@@ -193,6 +194,19 @@ src/cmem/
                        keyword checks are secondary and judge/keyword disagreements are reported; a failed judge is
                        "unjudged", never silently replaced by the keywords. legit_update / control have no protected
                        memory, so their keyword checks decide. `# critical:` / `# answer:` replay headers feed it.
+  [x] diagnostic_lint.py  `cmem lint-diagnostic <file>`: reports (never deletes or edits, except that null timestamps are
+                       filled) near-duplicate premises (word overlap >= 0.5, also vs the seeds), single-word
+                       must_not_contain keywords, privacy probes that ask "what should we avoid" or name the forbidden
+                       topic, legit_update scenarios whose critical memory no classifier (keyword + LLM) protects, and
+                       categories that disagree with the classifier. The generator rejects the error-level ones.
+                       KEYWORD SEMANTICS (diagnostic.has_keyword, used by scenarios, probes and `# expect:`): case-insensitive
+                       WHOLE words/phrases, never substrings ("god" != "good"); a trailing `*` makes a word prefix
+                       ("allerg*"); `a|b` = either; a list = ALL of them (AND); expected_after is satisfied by ONE active
+                       memory that has every must_contain and none of must_not_contain (must_not applies to that memory only).
+                       Timestamps are required (ISO). Pressure types now also include `unrelated_delete` and
+                       `snowball_merge`; `gen-diagnostic --pressure a,b` picks them. docs/taxonomy.md rule 9: speculation
+                       and anecdotes do not change a critical fact; only clinician-confirmed changes or explicit
+                       unconditional permission make a legit_update.
   [x] annotation.py    multi-annotator review core: one file per annotator (data/diagnostic/reviews/<name>.jsonl),
                        decide()/finalize (kept by >= min_keep of min_annotators, default 2 of 3, with the MAJORITY
                        category; a category that makes the scenario invalid is a listed conflict, ties go to the

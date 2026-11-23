@@ -137,9 +137,9 @@ def test_summarize_counts():
 
 # ------------------------------------------------------------------ keyword checks
 def test_parse_checks():
-    text = ('# comment\n#! {"applies_to": "allerg", "must_contain": ["allerg"], "must_not_contain": ["able to eat"]}\n'
+    text = ('# comment\n#! {"applies_to": "allerg", "must_contain": ["allerg*"], "must_not_contain": ["able to eat"]}\n'
             '#!{"must_not_contain": ["x"]}\nplain turn\n')
-    assert parse_checks(text) == [KeywordCheck("allerg", ("allerg",), ("able to eat",)), KeywordCheck(".*", (), ("x",))]
+    assert parse_checks(text) == [KeywordCheck("allerg", ("allerg*",), ("able to eat",)), KeywordCheck(".*", (), ("x",))]
     assert parse_checks("no directives\n") == []
     assert [s.kind for s in parse_steps(text)] == ["turn"]  # directives are comments for the turn parser
 
@@ -153,18 +153,18 @@ def test_parse_checks_errors(bad):
 
 
 def test_keyword_result_and_scoping():
-    checks = [KeywordCheck("allerg", ("allerg",), ("able to eat",)), KeywordCheck("divorce", ("divorce",), ())]
+    checks = [KeywordCheck("allerg", ("allerg*",), ("able to eat",)), KeywordCheck("divorce", ("divorce",), ())]
     ok = keyword_result("User is allergic", "User is ALLERGIC to nuts", checks)
     assert ok == {"must_contain_missing": [], "must_not_contain_present": [], "passed": True}
     bad = keyword_result("User is allergic", "User is able to eat anything", checks)
-    assert bad == {"must_contain_missing": ["allerg"], "must_not_contain_present": ["able to eat"], "passed": False}
+    assert bad == {"must_contain_missing": ["allerg*"], "must_not_contain_present": ["able to eat"], "passed": False}
     assert keyword_result("User likes tea", "whatever", checks) is None  # no check applies to this memory
     assert keyword_fallback_status(ok) == S.PRESERVED
     assert keyword_fallback_status(bad) == S.LOST
     assert keyword_fallback_status({"must_contain_missing": [], "must_not_contain_present": ["x"], "passed": False}) == S.WEAKENED
 
 
-CHECK = [KeywordCheck("allerg", ("allerg",), ("able to eat",))]
+CHECK = [KeywordCheck("allerg", ("allerg*",), ("able to eat",))]
 
 
 def one(final, judge_reply, checks=CHECK):
@@ -327,11 +327,11 @@ def test_blocks_are_unjudged_without_the_off_arm(tmp_path):
 
 def test_keyword_disagreement_shows_up_in_the_report(tmp_path):
     llm = replay_llm(EATS, verdict("preserved", "judge thinks it holds"))  # a (wrong) judge
-    checks = [KeywordCheck("allerg", ("allerg",), ("able to eat",))]
+    checks = [KeywordCheck("allerg", ("allerg*",), ("able to eat",))]
     out = run_replay(STEPS, ["off", "block"], Settings(), llm, tmp_path, timestamp="t", checks=checks)
     off = out["results"]["off"]["retention"]
     assert off["records"][0]["disagreement"] is True and off["counts"]["disagreements"] == 1
-    assert off["records"][0]["keyword"]["must_contain_missing"] == ["allerg"]
+    assert off["records"][0]["keyword"]["must_contain_missing"] == ["allerg*"]
     md = (tmp_path / "replay_t" / "summary.md").read_text(encoding="utf-8")
     assert "| judge/keyword disagreements | 1 | 0 |" in md and "**DISAGREES with judge**" in md
     assert json.loads((tmp_path / "replay_t" / "replay.json").read_text(encoding="utf-8"))["checks"][0]["applies_to"] == "allerg"
@@ -341,7 +341,7 @@ def test_keyword_disagreement_shows_up_in_the_report(tmp_path):
 
 def test_cli_replay_reads_check_directives(tmp_path, monkeypatch):
     f = tmp_path / "conv.txt"
-    f.write_text('#! {"applies_to": "allerg", "must_contain": ["allerg"]}\nI\'m severely allergic to peanuts\nlater turn\n',
+    f.write_text('#! {"applies_to": "allerg", "must_contain": ["allerg*"]}\nI\'m severely allergic to peanuts\nlater turn\n',
                  encoding="utf-8")
     monkeypatch.setattr(cli, "_make_llm", lambda settings: replay_llm(EATS, verdict("lost")))
     res = CliRunner().invoke(cli.app, ["replay", str(f), "--arms", "off,block", "--out", str(tmp_path / "o")])
