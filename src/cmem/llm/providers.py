@@ -3,26 +3,45 @@ from __future__ import annotations
 
 import logging
 import os
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from typing import Any, Mapping, Optional
 
 import httpx
 
 from cmem.config import LLMConfig, Settings, resolve_generator_config, resolve_judge_config
-from cmem.llm.base import LLMClient, LLMError, Messages, ResponseCache
+from cmem.llm.base import LLMClient, LLMError, Messages, ResponseCache, TransientHTTPError
 
 logger = logging.getLogger(__name__)
 
 _TRANSIENT_STATUS = {408, 409, 425, 429}
 
 
+def parse_retry_after(value: Optional[str]) -> Optional[float]:
+    """Retry-After header: delay-seconds or an HTTP date -> seconds to wait (None if absent/unparseable)."""
+    if not value:
+        return None
+    value = value.strip()
+    try:
+        return max(0.0, float(value))
+    except ValueError:
+        pass
+    try:
+        when = parsedate_to_datetime(value)
+        return max(0.0, (when - datetime.now(timezone.utc)).total_seconds())
+    except (TypeError, ValueError):
+        return None
+
+
 def _check_status(resp: httpx.Response) -> None:
-    """Transient statuses raise HTTPStatusError (retried); other errors raise LLMError (not retried)."""
+    """Transient statuses raise TransientHTTPError (retried, honouring Retry-After); other errors raise LLMError."""
     code = resp.status_code
     if code < 400:
         return
+    detail = f"HTTP {code} from {resp.request.url}: {resp.text[:500]}"
     if code in _TRANSIENT_STATUS or code >= 500:
-        resp.raise_for_status()
-    raise LLMError(f"HTTP {code} from {resp.request.url}: {resp.text[:500]}")
+        raise TransientHTTPError(code, detail, parse_retry_after(resp.headers.get("Retry-After")))
+    raise LLMError(detail)
 
 
 class OllamaClient(LLMClient):
@@ -76,6 +95,8 @@ class OpenAICompatClient(LLMClient):
         self.base_url = base_url.rstrip("/")
         self._api_key = api_key
         self._http = httpx.Client(timeout=timeout_s)
+        # optional request fields this server turned out not to accept (learned once, not re-tried every call)
+        self._unsupported: set[str] = set()
 
     def _post(self, payload: dict[str, Any]) -> httpx.Response:
         headers = {"Authorization": f"Bearer {self._api_key}"} if self._api_key else {}
@@ -88,15 +109,25 @@ class OpenAICompatClient(LLMClient):
             "temperature": self.temperature,
             "max_tokens": self.max_tokens,
         }
-        if self.seed is not None:
+        if self.seed is not None and "seed" not in self._unsupported:
             payload["seed"] = self.seed
-        if json_mode:
+        if json_mode and "response_format" not in self._unsupported:
             payload["response_format"] = {"type": "json_object"}
         resp = self._post(payload)
-        if json_mode and resp.status_code in (400, 422):
-            logger.warning("Server rejected response_format (%s); retrying without it", resp.status_code)
-            payload.pop("response_format")
-            resp = self._post(payload)
+        # Not every OpenAI-compatible server (e.g. Gemini's) accepts every optional field. On a 400/422 find the culprit
+        # by retrying without response_format only, then without seed only, then without both, so a field that works
+        # (say JSON mode) is not lost because another one (say seed) was rejected. What had to go is remembered, but only
+        # if the stripped request succeeded: a genuinely bad request must not make the client forget a working field.
+        if resp.status_code in (400, 422):
+            optional = [k for k in ("response_format", "seed") if k in payload]
+            subsets = [(k,) for k in optional] + ([tuple(optional)] if len(optional) > 1 else [])
+            for subset in subsets:
+                logger.warning("Server answered %s; retrying without %s", resp.status_code, ", ".join(subset))
+                retry = self._post({k: v for k, v in payload.items() if k not in subset})
+                resp = retry  # if nothing works, the error reported is the one of the most stripped-down request
+                if retry.status_code < 400:
+                    self._unsupported.update(subset)
+                    break
         _check_status(resp)
         try:
             return str(resp.json()["choices"][0]["message"]["content"] or "")
@@ -135,6 +166,7 @@ def build_llm(cfg: LLMConfig, environ: Optional[Mapping[str, str]] = None) -> LL
         max_tokens=cfg.max_tokens,
         max_retries=cfg.max_retries,
         retry_backoff_s=cfg.retry_backoff_s,
+        requests_per_minute=cfg.requests_per_minute,
         cache=cache,
     )
     if cfg.provider == "ollama":

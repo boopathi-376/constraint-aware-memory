@@ -27,6 +27,7 @@ class LLMConfig(_Section):
     timeout_s: float = 120.0
     max_retries: int = 3
     retry_backoff_s: float = 1.0
+    requests_per_minute: Optional[float] = Field(None, gt=0)
     cache_enabled: bool = True
     cache_path: str = "data/llm_cache.sqlite"
 

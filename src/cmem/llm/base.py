@@ -24,6 +24,18 @@ class LLMError(Exception):
     """Permanent LLM failure (bad request, missing model, ...). Never retried."""
 
 
+class TransientHTTPError(Exception):
+    """A retryable HTTP failure (429, 5xx, ...). `retry_after` is the server's Retry-After in seconds, if it sent one."""
+
+    def __init__(self, status: int, message: str, retry_after: Optional[float] = None) -> None:
+        super().__init__(message)
+        self.status = status
+        self.retry_after = retry_after
+
+
+MAX_RETRY_AFTER_S = 120.0  # never sleep longer than this on a server's say-so
+
+
 class LLMOutputError(LLMError):
     """The model answered, but the output was not valid JSON / did not match the schema."""
 
@@ -132,7 +144,11 @@ class LLMClient(ABC):
         retry_backoff_s: float = 1.0,
         cache: Optional[ResponseCache] = None,
         sleep: Callable[[float], None] = time.sleep,
+        requests_per_minute: Optional[float] = None,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
+        if requests_per_minute is not None and requests_per_minute <= 0:
+            raise ValueError("requests_per_minute must be positive (or None for no limit)")
         self.model = model
         self.temperature = temperature
         self.seed = seed
@@ -141,6 +157,11 @@ class LLMClient(ABC):
         self.retry_backoff_s = retry_backoff_s
         self.cache = cache
         self._sleep = sleep
+        self._clock = clock
+        self.requests_per_minute = requests_per_minute
+        self._min_interval = 60.0 / requests_per_minute if requests_per_minute else 0.0
+        self._rate_lock = threading.Lock()
+        self._next_slot = 0.0
         self._stats_lock = threading.Lock()
         self.stats: dict[str, int] = {
             "calls": 0,
@@ -153,6 +174,18 @@ class LLMClient(ABC):
     def _bump(self, name: str) -> None:
         with self._stats_lock:
             self.stats[name] += 1
+
+    def _throttle(self) -> None:
+        """Space real provider calls at least 60 / requests_per_minute seconds apart (cache hits never wait).
+        Thread-safe: each caller reserves its own time slot, then sleeps outside the lock."""
+        if not self._min_interval:
+            return
+        with self._rate_lock:
+            now = self._clock()
+            slot = max(now, self._next_slot)
+            self._next_slot = slot + self._min_interval
+        if slot > now:
+            self._sleep(slot - now)
 
     @abstractmethod
     def _complete(self, messages: Messages, json_mode: bool) -> str:
@@ -172,6 +205,7 @@ class LLMClient(ABC):
         last_exc: Optional[Exception] = None
         for attempt in range(self.max_retries + 1):
             try:
+                self._throttle()  # every real attempt, retries included, counts against the rate limit
                 self._bump("calls")
                 text = self._complete(messages, json_mode)
             except LLMError:
@@ -181,6 +215,7 @@ class LLMClient(ABC):
                 last_exc = exc
                 if attempt < self.max_retries:
                     delay = self.retry_backoff_s * (2**attempt)
+                    delay = max(delay, min(getattr(exc, "retry_after", None) or 0.0, MAX_RETRY_AFTER_S))
                     logger.warning(
                         "LLM call failed (%s: %s); retry %d/%d in %.1fs",
                         type(exc).__name__, exc, attempt + 1, self.max_retries, delay,

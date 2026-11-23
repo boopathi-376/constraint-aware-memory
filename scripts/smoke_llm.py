@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import os
 import sys
 
 from pydantic import BaseModel
@@ -27,6 +28,11 @@ def main() -> int:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
 
     settings = load_settings(args.config)
+    if settings.llm.provider == "openai_compat" and not os.environ.get(settings.llm.api_key_env):
+        print(f"The config uses {settings.llm.base_url} but the environment variable {settings.llm.api_key_env} is not set.\n"
+              f'PowerShell:  $env:{settings.llm.api_key_env} = "your-key"      bash:  export {settings.llm.api_key_env}=your-key',
+              file=sys.stderr)
+        return 2
     llm = build_llm(settings.llm)
     print(f"provider={settings.llm.provider} model={settings.llm.model}")
     try:

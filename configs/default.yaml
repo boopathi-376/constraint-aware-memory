@@ -10,7 +10,8 @@ llm:
   max_tokens: 512               # max tokens generated per call
   timeout_s: 120.0              # per-request timeout in seconds
   max_retries: 3                # retries with exponential backoff on transient errors
-  retry_backoff_s: 1.0          # base backoff delay in seconds
+  retry_backoff_s: 1.0          # base backoff delay in seconds (a server's Retry-After, up to 120s, wins if longer)
+  requests_per_minute: null     # throttle: at most this many real calls per minute (null = no limit); cache hits are free
   cache_enabled: true           # cache LLM responses in SQLite
   cache_path: data/llm_cache.sqlite  # location of the response cache
 

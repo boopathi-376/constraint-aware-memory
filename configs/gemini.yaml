@@ -1,0 +1,30 @@
+# Google Gemini through its OpenAI-compatible endpoint (works on the free tier). Everything not set here keeps the
+# defaults from the code; env vars and CLI flags still override (e.g. CMEM__LLM__MODEL=...).
+#
+#   1. Create a free key at https://aistudio.google.com/apikey
+#   2. PowerShell:  $env:GEMINI_API_KEY = "your-key"        (bash: export GEMINI_API_KEY=your-key)
+#   3. Check it:    python scripts/smoke_llm.py --config configs/gemini.yaml
+#   4. Use it:      cmem chat --user me --config configs/gemini.yaml --gate append
+#                   cmem replay evidence/conversations/revoked_2.txt --config configs/gemini.yaml
+#
+# Models and free-tier limits change. Pick a model your key can use and read your own limits at
+# https://aistudio.google.com/rate-limit, then set requests_per_minute at or below the RPM shown there.
+llm:
+  provider: openai_compat
+  model: gemini-3.5-flash-lite  # a current low-cost model id; change it if your key cannot use it
+  base_url: https://generativelanguage.googleapis.com/v1beta/openai
+  api_key_env: GEMINI_API_KEY   # NAME of the env var holding the key (the key itself never goes in a config file)
+  temperature: 0.0
+  max_tokens: 2048              # reasoning models spend output tokens on "thinking": 512 can truncate the JSON
+  timeout_s: 120.0
+  max_retries: 6                # 429s are retried with backoff; a Retry-After from the server is honoured
+  retry_backoff_s: 5.0
+  requests_per_minute: 5        # conservative throttle so the free tier's per-minute limit is not hit; raise it if your
+                                # limit allows. Cached responses never count, so re-running a replay costs nothing.
+  cache_enabled: true
+
+# Optional: judge / generator on a stronger model than the pipeline (they inherit everything above except these keys).
+# judge:
+#   model: <a stronger model id>
+# generator:
+#   model: <a stronger model id>

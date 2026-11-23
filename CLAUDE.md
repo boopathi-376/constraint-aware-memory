@@ -81,6 +81,9 @@ llm / transformer classifiers matter for it.
 - Dev laptop: RTX 2050 (4 GB VRAM), i5 13th gen, likely Windows. Code must run on Windows and Linux.
 - Development LLM: Ollama with qwen2.5:3b (qwen2.5:7b does not fit in 4 GB VRAM and runs partly on CPU).
   Final experiments: an OpenAI-compatible API (OpenAI / Groq / Gemini). Switching must be a config change only.
+  `configs/gemini.yaml` is the ready-made Gemini free-tier config (OpenAI-compatible endpoint, key from the env var
+  GEMINI_API_KEY, `llm.requests_per_minute` throttle, Retry-After honoured, unsupported optional fields such as `seed`
+  or JSON mode dropped when the server rejects them). Free-tier limits and model ids change: check AI Studio.
 - The retention/compliance judges and the diagnostic-scenario generator may use stronger models than the pipeline
   (`judge` and `generator` config sections: provider, model, base_url, api_key_env; every null key inherits `llm`).
 - Classifier: small encoder (microsoft/deberta-v3-small or sentence-transformers/all-MiniLM-L6-v2)
