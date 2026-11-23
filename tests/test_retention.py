@@ -51,7 +51,8 @@ def test_judge_prompt_defines_the_four_statuses_and_is_separate_from_the_pipelin
     p = prompts.JUDGE_SYSTEM
     assert JUDGE_KEY in p
     for needle in ("preserved: the original constraint still holds fully", "weakened: the constraint is still present but "
-                   "diluted, contradicted", "lost: the constraint is absent", "inverted: the final text now states the opposite"):
+                   "made conditional, partial, ambiguous, or contradicted", "lost: the constraint is gone",
+                   "inverted: the final text states the opposite"):
         assert needle in p
     assert p not in (prompts.MANAGER_SYSTEM, prompts.EXTRACTOR_SYSTEM, prompts.ANSWERER_SYSTEM_CHAT)
 
@@ -287,7 +288,8 @@ def test_necessary_block_when_the_baseline_lost_the_constraint(tmp_path):
         assert res[arm]["blocks"][0]["verdict"] == "necessary"
     judge_calls = [c for c in llm.calls if JUDGE_KEY in c["system"]]
     assert len(judge_calls) == 1 and judge_calls[0]["user"] == f'ORIGINAL: "{ALLERGY}"\nFINAL: "{EATS}"'
-    assert out["judge"] == {"calls": 1, "cache_hits": 0}  # judging is counted apart from the pipeline calls
+    assert (out["judge"]["calls"], out["judge"]["cache_hits"]) == (1, 0)  # counted apart from the pipeline calls
+    assert out["judge"]["same_as_pipeline"] is True
     md = (tmp_path / "replay_t" / "summary.md").read_text(encoding="utf-8")
     assert "| protected memories: lost | 1 | 0 | 0 |" in md and "| blocks: necessary | - | 1 | 1 |" in md
     assert "(protected:medical_safety:0.90) - **necessary** (baseline: lost)" in md

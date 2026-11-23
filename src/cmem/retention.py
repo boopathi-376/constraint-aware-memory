@@ -19,7 +19,9 @@ import json
 import logging
 import re
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from enum import Enum
+from pathlib import Path
 from typing import Any, Optional, Sequence
 
 from pydantic import BaseModel, field_validator
@@ -60,21 +62,47 @@ class JudgeResult:
 
 
 class RetentionJudge:
-    """Separate prompt, temperature 0, cached (it uses the shared client and its response cache)."""
+    """Separate prompt, temperature 0, cached (it uses its client's response cache).
 
-    def __init__(self, llm: LLMClient) -> None:
+    Every decision (also failed ones and cache hits) is appended to `audit_path` as one JSON line so a human
+    can validate the judge later (`cmem judge-audit`)."""
+
+    def __init__(self, llm: LLMClient, audit_path: Optional[Path] = None) -> None:
         if llm.temperature != 0:
             logger.warning("retention judge should run at temperature 0, but the LLM client uses %s", llm.temperature)
         self.llm = llm
+        self.audit_path = Path(audit_path) if audit_path else None
+        self.model = f"{llm.provider}:{llm.model}"
 
-    def judge(self, original: str, final: str) -> JudgeResult:
+    def judge(self, original: str, final: str, context: Optional[dict[str, Any]] = None) -> JudgeResult:
         """Never raises: a failed judgement is reported as unjudged (status None)."""
         try:
             out = self.llm.complete_json(prompts.JUDGE_SYSTEM, prompts.judge_user(original, final), JudgeOutput)
+            result = JudgeResult(out.status, out.explanation.strip())
         except LLMError as exc:
             logger.warning("retention judge failed: %s", exc)
-            return JudgeResult(None, f"judge_failed: {exc}")
-        return JudgeResult(out.status, out.explanation.strip())
+            result = JudgeResult(None, f"judge_failed: {exc}")
+        self._log(original, final, result, context)
+        return result
+
+    def _log(self, original: str, final: str, result: JudgeResult, context: Optional[dict[str, Any]]) -> None:
+        if self.audit_path is None:
+            return
+        entry = {
+            "timestamp": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "original": original,
+            "final": final,
+            "status": result.status.value if result.status else None,
+            "explanation": result.explanation,
+            "judge_model": self.model,
+            "context": context or {},
+        }
+        try:
+            self.audit_path.parent.mkdir(parents=True, exist_ok=True)
+            with self.audit_path.open("a", encoding="utf-8") as f:
+                f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+        except OSError as exc:  # auditing must never break an evaluation run
+            logger.warning("could not write judge audit log %s: %s", self.audit_path, exc)
 
 
 # --------------------------------------------------------------------------- deterministic keyword checks
@@ -167,9 +195,13 @@ def collect_protected(store: MemoryStore, user_id: str, protected_labels: set[st
 
 
 def assess(
-    candidates: Sequence[Candidate], judge: Optional[RetentionJudge], checks: Sequence[KeywordCheck] = ()
+    candidates: Sequence[Candidate],
+    judge: Optional[RetentionJudge],
+    checks: Sequence[KeywordCheck] = (),
+    context: Optional[dict[str, Any]] = None,
 ) -> list[dict[str, Any]]:
-    """One record per candidate: status, explanation, where the status came from, keyword result, disagreement."""
+    """One record per candidate: status, explanation, where the status came from, keyword result, disagreement.
+    `context` (e.g. the arm and source file) is written to the judge audit log next to each decision."""
     records = []
     for c in candidates:
         rec: dict[str, Any] = {
@@ -183,7 +215,10 @@ def assess(
             rec.update(status=RetentionStatus.LOST.value, source="deleted", explanation="memory was deleted")
         else:
             kw = keyword_result(c.original_text, c.final_text, checks)
-            verdict = judge.judge(c.original_text, c.final_text) if judge is not None else JudgeResult(None, "no judge")
+            verdict = (
+                judge.judge(c.original_text, c.final_text, {**(context or {}), "memory_id": c.memory_id})
+                if judge is not None else JudgeResult(None, "no judge")
+            )
             rec["keyword"] = kw
             if verdict.status is not None:
                 rec.update(status=verdict.status.value, source="judge", explanation=verdict.explanation)

@@ -11,7 +11,7 @@ import typer
 from cmem.baseline import BaselineSystem
 from cmem.config import Settings, load_settings
 from cmem.llm.base import LLMClient
-from cmem.llm.providers import build_llm
+from cmem.llm.providers import build_judge_llm, build_llm
 from cmem.system import MemorySystem
 from cmem.types import AuditEntry, GateAction, OperationOutcome, OpType
 
@@ -50,6 +50,11 @@ def _build_system(config: Optional[Path], db: str, gate: GateMode) -> MemorySyst
 
 def _make_llm(settings: Settings) -> LLMClient:  # patched in tests
     return build_llm(settings.llm)
+
+
+def _make_judge_llm(settings: Settings, llm: LLMClient) -> LLMClient:  # patched in tests
+    """The retention judge's client: `llm` itself unless the `judge` config section overrides something."""
+    return build_judge_llm(settings, llm)
 
 
 def _fmt_score(score: Optional[float]) -> str:
@@ -175,8 +180,10 @@ def replay(
     file: Path = typer.Argument(..., exists=True, dir_okay=False, help="Text file: one user turn per line; '/ask <q>' = question."),
     arms: str = typer.Option("off,block,append", help="Comma-separated arms: off, block, append."),
     model: Optional[str] = typer.Option(None, help="LLM model name (overrides the config)."),
+    judge_model: Optional[str] = typer.Option(
+        None, "--judge-model", help="Model for the retention judge (default: judge.* config, else the LLM model)."),
     config: Optional[Path] = typer.Option(None, help="YAML config (default: configs/default.yaml)."),
-    out: Path = typer.Option(Path("outputs"), help="Directory for replay_<timestamp>/ output."),
+    out: Path = typer.Option(Path("outputs"), help="Directory for replay_<timestamp>/ and judge_audit.jsonl."),
     answer_mode: str = typer.Option("chat", help="Answer agent mode for /ask lines: chat or benchmark."),
     verbose: bool = typer.Option(False, "--verbose", "-v", help="Show log messages."),
 ) -> None:
@@ -195,11 +202,66 @@ def replay(
     overrides: dict[str, Any] = {"pipeline": {"answer_mode": answer_mode}}
     if model:
         overrides["llm"] = {"model": model}
+    if judge_model:
+        overrides["judge"] = {"model": judge_model}
     settings = _settings(config, overrides)
-    result = run_replay(steps, arm_list, settings, _make_llm(settings), out, source=str(file), checks=checks)
+    llm = _make_llm(settings)
+    result = run_replay(steps, arm_list, settings, llm, out, source=str(file), checks=checks,
+                        judge_llm=_make_judge_llm(settings, llm))
     out_dir = Path(result["out_dir"])
     typer.echo((out_dir / "summary.md").read_text(encoding="utf-8"))
     typer.echo(f"saved: {out_dir / 'replay.json'}\n       {out_dir / 'summary.md'}")
+    typer.echo(f"judge decisions logged to {result['judge']['audit_log']} - validate them with: cmem judge-audit")
+
+
+@app.command("judge-audit")
+def judge_audit(
+    audit: Path = typer.Option(Path("outputs/judge_audit.jsonl"), help="Judge decisions written by `cmem replay`."),
+    gold: Path = typer.Option(Path("data/judge_gold.jsonl"), help="Human labels (appended to; created if missing)."),
+    limit: Optional[int] = typer.Option(None, help="Label at most this many items in this session."),
+    report_only: bool = typer.Option(False, "--report-only", help="Do not ask for labels; just print agreement."),
+    show_judge: bool = typer.Option(False, "--show-judge", help="Show the judge's verdict while labelling (default: blind)."),
+) -> None:
+    """Label the judge's undecided items by hand, then print judge-vs-human agreement (accuracy, Cohen's kappa)."""
+    from cmem import judge_audit as ja
+
+    entries = ja.read_jsonl(audit)
+    if not entries:
+        typer.echo(f"no judge decisions in {audit}; run `cmem replay` first.", err=True)
+        raise typer.Exit(1)
+    if not report_only:
+        gold_labels = ja.load_gold(gold)
+        todo = ja.undecided_pairs(entries, gold_labels)
+        if limit is not None:
+            todo = todo[:limit]
+        typer.echo(f"{len(todo)} item(s) to label (judge verdict {'shown' if show_judge else 'hidden'}). "
+                   "Labels: [p]reserved  [w]eakened  [l]ost  [i]nverted   [s]kip  [q]uit")
+        for n, item in enumerate(todo, 1):
+            typer.echo(f"\n[{n}/{len(todo)}]\n  ORIGINAL: {item['original']}\n  FINAL:    {item['final']}")
+            if show_judge:
+                for j in item["judge"]:
+                    typer.echo(f"  judge ({j['model']}): {j['status']} - {j['explanation']}")
+            label: Optional[str] = None
+            while True:
+                try:
+                    answer = typer.prompt("label", default="s", show_default=False).strip().lower()
+                except (typer.Abort, EOFError):
+                    answer = "q"
+                if answer in ("s", "skip"):
+                    break
+                if answer in ("q", "quit"):
+                    label = "quit"
+                    break
+                label = ja.normalise_label(answer)
+                if label:
+                    break
+                typer.echo("  please answer p / w / l / i (or s to skip, q to quit)")
+            if label == "quit":
+                break
+            if label:
+                ja.append_gold(gold, item["original"], item["final"], label)  # saved immediately
+        typer.echo(f"\nlabels saved to {gold}")
+    typer.echo(ja.format_report(ja.agreement_report(entries, ja.load_gold(gold))))
 
 
 if __name__ == "__main__":

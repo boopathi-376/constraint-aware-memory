@@ -1,5 +1,5 @@
 from cmem.llm.base import LLMClient, LLMError, LLMOutputError, ResponseCache, extract_json
-from cmem.llm.providers import OllamaClient, OpenAICompatClient, build_llm
+from cmem.llm.providers import OllamaClient, OpenAICompatClient, build_judge_llm, build_llm
 
 __all__ = [
     "LLMClient",
@@ -10,4 +10,5 @@ __all__ = [
     "OllamaClient",
     "OpenAICompatClient",
     "build_llm",
+    "build_judge_llm",
 ]

@@ -14,8 +14,16 @@ llm:
   cache_enabled: true           # cache LLM responses in SQLite
   cache_path: data/llm_cache.sqlite  # location of the response cache
 
+# Retention judge (evaluation only: `cmem replay`). Every key left null inherits the value from `llm`,
+# so by default the judge is the pipeline model. Set e.g. model / provider to judge with a stronger model.
+judge:
+  provider: null                # "ollama" or "openai_compat"; null = same as llm.provider
+  model: null                   # judge model name; null = same as llm.model
+  base_url: null                # null = llm.base_url (or the new provider's default URL if provider differs)
+  api_key_env: null             # NAME of the env var with the judge's API key; null = llm.api_key_env
+
 embeddings:
-  provider: hashing             # "hashing" (no deps), "sentence_transformer", or "ollama"
+  provider: hashing            # "hashing" (no deps), "sentence_transformer", or "ollama"
   model: sentence-transformers/all-MiniLM-L6-v2  # model name (ignored by hashing)
   dim: 512                      # embedding dimension (used by hashing)
   base_url: http://localhost:11434  # Ollama host (used by ollama provider)

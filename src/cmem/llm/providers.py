@@ -7,7 +7,7 @@ from typing import Any, Mapping, Optional
 
 import httpx
 
-from cmem.config import LLMConfig
+from cmem.config import LLMConfig, Settings, resolve_judge_config
 from cmem.llm.base import LLMClient, LLMError, Messages, ResponseCache
 
 logger = logging.getLogger(__name__)
@@ -102,6 +102,16 @@ class OpenAICompatClient(LLMClient):
             return str(resp.json()["choices"][0]["message"]["content"] or "")
         except (KeyError, IndexError, TypeError, ValueError) as exc:
             raise LLMError(f"unexpected chat/completions response: {resp.text[:300]}") from exc
+
+
+def build_judge_llm(
+    settings: Settings, pipeline_llm: LLMClient, environ: Optional[Mapping[str, str]] = None
+) -> LLMClient:
+    """The retention judge's client: the pipeline client itself when `judge` overrides nothing (one shared
+    cache, one model), otherwise a separate client built from the resolved judge config (temperature 0)."""
+    if not settings.judge.is_separate:
+        return pipeline_llm
+    return build_llm(resolve_judge_config(settings), environ)
 
 
 def build_llm(cfg: LLMConfig, environ: Optional[Mapping[str, str]] = None) -> LLMClient:

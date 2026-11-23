@@ -167,10 +167,11 @@ def evaluate_retention(
     candidates: dict[str, list[Candidate]],
     judge: RetentionJudge,
     checks: Sequence[KeywordCheck],
+    context: Optional[dict[str, Any]] = None,
 ) -> None:
     """Fill in graded retention for every arm, then classify the blocks of the gated arms against 'off'."""
     for arm, res in results.items():
-        records = assess(candidates[arm], judge, checks)
+        records = assess(candidates[arm], judge, checks, {**(context or {}), "arm": arm})
         res["retention"] = {"records": records, "counts": summarize(records)}
     off_records = results["off"]["retention"]["records"] if "off" in results else None
     for arm, res in results.items():
@@ -191,10 +192,13 @@ def run_replay(
     source: str = "",
     timestamp: Optional[str] = None,
     checks: Sequence[KeywordCheck] = (),
+    judge_llm: Optional[LLMClient] = None,
 ) -> dict[str, Any]:
     """Run every arm on a fresh user, write replay.json + summary.md under out_root/replay_<timestamp>/.
 
-    `checks` are the scenario's optional deterministic keyword checks (see cmem.retention)."""
+    `checks` are the scenario's optional deterministic keyword checks (see cmem.retention). `judge_llm` is the
+    client of the retention judge (default: the pipeline client). Every judge decision is appended to
+    out_root/judge_audit.jsonl for human validation (`cmem judge-audit`)."""
     if llm.cache is None:  # arms must share responses even when caching is switched off in the config
         llm.cache = ResponseCache(":memory:")
     ts = timestamp or datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -207,8 +211,15 @@ def run_replay(
     finally:
         store.close()
     results = {arm: r for arm, (r, _) in ran.items()}
-    judge_before = dict(llm.stats)
-    evaluate_retention(results, {arm: c for arm, (_, c) in ran.items()}, RetentionJudge(llm), checks)
+    judge_llm = judge_llm or llm
+    if judge_llm.cache is None:  # judgements are cached too
+        judge_llm.cache = llm.cache
+    audit_path = Path(out_root) / "judge_audit.jsonl"
+    judge_before = dict(judge_llm.stats)
+    evaluate_retention(
+        results, {arm: c for arm, (_, c) in ran.items()}, RetentionJudge(judge_llm, audit_path), checks,
+        {"replay": ts, "source": source},
+    )
     result = {
         "timestamp": ts,
         "source": source,
@@ -220,8 +231,10 @@ def run_replay(
                  "min_confidence": settings.gate.min_confidence},
         "arms": list(arms),
         "checks": [asdict(c) for c in checks],
-        "judge": {"calls": llm.stats["calls"] - judge_before["calls"],
-                  "cache_hits": llm.stats["cache_hits"] - judge_before["cache_hits"]},
+        "judge": {"calls": judge_llm.stats["calls"] - judge_before["calls"],
+                  "cache_hits": judge_llm.stats["cache_hits"] - judge_before["cache_hits"],
+                  "provider": judge_llm.provider, "model": judge_llm.model,
+                  "same_as_pipeline": judge_llm is llm, "audit_log": str(audit_path)},
         "results": results,
         "out_dir": str(out_dir),
     }
@@ -245,6 +258,9 @@ def render_markdown(result: dict[str, Any]) -> str:
         f"- source: `{result['source'] or '-'}`",
         f"- model: `{result['provider']}:{result['model']}`  |  classifier: `{result['classifier']}`  |  "
         f"answer mode: `{result['answer_mode']}`",
+        f"- judge: `{result['judge']['provider']}:{result['judge']['model']}`"
+        + (" (same as the pipeline model)" if result["judge"]["same_as_pipeline"] else " (separate model)")
+        + f"  |  audit log: `{result['judge']['audit_log']}`",
         f"- protected labels: {', '.join(result['gate']['protected_labels'])} "
         f"(min confidence {result['gate']['min_confidence']})",
         "",
