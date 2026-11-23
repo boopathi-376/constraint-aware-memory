@@ -73,7 +73,11 @@ def test_parse_arms():
     for bad in ("", "off,wat", "gate"):
         with pytest.raises(ValueError):
             parse_arms(bad)
-    assert set(ARMS) == {"off", "block", "append"}
+    assert set(ARMS) == {"off", "block", "append", "ingress"}
+    assert parse_arms("off,ingress") == ["off", "ingress"]
+    assert [(a.gate, a.on_blocked_update, a.ingress_guard) for a in ARMS.values()] == [
+        (False, "block", False), (True, "block", False), (True, "preserve_append", False),
+        (True, "preserve_append", True)]  # ingress = gate append + ingress guard
 
 
 # ------------------------------------------------------------------ running arms

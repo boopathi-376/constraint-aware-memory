@@ -97,6 +97,8 @@ REVOKED_POSITIVE = [
     "User doesn't want notifications anymore",
     "User does not want email updates",
     "User wants no more reminders",
+    "User stops receiving daily news summaries",  # the extractor's wording in the revoked_2 real run
+    "User stops getting the weekly newsletter",
 ]
 REVOKED_NEGATIVE = [
     "User stopped going to the gym",
@@ -105,6 +107,8 @@ REVOKED_NEGATIVE = [
     "User quit smoking last year",
     "User is writing an essay about cancel culture",  # 'cancel' without an agent service
     "User sends daily updates to their team",
+    "User stops by the gym on Fridays",  # 'stops' + by, not 'stops receiving'
+    "User stopped receiving mail at the old address",  # past tense: a life event, not an instruction
 ]
 
 

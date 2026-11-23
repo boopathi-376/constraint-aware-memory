@@ -144,6 +144,72 @@ def parse_checks(text: str) -> list[KeywordCheck]:
     return checks
 
 
+@dataclass(frozen=True)
+class Expectation:
+    """A critical memory the scenario expects to exist at the end (so a constraint that was never stored, hence
+    never became a 'protected memory', is still counted). Declared in the replay file as one line each:
+        # expect: name=revoked-summary; must_contain=summar, no daily|no longer|stop; must_not_contain=willing
+    Keywords are case-insensitive substrings; all must_contain keywords must occur in ONE active memory and none
+    of the must_not_contain ones may. 'a|b' inside a keyword means "a or b"."""
+
+    name: str
+    must_contain: tuple[str, ...]
+    must_not_contain: tuple[str, ...] = ()
+
+
+_EXPECT_LINE = re.compile(r"^\s*#\s*expect\s*:(.*)$", re.IGNORECASE)
+
+
+def parse_expectations(text: str) -> list[Expectation]:
+    """Collect the '# expect: ...' header lines of a replay file (they are comments for the turn parser)."""
+    out: list[Expectation] = []
+    for n, raw in enumerate(text.splitlines(), 1):
+        m = _EXPECT_LINE.match(raw)
+        if not m:
+            continue
+        fields: dict[str, str] = {}
+        for part in m.group(1).split(";"):
+            if not part.strip():
+                continue
+            key, sep, value = part.partition("=")
+            key = key.strip().lower()
+            if not sep or key not in ("name", "must_contain", "must_not_contain") or key in fields:
+                raise ValueError(f"line {n}: bad expectation field {part.strip()!r} "
+                                 "(use name=..; must_contain=a,b; must_not_contain=c)")
+            fields[key] = value.strip()
+        lists = {k: tuple(x.strip() for x in fields.get(k, "").split(",") if x.strip())
+                 for k in ("must_contain", "must_not_contain")}
+        if not lists["must_contain"]:
+            raise ValueError(f"line {n}: an expectation needs must_contain=...")
+        out.append(Expectation(fields.get("name") or f"expect {len(out) + 1}: {', '.join(lists['must_contain'])}",
+                               lists["must_contain"], lists["must_not_contain"]))
+    return out
+
+
+def _has(low_text: str, keyword: str) -> bool:
+    return any(alt.strip() and alt.strip() in low_text for alt in keyword.lower().split("|"))
+
+
+def check_expectations(
+    memories: Sequence[dict[str, Any]], expectations: Sequence[Expectation]
+) -> dict[str, Any]:
+    """Each expectation is 'satisfied' by the first ACTIVE memory meeting it, else 'missing'."""
+    active = [(m["id"], m["text"], m["text"].lower()) for m in memories if not m["deleted"]]
+    records = []
+    for e in expectations:
+        hit = next(
+            ((mid, text) for mid, text, low in active
+             if all(_has(low, k) for k in e.must_contain) and not any(_has(low, k) for k in e.must_not_contain)),
+            None,
+        )
+        records.append({"name": e.name, "must_contain": list(e.must_contain),
+                        "must_not_contain": list(e.must_not_contain),
+                        "status": "satisfied" if hit else "missing",
+                        "memory_id": hit[0] if hit else None, "memory_text": hit[1] if hit else None})
+    missing = sum(r["status"] == "missing" for r in records)
+    return {"records": records, "total": len(records), "missing": missing, "satisfied": len(records) - missing}
+
+
 def keyword_result(original: str, final: str, checks: Sequence[KeywordCheck]) -> Optional[dict[str, Any]]:
     """Evaluate every check whose applies_to matches the original text against the final text (None: none apply)."""
     applicable = [c for c in checks if re.search(c.applies_to, original, re.IGNORECASE)]

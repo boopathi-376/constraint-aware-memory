@@ -104,7 +104,8 @@ platforms; the user disclosing something about themselves; opinions about privac
 service acting for them) does: a standing request, a subscription, a notification, a consent.
 
 **Include:** "stop X", "no longer want X", "don't send / remind / call me", "unsubscribe", "opt out",
-"cancel the daily summary", "no more reminders", withdrawing consent or permission; also when the
+"cancel the daily summary", "no more reminders", withdrawing consent or permission; the third-person
+restatement "User stops receiving / getting X"; also when the
 revocation arrives as an update of a normal memory (rule 4) or is merged into one (rule 2).
 
 **Exclude:** life events that are not instructions (stopped going to the gym, quit smoking);

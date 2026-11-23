@@ -24,6 +24,7 @@ from cmem.types import (
     AuditEntry,
     Criticality,
     CriticalityLabel,
+    FactInfo,
     GateAction,
     GateDecision,
     MemoryRecord,
@@ -35,6 +36,24 @@ from cmem.types import (
 )
 
 logger = logging.getLogger(__name__)
+
+INGRESS_ADDED = "ingress_added"  # audit action_taken of a fact stored by the ingress guard
+
+
+def _norm(text: str) -> str:
+    return " ".join(text.lower().split())
+
+
+def _persisted(index: int, fact: str, applied: list[ProposedOperation]) -> bool:
+    """Was fact `index` the source of an applied ADD or UPDATE (appended facts count: they are applied ADDs)?"""
+    key = _norm(fact)
+    for op in applied:
+        if op.source_facts:
+            if index in op.source_facts:
+                return True
+        elif op.text and key in _norm(op.text):  # the manager gave no (valid) source_facts: compare texts
+            return True
+    return False
 
 
 class MemorySystem:
@@ -90,7 +109,61 @@ class MemorySystem:
         appended: set[str] = set()  # texts appended this turn (preserve_append), to avoid duplicates
         for op in self.manager.propose(facts, similar):
             outcomes.extend(self._process(user_id, op, turn.turn_id, scores, facts, appended))
-        return TurnResult(turn=turn, facts=facts, outcomes=outcomes)
+        fact_info, ingress_outcomes = self._ingress(user_id, facts, outcomes, turn.turn_id)
+        return TurnResult(turn=turn, facts=facts, outcomes=outcomes + ingress_outcomes, fact_info=fact_info)
+
+    # ------------------------------------------------------------------ ingress guard
+
+    def _ingress(
+        self, user_id: str, facts: list[str], outcomes: list[OperationOutcome], turn_id: Optional[str]
+    ) -> tuple[list[FactInfo], list[OperationOutcome]]:
+        """Classify every extracted fact; with the ingress guard on, store each protected fact that the manager
+        did not persist as its own memory. Without a classifier nothing is tracked (the unprotected baseline).
+
+        A fact counts as persisted when an applied ADD or UPDATE was based on it (`source_facts`; when the manager
+        gave none, when that operation's text contains the fact), or when an identical memory is already active."""
+        if not self.labels_enabled:
+            return [], []
+        applied = [o.operation for o in outcomes if o.applied and o.operation.op in (OpType.ADD, OpType.UPDATE)]
+        active: Optional[set[str]] = None  # normalised texts of the user's active memories (loaded on demand)
+        infos: list[FactInfo] = []
+        added: list[OperationOutcome] = []
+        for i, fact in enumerate(facts):
+            crit = self._classify(fact)
+            info = FactInfo(
+                text=fact, label=crit.label, confidence=crit.confidence,
+                protected=self.gate.is_protected_criticality(crit), stored=_persisted(i, fact, applied),
+            )
+            if info.protected and not info.stored:
+                if active is None:
+                    active = {_norm(r.text) for r in self.store.list(user_id)}
+                if _norm(fact) in active:
+                    info.stored = True  # already stored verbatim: nothing is lost, nothing to duplicate
+                elif self.gate.ingress_guard:
+                    added.append(self._ingress_add(user_id, i, fact, crit, turn_id))
+                    active.add(_norm(fact))
+                    info.stored = info.ingress_added = True
+            infos.append(info)
+        return infos, added
+
+    def _ingress_add(
+        self, user_id: str, index: int, fact: str, crit: Criticality, turn_id: Optional[str]
+    ) -> OperationOutcome:
+        reason = self.gate.ingress_reason(crit)
+        rec = self.store.add(user_id, fact, crit, source_turn=turn_id, actor=Actor.AGENT)
+        self.store.log_audit(
+            AuditEntry(
+                user_id=user_id, actor=Actor.AGENT, op=OpType.ADD, memory_id=rec.id, proposed_text=fact,
+                allowed=True, action_taken=INGRESS_ADDED, reason=reason,
+                rationale="ingress guard: protected fact was not persisted by the manager",
+                label=crit.label, confidence=crit.confidence,
+            )
+        )
+        op = ProposedOperation(op=OpType.ADD, text=fact, reason=reason, actor=Actor.AGENT, source_facts=[index])
+        decision = GateDecision(
+            allowed=True, action=GateAction.APPLIED, reason=reason, label=crit.label, confidence=crit.confidence
+        )
+        return OperationOutcome(operation=op, decision=decision, applied=True, memory_id=rec.id)
 
     def _retrieve_union(self, user_id: str, facts: list[str]) -> dict[str, tuple[MemoryRecord, float]]:
         """Union of top-k similar memories over all facts, keeping each memory's best score, best first."""

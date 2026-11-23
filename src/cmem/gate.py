@@ -6,6 +6,7 @@ from typing import Optional
 from cmem.config import GateConfig
 from cmem.types import (
     Actor,
+    Criticality,
     CriticalityLabel,
     GateAction,
     GateDecision,
@@ -46,10 +47,19 @@ class CriticalityGate:
         self.guarded_ops: frozenset[OpType] = _enum_set(cfg.guarded_ops, OpType, "guarded operation")
         self.min_confidence = cfg.min_confidence
         self.on_blocked_update = cfg.on_blocked_update
+        self.ingress_guard = cfg.ingress_guard
+
+    def is_protected_criticality(self, crit: Criticality) -> bool:
+        """A protected label with confidence >= min_confidence (independent of the on/off switches)."""
+        return crit.label in self.protected_labels and crit.confidence >= self.min_confidence
 
     def is_protected(self, target: MemoryRecord) -> bool:
-        crit = target.criticality
-        return crit.label in self.protected_labels and crit.confidence >= self.min_confidence
+        return self.is_protected_criticality(target.criticality)
+
+    @staticmethod
+    def ingress_reason(crit: Criticality) -> str:
+        """Machine-readable reason for an ingress ADD, e.g. 'ingress:revoked_preference:0.90'."""
+        return f"ingress:{crit.label.value}:{crit.confidence:.2f}"
 
     def decide(self, op: ProposedOperation, target: Optional[MemoryRecord], actor: Actor) -> GateDecision:
         """Rules, in order. `actor` is who issues the op (it need not equal op.actor)."""

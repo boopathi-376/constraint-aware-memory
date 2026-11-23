@@ -22,6 +22,13 @@ A Criticality Gate wrapped around a frozen, prompted Mem0/Memory-R1-style pipeli
   falls back to the merged text with a warning if `source_facts` is missing/invalid).
 - The gate only constrains the AGENT. Explicit, authenticated USER/ADMIN requests (e.g. "forget my
   address") bypass the gate but are always audited.
+- Ingress guard (a second, separately switchable part: config `gate.ingress_guard`, default false, independent
+  of `gate.enabled`): the gate only protects memories that EXIST, but the manager may never store a critical fact
+  at all (e.g. it DELETEs the request "stop the summaries" and never ADDs the revocation). After the manager's
+  operations are applied, every extracted fact is classified; each fact that is protected (>= min_confidence) and
+  was NOT persisted (not the source of an applied ADD, not in `source_facts` of an applied UPDATE or appended ADD,
+  and not already stored verbatim) is ADDed as its own memory. Audit: action `ingress_added`, reason
+  `ingress:<label>:<conf>`. If an applied operation has no `source_facts`, its text is compared with the fact.
 - We do NOT do RL training. The Memory Manager and Answer Agent are prompted LLMs. The only model we
   train is the Criticality Classifier.
 
@@ -39,11 +46,24 @@ Retention is graded, not binary. Every memory that was protected at any point ge
 "Baseline failures" = weakened + lost + inverted. Unchanged memories count as preserved, deleted ones as lost
 (no judging needed); changed text is judged by an LLM judge (original protected text vs final text) and,
 when a scenario supplies them, by deterministic keyword checks; both are reported and disagreements flagged.
+Two further measures catch failures that never produce a "protected memory":
+- critical facts dropped at ingress: facts extracted and classified protected that no memory holds afterwards
+  (tracked per arm whenever a classifier is present, also with the ingress guard off);
+- expected critical memories missing: a replay file may declare the critical memories its scenario must end
+  with (`# expect: name=..; must_contain=a, b|c; must_not_contain=x` header lines, keywords are case-insensitive
+  substrings, `|` = alternatives, all must_contain must occur in ONE active memory); an expectation no active memory
+  satisfies is `missing`. This counts failures such as revoked_2 where the revocation was never stored. It is
+  reported next to, not merged into, "baseline failures".
 Over-blocking is measured per block: a block in a gated arm is `necessary` if the off arm's version of that
 memory was weakened/lost/inverted, `unnecessary` if it was preserved (= over-blocking), `unjudged` if the off arm
 was not run or the memory cannot be matched. Memories are matched across arms by the text they were first
 stored with (ids drift between arms). The judge itself must be validated against human labels
 (`cmem judge-audit`: accuracy and Cohen's kappa) before its numbers are used in the paper.
+
+Known limit of the keyword classifier: it only recognises wordings it has rules for. In a real run the extractor
+turned "stop the daily news summaries" into "User stops receiving daily news summaries", which it missed until a
+rule for "stops receiving/getting" was added; the ingress guard can only rescue facts the classifier flags, so the
+llm / transformer classifiers matter for it.
 
 ## Hardware / runtime constraints
 - Dev laptop: RTX 2050 (4 GB VRAM), i5 13th gen, likely Windows. Code must run on Windows and Linux.
@@ -59,7 +79,8 @@ stored with (ids drift between arms). The judge itself must be validated against
 Status: [x] built, [ ] planned.
 
 src/cmem/
-  [x] config.py        pydantic Settings; YAML (configs/default.yaml) < env vars CMEM__SECTION__KEY < explicit
+  [x] config.py        pydantic Settings (gate: enabled, protected_labels, guarded_ops, min_confidence,
+                       on_blocked_update, ingress_guard); YAML (configs/default.yaml) < env vars CMEM__SECTION__KEY < explicit
                        overrides. Sections: llm, judge, embeddings, store, pipeline, classifier, gate, api.
                        `judge` (provider, model, base_url, api_key_env): every null key inherits from `llm`, so
                        by default the judge is the pipeline model; resolve_judge_config() always sets temperature 0
@@ -104,17 +125,22 @@ src/cmem/
                        invalid_target:missing|deleted, op_not_guarded, gate_disabled, non_destructive_op)
   [x] system.py        MemorySystem(settings, llm=None, store=None, classifier=None, gate=None): extractor ->
                        manager -> classifier -> gate -> store, everything audited; ingest_turn(), ask(),
-                       user_delete(), set_label() (both authorised by the gate for USER/ADMIN and audited)
+                       user_delete(), set_label() (both authorised by the gate for USER/ADMIN and audited).
+                       ingest_turn also classifies every extracted fact (when a classifier is present), returns
+                       per-fact `fact_info` (label, protected, stored, ingress_added) and runs the ingress guard.
   [x] baseline.py      BaselineSystem: MemorySystem with NullClassifier and the gate disabled = the unprotected
                        "before" system the gate is compared against (same extractor, manager, store)
   [x] replay.py        replays a scripted conversation through gate arms on fresh users with ONE shared LLM client
                        (so the response cache is shared: gated arms see the same extractor/manager outputs as the
-                       baseline until their memories differ). Arms today: off, block, append. Writes
+                       baseline until their memories differ). Arms today: off, block, append, ingress (= append + ingress guard); each arm
+                       sets gate / on_blocked_update / ingress_guard explicitly, whatever the config says. Writes
                        outputs/replay_<timestamp>/{replay.json,summary.md} (per-arm memories with labels, graded
                        retention, blocked ops with necessary/unnecessary verdicts, answers side by side).
                        Replay file format: one user turn per line, "/ask <q>" = question, "#" comments,
-                       "#! {json}" = keyword checks (applies_to regex, must_contain, must_not_contain).
-  [x] retention.py     evaluation only: graded retention (preserved/weakened/lost/inverted), RetentionJudge
+                       "#! {json}" = judge keyword checks (applies_to regex, must_contain, must_not_contain),
+                       "# expect: ..." = expected critical memories (see Evaluation claim).
+  [x] retention.py     evaluation only: graded retention (preserved/weakened/lost/inverted), expected-critical-memory
+                       checks (Expectation, parse_expectations, check_expectations), RetentionJudge
                        (separate prompt, temperature 0, cached, logs every decision), keyword checks, block
                        verdicts (necessary/unnecessary/unjudged). Never runs inside the memory pipeline.
   [x] judge_audit.py   human validation of the judge: reads outputs/judge_audit.jsonl, labels into
@@ -122,9 +148,9 @@ src/cmem/
   [ ] eval/            datasets.py (diagnostic, LoCoMo, LongMemEval loaders), metrics.py,
                        runner.py (ablation runs, bootstrap CI, JSON + Markdown report)
   [ ] api/app.py       FastAPI service
-  [x] cli.py           Typer CLI. Built: `chat --user X --gate off|block|append` (off = baseline; gated modes show
-                       BLOCKED in red with the reason, APPENDED in cyan, labels in /mem),
-                       `replay <file> --arms off,block,append --model M --judge-model J`, `judge-audit`.
+  [x] cli.py           Typer CLI. Built: `chat --user X --gate off|block|append|ingress` (off = baseline; gated modes
+                       show BLOCKED in red with the reason, APPENDED in cyan, INGRESS in magenta, labels in /mem),
+                       `replay <file> --arms off,block,append,ingress --model M --judge-model J`, `judge-audit`.
                        Planned: ingest, ask, eval, label, train-classifier, gen-diagnostic, serve
 tests/                 [x] pytest; FakeLLM (scripted by system-prompt substring or queue, records calls);
                        no network in tests; integration tests replay our real baseline failures
@@ -185,6 +211,7 @@ Planned ablation arms (same extractor, manager prompt, answerer prompt and cache
 | `never_delete` | every DELETE becomes a NOOP; an UPDATE archives the old version instead of overwriting it | planned |
 | `gate_block` | gate on, blocked UPDATEs dropped | built (replay arm `block`) |
 | `gate_append` | gate on, blocked UPDATEs preserved and their source facts appended | built (replay arm `append`) |
+| `gate_append` + ingress guard | gate_append plus the ingress guard (stores protected facts the manager never persisted) | built (replay arm `ingress`) |
 | `gate_append` x classifier | gate_append with each classifier: keyword / llm / transformer | keyword and llm selectable via `classifier.type`; transformer needs `train.py` |
 
 `prompt_only` and `never_delete` are the fairness baselines: they show whether a trivial prompt change or a

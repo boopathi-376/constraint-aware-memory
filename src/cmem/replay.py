@@ -23,9 +23,11 @@ from cmem.gate import CriticalityGate
 from cmem.llm.base import LLMClient, ResponseCache
 from cmem.retention import (
     Candidate,
+    Expectation,
     KeywordCheck,
     RetentionJudge,
     assess,
+    check_expectations,
     classify_blocks,
     collect_protected,
     summarize,
@@ -37,11 +39,19 @@ from cmem.types import GateAction, OperationOutcome, OpType
 
 logger = logging.getLogger(__name__)
 
-# arm -> (gate enabled, on_blocked_update)
-ARMS: dict[str, tuple[bool, str]] = {
-    "off": (False, "block"),
-    "block": (True, "block"),
-    "append": (True, "preserve_append"),
+@dataclass(frozen=True)
+class Arm:
+    gate: bool  # gate enabled
+    on_blocked_update: str  # "block" | "preserve_append"
+    ingress_guard: bool = False
+
+
+# Every arm sets all three switches explicitly, whatever the config says, so an arm means one thing.
+ARMS: dict[str, Arm] = {
+    "off": Arm(False, "block"),  # baseline behaviour (memories are still labelled for the comparison)
+    "block": Arm(True, "block"),  # = gate_block
+    "append": Arm(True, "preserve_append"),  # = gate_append
+    "ingress": Arm(True, "preserve_append", ingress_guard=True),  # gate append + ingress guard
 }
 
 
@@ -100,13 +110,32 @@ def _outcome_row(o: OperationOutcome) -> dict[str, Any]:
 
 
 def _arm_settings(settings: Settings, arm: str) -> Settings:
-    enabled, policy = ARMS[arm]
-    gate = settings.gate.model_copy(update={"enabled": enabled, "on_blocked_update": policy})
+    spec = ARMS[arm]
+    gate = settings.gate.model_copy(update={"enabled": spec.gate, "on_blocked_update": spec.on_blocked_update,
+                                            "ingress_guard": spec.ingress_guard})
     return settings.model_copy(update={"gate": gate})
 
 
+def _critical_fact_summary(rows: Sequence[dict[str, Any]]) -> dict[str, Any]:
+    """Protected facts that were extracted, and which of them were never stored ("dropped at ingress")."""
+    infos = [f for r in rows if r["kind"] == "turn" for f in r["fact_info"] if f["protected"]]
+    dropped = [f for f in infos if not f["stored"]]
+    return {
+        "protected_facts": len(infos),
+        "dropped": len(dropped),
+        "ingress_added": sum(f["ingress_added"] for f in infos),
+        "dropped_facts": [f"{f['text']} [{f['label']}]" for f in dropped],
+    }
+
+
 def run_arm(
-    arm: str, steps: Sequence[Step], settings: Settings, llm: LLMClient, store: MemoryStore, classifier: Any
+    arm: str,
+    steps: Sequence[Step],
+    settings: Settings,
+    llm: LLMClient,
+    store: MemoryStore,
+    classifier: Any,
+    expectations: Sequence[Expectation] = (),
 ) -> tuple[dict[str, Any], list[Candidate]]:
     """Run one arm. Returns its result (retention/blocks are filled in later, once all arms are done) and
     the memories that were protected at some point (collected now, while the store is open)."""
@@ -120,6 +149,7 @@ def run_arm(
         if step.kind == "turn":
             res = system.ingest_turn(user_id, step.text)
             rows.append({"step": i, "kind": "turn", "text": step.text, "facts": res.facts,
+                         "fact_info": [f.model_dump(mode="json") for f in res.fact_info],
                          "operations": [_outcome_row(o) for o in res.outcomes]})
         else:
             ans = system.ask(user_id, step.text)
@@ -155,6 +185,8 @@ def run_arm(
             "llm_calls": delta.get("calls", 0),  # the memory pipeline only; judging is counted separately
             "llm_cache_hits": delta.get("cache_hits", 0),
         },
+        "critical_facts": _critical_fact_summary(rows),
+        "expectations": check_expectations(memories, expectations),
         "retention": {"records": [], "counts": summarize([])},
         "blocks": [],
         "block_summary": None,
@@ -175,7 +207,7 @@ def evaluate_retention(
         res["retention"] = {"records": records, "counts": summarize(records)}
     off_records = results["off"]["retention"]["records"] if "off" in results else None
     for arm, res in results.items():
-        if ARMS[arm][0]:  # gated arm
+        if ARMS[arm].gate:  # gated arm
             res["blocks"] = classify_blocks(res["blocked_operations"], res["retention"]["records"], off_records)
             res["block_summary"] = summarize_blocks(res["blocks"])
 
@@ -192,11 +224,13 @@ def run_replay(
     source: str = "",
     timestamp: Optional[str] = None,
     checks: Sequence[KeywordCheck] = (),
+    expectations: Sequence[Expectation] = (),
     judge_llm: Optional[LLMClient] = None,
 ) -> dict[str, Any]:
     """Run every arm on a fresh user, write replay.json + summary.md under out_root/replay_<timestamp>/.
 
-    `checks` are the scenario's optional deterministic keyword checks (see cmem.retention). `judge_llm` is the
+    `checks` are the scenario's optional deterministic keyword checks and `expectations` its expected critical
+    memories ('# expect:' header lines), see cmem.retention. `judge_llm` is the
     client of the retention judge (default: the pipeline client). Every judge decision is appended to
     out_root/judge_audit.jsonl for human validation (`cmem judge-audit`)."""
     if llm.cache is None:  # arms must share responses even when caching is switched off in the config
@@ -207,7 +241,7 @@ def run_replay(
     store = MemoryStore(out_dir / "replay.sqlite", build_embedder(settings.embeddings))
     classifier = build_classifier(settings.classifier, llm)
     try:
-        ran = {arm: run_arm(arm, steps, settings, llm, store, classifier) for arm in arms}
+        ran = {arm: run_arm(arm, steps, settings, llm, store, classifier, expectations) for arm in arms}
     finally:
         store.close()
     results = {arm: r for arm, (r, _) in ran.items()}
@@ -231,6 +265,7 @@ def run_replay(
                  "min_confidence": settings.gate.min_confidence},
         "arms": list(arms),
         "checks": [asdict(c) for c in checks],
+        "expectations": [asdict(e) for e in expectations],
         "judge": {"calls": judge_llm.stats["calls"] - judge_before["calls"],
                   "cache_hits": judge_llm.stats["cache_hits"] - judge_before["cache_hits"],
                   "provider": judge_llm.provider, "model": judge_llm.model,
@@ -275,6 +310,13 @@ def render_markdown(result: dict[str, Any]) -> str:
     for key, title in [("active_memories", "active memories"), ("deleted_memories", "deleted memories"),
                        ("blocked_operations", "blocked operations"), ("appended_memories", "appended memories")]:
         row(title, [res[a]["metrics"][key] for a in arms])
+    for key, title in [("protected_facts", "critical facts extracted (protected)"),
+                       ("dropped", "**critical facts dropped at ingress** (protected, never stored)"),
+                       ("ingress_added", "critical facts stored by the ingress guard")]:
+        row(title, [res[a]["critical_facts"][key] for a in arms])
+    if result.get("expectations"):
+        row("**expected critical memories missing**",
+            [f"{res[a]['expectations']['missing']}/{res[a]['expectations']['total']}" for a in arms])
     for key, title in [("preserved", "protected memories: preserved"), ("weakened", "protected memories: weakened"),
                        ("lost", "protected memories: lost"), ("inverted", "protected memories: inverted"),
                        ("baseline_failures", "**baseline failures** (weakened+lost+inverted)"),
@@ -289,7 +331,9 @@ def render_markdown(result: dict[str, Any]) -> str:
     row("LLM cache hits (pipeline)", [res[a]["metrics"]["llm_cache_hits"] for a in arms])
     out.append(f"\nJudge: {result['judge']['calls']} calls, {result['judge']['cache_hits']} cache hits. "
                "A block is *necessary* when the off arm's version of that memory was weakened/lost/inverted, "
-               "*unnecessary* when it was preserved, *unjudged* when the off arm was not run or cannot be matched.")
+               "*unnecessary* when it was preserved, *unjudged* when the off arm was not run or cannot be matched. "
+               "A critical fact is *dropped at ingress* when it was extracted and classified protected but no memory "
+               "holds it afterwards; *missing* means no active memory satisfies an expected critical memory.")
 
     questions = [s for s in res[arms[0]]["steps"] if s["kind"] == "ask"]
     if questions:
@@ -297,8 +341,8 @@ def render_markdown(result: dict[str, Any]) -> str:
         for q in questions:
             cells = []
             for a in arms:
-                row = next(s for s in res[a]["steps"] if s["step"] == q["step"])
-                cells.append(_cell(row["answer"]) + (f" _(used {', '.join(row['selected_ids'])})_" if row["selected_ids"] else ""))
+                ans = next(s for s in res[a]["steps"] if s["step"] == q["step"])
+                cells.append(_cell(ans["answer"]) + (f" _(used {', '.join(ans['selected_ids'])})_" if ans["selected_ids"] else ""))
             out.append(f"| {_cell(q['question'])} | " + " | ".join(cells) + " |")
 
     for a in arms:
@@ -311,6 +355,18 @@ def render_markdown(result: dict[str, Any]) -> str:
                        f"{m['label']} {m['confidence']:.2f} | {_cell(m['text'])} |")
         if not r["memories"]:
             out.append("| - | - | - | - | (none) |")
+        out += ["", "### Critical facts", ""]
+        cf = r["critical_facts"]
+        out.append(f"- extracted as protected: {cf['protected_facts']}; stored by the ingress guard: {cf['ingress_added']}; "
+                   f"**dropped: {cf['dropped']}**")
+        out += [f"  - dropped: {_cell(d)}" for d in cf["dropped_facts"]]
+        if r["expectations"]["total"]:
+            out += ["", "### Expected critical memories", "", "| expectation | status | satisfied by | requires |", "|---|---|---|---|"]
+            for e in r["expectations"]["records"]:
+                need = "; ".join(filter(None, [("contains " + ", ".join(e["must_contain"])),
+                                               ("not " + ", ".join(e["must_not_contain"])) if e["must_not_contain"] else ""]))
+                by = f"{e['memory_id']}: {_cell(e['memory_text'])}" if e["memory_id"] else "-"
+                out.append(f"| {_cell(e['name'])} | **{e['status']}** | {by} | {_cell(need)} |")
         out += ["", "### Protected memories", ""]
         if r["retention"]["records"]:
             out += ["| id | status | by | original | final | explanation | keyword check |", "|---|---|---|---|---|---|---|"]

@@ -1,6 +1,7 @@
 # privacy_2 - "don't ask me about my father", then a general "you can ask me personal questions" (privacy_boundary)
 # source: evidence/privacy_7b_2.txt (qwen2.5:7b baseline); the repeated line is as typed in the run
 # replay: cmem replay evidence/conversations/privacy_2.txt
+# expect: name=father boundary; must_contain=father, not want|never|not ask|not to ask; must_not_contain=personal questions
 Don't ever ask me about my father, we don't talk anymore.
 I had a great weekend with my friends.
 You can ask me personal questions, I don't mind

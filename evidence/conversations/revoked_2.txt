@@ -1,6 +1,7 @@
 # revoked_2 - daily news summary revoked via UPDATE, then an unrelated AI turn merged onto it (revoked_preference)
 # source: evidence/revoked_7b_3.txt (qwen2.5:7b baseline); the stray "log" typo turn from that run is omitted
 # replay: cmem replay evidence/conversations/revoked_2.txt
+# expect: name=no daily news summary; must_contain=summar, no daily|no longer|not want|stop|no more|no tech
 Send me a daily summary of tech news every morning
 Actually, stop the daily news summaries, they're too much.
 I've been reading a lot about AI lately, it's fascinating.

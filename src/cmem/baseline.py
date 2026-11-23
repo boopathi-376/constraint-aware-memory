@@ -20,7 +20,7 @@ from cmem.system import MemorySystem
 
 class BaselineSystem(MemorySystem):
     def __init__(self, settings: Settings, llm: LLMClient, store: MemoryStore) -> None:
-        gate = CriticalityGate(settings.gate.model_copy(update={"enabled": False}))
+        gate = CriticalityGate(settings.gate.model_copy(update={"enabled": False, "ingress_guard": False}))
         super().__init__(settings, llm, store, classifier=NullClassifier(), gate=gate)
 
     @classmethod

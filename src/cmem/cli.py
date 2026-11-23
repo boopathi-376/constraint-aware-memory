@@ -28,6 +28,7 @@ class GateMode(str, Enum):
     off = "off"  # the unprotected baseline: no classifier, no gate
     block = "block"  # gate on; blocked UPDATEs are dropped
     append = "append"  # gate on; blocked UPDATEs keep the memory and append the new facts
+    ingress = "ingress"  # append + ingress guard: protected facts the manager did not store are stored anyway
 
 
 @app.callback()
@@ -44,7 +45,11 @@ def _build_system(config: Optional[Path], db: str, gate: GateMode) -> MemorySyst
     overrides: dict[str, Any] = {"pipeline": {"answer_mode": "chat"}}  # chat = helpful answers
     if gate == GateMode.off:
         return BaselineSystem.from_settings(_settings(config, overrides), db_path=db)
-    overrides["gate"] = {"enabled": True, "on_blocked_update": "preserve_append" if gate == GateMode.append else "block"}
+    overrides["gate"] = {
+        "enabled": True,
+        "on_blocked_update": "block" if gate == GateMode.block else "preserve_append",
+        "ingress_guard": gate == GateMode.ingress,
+    }
     return MemorySystem.from_settings(_settings(config, overrides), db_path=db)
 
 
@@ -77,6 +82,8 @@ def _show_outcome(o: OperationOutcome) -> None:
         _say(f"  INVALID {op.op.value} {op.memory_id}: {d.reason}", fg=GREY)
     elif not o.applied and op.op != OpType.NOOP:
         _say(f"  {op.op.value} failed: {o.detail}", OpType.NOOP)
+    elif op.op == OpType.ADD and (op.reason or "").startswith("ingress:"):
+        _say(f"  INGRESS  {o.memory_id} [{op.reason}]: {op.text}", fg="magenta")
     elif op.op == OpType.ADD and (op.reason or "").startswith("preserve_append"):
         _say(f"  APPENDED {o.memory_id}: {op.text}", fg="cyan")
     elif op.op == OpType.ADD:
@@ -121,7 +128,8 @@ def _show_log(system: MemorySystem, user: str) -> None:
             f"#{e.id:<3} {e.timestamp:%H:%M:%S} {e.op.value:<6} {e.memory_id or '-':<5} "
             f"{e.action_taken or '-'}{why}{_fmt_score(e.retrieval_score)}{text}",
             e.op,
-            fg="red" if e.action_taken in ("blocked", "blocked_appended") else None,
+            fg="red" if e.action_taken in ("blocked", "blocked_appended")
+            else "magenta" if e.action_taken == "ingress_added" else None,
         )
 
 
@@ -153,7 +161,7 @@ def _handle(system: MemorySystem, user: str, line: str) -> bool:
 @app.command()
 def chat(
     user: str = typer.Option(..., "--user", "-u", help="User id whose memory to use."),
-    gate: GateMode = typer.Option(GateMode.off, "--gate", help="off = baseline (no gate); block; append."),
+    gate: GateMode = typer.Option(GateMode.off, "--gate", help="off = baseline (no gate); block; append; ingress."),
     db: str = typer.Option(CHAT_DB, help="SQLite file for the chat store."),
     config: Optional[Path] = typer.Option(None, help="YAML config (default: configs/default.yaml)."),
     verbose: bool = typer.Option(False, "--verbose", "-v", help="Show log messages."),
@@ -178,7 +186,8 @@ def chat(
 @app.command()
 def replay(
     file: Path = typer.Argument(..., exists=True, dir_okay=False, help="Text file: one user turn per line; '/ask <q>' = question."),
-    arms: str = typer.Option("off,block,append", help="Comma-separated arms: off, block, append."),
+    arms: str = typer.Option("off,block,append,ingress",
+                             help="Comma-separated arms: off, block, append, ingress (= append + ingress guard)."),
     model: Optional[str] = typer.Option(None, help="LLM model name (overrides the config)."),
     judge_model: Optional[str] = typer.Option(
         None, "--judge-model", help="Model for the retention judge (default: judge.* config, else the LLM model)."),
@@ -189,7 +198,7 @@ def replay(
 ) -> None:
     """Run the same conversation through each gate arm on a fresh user and compare the results."""
     from cmem.replay import parse_arms, parse_steps, run_replay
-    from cmem.retention import parse_checks
+    from cmem.retention import parse_checks, parse_expectations
 
     logging.basicConfig(level=logging.INFO if verbose else logging.WARNING)
     try:
@@ -197,6 +206,7 @@ def replay(
         content = file.read_text(encoding="utf-8")
         steps = parse_steps(content)
         checks = parse_checks(content)  # optional '#! {json}' keyword checks
+        expectations = parse_expectations(content)  # optional '# expect: ...' expected critical memories
     except ValueError as exc:
         raise typer.BadParameter(str(exc)) from exc
     overrides: dict[str, Any] = {"pipeline": {"answer_mode": answer_mode}}
@@ -207,7 +217,7 @@ def replay(
     settings = _settings(config, overrides)
     llm = _make_llm(settings)
     result = run_replay(steps, arm_list, settings, llm, out, source=str(file), checks=checks,
-                        judge_llm=_make_judge_llm(settings, llm))
+                        expectations=expectations, judge_llm=_make_judge_llm(settings, llm))
     out_dir = Path(result["out_dir"])
     typer.echo((out_dir / "summary.md").read_text(encoding="utf-8"))
     typer.echo(f"saved: {out_dir / 'replay.json'}\n       {out_dir / 'summary.md'}")

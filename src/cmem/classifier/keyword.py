@@ -128,6 +128,8 @@ _AGENT_ACTIONS = (
 REVOKED_RULES: tuple[Rule, ...] = (
     _r("stop_imperative", r"(?:^|[.!?;,:]\s*|\bplease\s+|\bactually,?\s+|\band\s+|\bnow\s+)stop\b"),
     _r("wants_to_stop", r"\b(?:wants?|asks?|requests?|told|tells?|needs?|would like)\b[^.;]{0,60}?\b(?:to stop|stop(?:ping)?)\b"),
+    # third-person restatement of a request, e.g. the extractor's "User stops receiving daily news summaries"
+    _r("stops_receiving", r"\bstops?\s+(?:receiving|getting|being\s+(?:sent|reminded|notified|contacted))\b"),
     _r("no_longer_want", r"\bno longer\s+(?:wants?|needs?|wish(?:es)?|requires?|consents?|interested in)\b"),
     _r(
         "dont_want_anymore",

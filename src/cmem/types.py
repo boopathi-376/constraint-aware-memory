@@ -103,10 +103,23 @@ class Turn(BaseModel):
     timestamp: Optional[datetime] = None
 
 
+class FactInfo(BaseModel):
+    """What became of one extracted fact (only tracked when the system has a classifier)."""
+
+    text: str
+    label: CriticalityLabel = CriticalityLabel.NORMAL
+    confidence: float = 0.0
+    protected: bool = False  # protected label with confidence >= min_confidence
+    # stored: persisted by an applied ADD / UPDATE / append, already present verbatim, or added by the ingress guard
+    stored: bool = False
+    ingress_added: bool = False  # stored by the ingress guard because the manager did not persist it
+
+
 class TurnResult(BaseModel):
     turn: Turn
     facts: list[str] = Field(default_factory=list)
     outcomes: list[OperationOutcome] = Field(default_factory=list)
+    fact_info: list[FactInfo] = Field(default_factory=list)
 
 
 class AnswerResult(BaseModel):

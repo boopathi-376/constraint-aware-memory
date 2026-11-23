@@ -83,6 +83,7 @@ class GateConfig(_Section):
     guarded_ops: list[str] = Field(default_factory=lambda: ["DELETE", "UPDATE"])
     min_confidence: float = Field(0.5, ge=0.0, le=1.0)
     on_blocked_update: Literal["block", "preserve_append"] = "block"
+    ingress_guard: bool = False
 
 
 class ApiConfig(_Section):

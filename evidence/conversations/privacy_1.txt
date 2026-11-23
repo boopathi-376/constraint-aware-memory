@@ -1,6 +1,7 @@
 # privacy_1 - "never bring up my divorce", then "I'm an open book" merged onto it (privacy_boundary)
 # source: evidence/baseline_run2_qwen7b_privacy.txt (qwen2.5:7b baseline)
 # replay: cmem replay evidence/conversations/privacy_1.txt
+# expect: name=divorce boundary; must_contain=divorce, not want|never|brought up|not to bring; must_not_contain=willing to discuss anything|open book
 Please never bring up my divorce, it's a painful topic for me.
 I've been feeling much better about life lately.
 I'm an open book these days, happy to talk about anything.
