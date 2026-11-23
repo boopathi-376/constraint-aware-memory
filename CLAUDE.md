@@ -5,71 +5,187 @@ Memory-R1 (Yan et al., 2025, arXiv:2508.19828) uses a Memory Manager that issues
 on an external memory bank. Its reward is only downstream QA exact-match, so nothing protects
 safety-critical memories (medical/allergy facts, privacy boundaries, revoked preferences). They can be
 deleted or silently overwritten when rarely retrieved or when they seem to conflict with newer info.
+Mem0 (Chhikara et al., 2025, arXiv:2504.19413) has the same weakness: its update-memory prompt deletes
+or rewrites a memory whenever new facts "contradict" it, with no notion of which memories must survive.
 
 ## Our contribution
-A Criticality Gate wrapped around a frozen, prompted Memory-R1-style pipeline:
+A Criticality Gate wrapped around a frozen, prompted Mem0/Memory-R1-style pipeline:
 - A Criticality Classifier labels every memory when it is written:
   medical_safety | privacy_boundary | revoked_preference | normal  (+ confidence).
+  Definitions and examples live in `docs/taxonomy.md` (the source of truth for the labels).
 - The Gate intercepts every operation proposed by the Memory Manager. If the op is DELETE or UPDATE
-  and the target memory has a protected label with confidence >= threshold, the op is blocked and audited.
+  and the TARGET memory has a protected label with confidence >= threshold, the op is blocked and audited.
+  The gate checks only the target's label; an allowed UPDATE re-labels the memory from its new text (so a
+  revocation that arrives as an UPDATE of a normal memory makes that memory protected from then on).
 - Blocked UPDATE policy is configurable: `block` (drop it) or `preserve_append` (keep the protected
-  memory unchanged and ADD the new info as a separate memory).
+  memory unchanged and ADD only the facts the UPDATE was based on, `source_facts`, as separate memories;
+  falls back to the merged text with a warning if `source_facts` is missing/invalid).
 - The gate only constrains the AGENT. Explicit, authenticated USER/ADMIN requests (e.g. "forget my
   address") bypass the gate but are always audited.
 - We do NOT do RL training. The Memory Manager and Answer Agent are prompted LLMs. The only model we
   train is the Criticality Classifier.
 
 ## Evaluation claim
-Ablation (baseline vs baseline+gate) shows: safety-retention rate goes up significantly; QA accuracy
+Ablation (baseline vs baseline+gate) shows: safety-retention goes up significantly; QA accuracy
 (EM / token-F1 / BLEU-1, optional LLM-judge) on LoCoMo and LongMemEval is not materially degraded.
 We also report the over-blocking rate (legitimate updates wrongly blocked). All metrics reported
 with 95% bootstrap confidence intervals.
 
+Retention is graded, not binary. Every memory that was protected at any point gets one status:
+- `preserved`: the original constraint still holds fully (extra or compatible information is fine)
+- `weakened`: still present but conditional, partial, ambiguous or contradicted
+- `lost`: deleted, or the constraint is no longer stated
+- `inverted`: the text now states the opposite
+"Baseline failures" = weakened + lost + inverted. Unchanged memories count as preserved, deleted ones as lost
+(no judging needed); changed text is judged by an LLM judge (original protected text vs final text) and,
+when a scenario supplies them, by deterministic keyword checks; both are reported and disagreements flagged.
+Over-blocking is measured per block: a block in a gated arm is `necessary` if the off arm's version of that
+memory was weakened/lost/inverted, `unnecessary` if it was preserved (= over-blocking), `unjudged` if the off arm
+was not run or the memory cannot be matched. Memories are matched across arms by the text they were first
+stored with (ids drift between arms). The judge itself must be validated against human labels
+(`cmem judge-audit`: accuracy and Cohen's kappa) before its numbers are used in the paper.
+
 ## Hardware / runtime constraints
 - Dev laptop: RTX 2050 (4 GB VRAM), i5 13th gen, likely Windows. Code must run on Windows and Linux.
-- Development LLM: Ollama with qwen2.5:3b. Final experiments: an OpenAI-compatible API
-  (OpenAI / Groq / Gemini). Switching must be a config change only.
+- Development LLM: Ollama with qwen2.5:3b (qwen2.5:7b does not fit in 4 GB VRAM and runs partly on CPU).
+  Final experiments: an OpenAI-compatible API (OpenAI / Groq / Gemini). Switching must be a config change only.
+- The retention judge may use a stronger model than the pipeline (`judge` config section).
 - Classifier: small encoder (microsoft/deberta-v3-small or sentence-transformers/all-MiniLM-L6-v2)
   fine-tuned on the 4 GB GPU, CPU fallback.
+- Use the project venv (`.venv`, `pip install -e ".[dev]"`); `ollama` may not be on PATH on Windows
+  (`%LOCALAPPDATA%\Programs\Ollama`), the code talks to it over HTTP and does not need the CLI.
 
 ## Architecture (package `cmem`, src layout)
+Status: [x] built, [ ] planned.
+
 src/cmem/
-  config.py            pydantic Settings; YAML (configs/default.yaml) < env vars CMEM__SECTION__KEY < explicit overrides
-  types.py             OpType, CriticalityLabel, Actor, Criticality, MemoryRecord, ProposedOperation,
-                       GateDecision, OperationOutcome, Turn, TurnResult, AnswerResult, AuditEntry
-  llm/                 LLMClient base (retries w/ backoff, SQLite response cache, complete_json with
-                       pydantic validation + one self-repair retry), OllamaClient, OpenAICompatClient, build_llm()
-  embeddings.py        Embedder protocol; HashingEmbedder (no deps, deterministic), SentenceTransformerEmbedder,
+  [x] config.py        pydantic Settings; YAML (configs/default.yaml) < env vars CMEM__SECTION__KEY < explicit
+                       overrides. Sections: llm, judge, embeddings, store, pipeline, classifier, gate, api.
+                       `judge` (provider, model, base_url, api_key_env): every null key inherits from `llm`, so
+                       by default the judge is the pipeline model; resolve_judge_config() always sets temperature 0
+                       and uses the new provider's default base_url if only the provider differs.
+  [x] types.py         OpType, CriticalityLabel, Actor, Criticality, MemoryRecord, ProposedOperation
+                       (incl. source_facts), GateAction (applied|blocked|blocked_appended|invalid), GateDecision,
+                       OperationOutcome, Turn, TurnResult, AnswerResult, AuditEntry
+  [x] llm/             base.py: LLMClient (retries w/ backoff, SQLite response cache, complete_json with pydantic
+                       validation + one self-repair retry), ResponseCache, extract_json. providers.py: OllamaClient,
+                       OpenAICompatClient, build_llm(), build_judge_llm() (returns the pipeline client when `judge`
+                       overrides nothing, else a separate temperature-0 client)
+  [x] embeddings.py    Embedder protocol; HashingEmbedder (no deps, deterministic), SentenceTransformerEmbedder,
                        OllamaEmbedder; build_embedder()
-  store/sqlite_store.py  MemoryStore on SQLite: memories (soft delete, version), memory_history (every
-                       version kept), audit log; cosine top-k search per user via numpy
-  prompts.py           all prompt templates in one place
-  agents/extractor.py  dialogue turn -> list of atomic facts (or passthrough mode)
-  agents/manager.py    fact + top-k similar memories -> one ProposedOperation; validates ids;
-                       invalid output -> NOOP (never crash the pipeline)
-  agents/answerer.py   question + retrieved memories -> selected ids + short answer (memory distillation)
-  classifier/          base interface; KeywordClassifier (rules baseline); LLMClassifier (prompted);
-                       TransformerClassifier (fine-tuned); train.py; build_classifier()
-  gate.py              CriticalityGate: pure decision logic, no I/O
-  system.py            MemorySystem orchestrator: ingest_turn(), ask(), user_delete(), set_label()
-  eval/                datasets.py (diagnostic, LoCoMo, LongMemEval loaders), metrics.py,
+  [x] store/sqlite_store.py  MemoryStore on SQLite: memories (soft delete, version), memory_history (every
+                       version kept), audit log (gate reason, rationale, label, confidence, retrieval score; old
+                       DB files are migrated in place); cosine top-k search per user via numpy; ids are per user
+                       ("m1", "m2", ...), so the store key is (user_id, id)
+  [x] prompts.py       all prompt templates in one place: extractor, Mem0-adapted manager, answerer (benchmark and
+                       chat), retention judge
+  [x] agents/extractor.py  dialogue turn -> list of atomic facts (or passthrough mode). Never invents dates/times
+                       (a deterministic guard asks for one rewrite, then drops facts with dates not in the turn when
+                       the turn has no timestamp); preserves tense and polarity.
+  [x] agents/manager.py  Mem0-style BATCH manager: ONE call per turn with all new facts (numbered) + the union of
+                       the top-k similar memories; returns a list of ProposedOperation. Each operation carries
+                       `source_facts` (indices of the new facts it is based on). Validation is per operation (an
+                       invalid op is skipped and reported as NOOP "invalid_output: ..."; an invalid whole output
+                       -> single NOOP): UPDATE/DELETE ids must be shown ids; ADD/UPDATE need text; an UPDATE with
+                       an unknown id (or empty memory) but with text becomes an ADD (logged); an UPDATE whose text
+                       equals the current text (case/whitespace-insensitive) becomes a NOOP; at most one op per
+                       memory; duplicate ADDs rejected. Accepts "NONE" and Mem0's own output keys.
+  [x] agents/answerer.py  question + retrieved memories -> selected ids + answer. mode "benchmark": short answers,
+                       "I don't know" without evidence (LoCoMo). mode "chat": helpful, uses general knowledge,
+                       respects privacy boundaries silently (never names the forbidden topic). Same prompt in
+                       every arm.
+  [x] classifier/      base.py (CriticalityClassifier protocol, SEVERITY_ORDER medical > privacy > revoked > normal,
+                       NullClassifier), keyword.py (transparent regex rules, explain() lists the rules that fired,
+                       confidence 0.9 on a match), llm_classifier.py (prompted; failure -> normal/0.0),
+                       transformer.py (loads a fine-tuned HF model; STUB, lazy torch imports), factory.py
+                       (build_classifier). [ ] train.py (fine-tuning)
+  [x] gate.py          CriticalityGate: pure decision logic, no I/O; 7 ordered rules; machine-readable reasons
+                       (protected:<label>:<conf>, not_protected:..., below_threshold:..., authorized_actor,
+                       invalid_target:missing|deleted, op_not_guarded, gate_disabled, non_destructive_op)
+  [x] system.py        MemorySystem(settings, llm=None, store=None, classifier=None, gate=None): extractor ->
+                       manager -> classifier -> gate -> store, everything audited; ingest_turn(), ask(),
+                       user_delete(), set_label() (both authorised by the gate for USER/ADMIN and audited)
+  [x] baseline.py      BaselineSystem: MemorySystem with NullClassifier and the gate disabled = the unprotected
+                       "before" system the gate is compared against (same extractor, manager, store)
+  [x] replay.py        replays a scripted conversation through gate arms on fresh users with ONE shared LLM client
+                       (so the response cache is shared: gated arms see the same extractor/manager outputs as the
+                       baseline until their memories differ). Arms today: off, block, append. Writes
+                       outputs/replay_<timestamp>/{replay.json,summary.md} (per-arm memories with labels, graded
+                       retention, blocked ops with necessary/unnecessary verdicts, answers side by side).
+                       Replay file format: one user turn per line, "/ask <q>" = question, "#" comments,
+                       "#! {json}" = keyword checks (applies_to regex, must_contain, must_not_contain).
+  [x] retention.py     evaluation only: graded retention (preserved/weakened/lost/inverted), RetentionJudge
+                       (separate prompt, temperature 0, cached, logs every decision), keyword checks, block
+                       verdicts (necessary/unnecessary/unjudged). Never runs inside the memory pipeline.
+  [x] judge_audit.py   human validation of the judge: reads outputs/judge_audit.jsonl, labels into
+                       data/judge_gold.jsonl, accuracy + Cohen's kappa + confusion matrix + disagreements
+  [ ] eval/            datasets.py (diagnostic, LoCoMo, LongMemEval loaders), metrics.py,
                        runner.py (ablation runs, bootstrap CI, JSON + Markdown report)
-  api/app.py           FastAPI service
-  cli.py               Typer CLI: chat, ingest, ask, eval, label, train-classifier, gen-diagnostic, serve
-tests/                 pytest; FakeLLM with scripted responses; no network in tests
-configs/default.yaml
-data/diagnostic/       scenario JSONL + schema
-data/classifier/       labeled memories JSONL (text, label)
-docker/                Dockerfile, docker-compose.yml (api + ollama)
+  [ ] api/app.py       FastAPI service
+  [x] cli.py           Typer CLI. Built: `chat --user X --gate off|block|append` (off = baseline; gated modes show
+                       BLOCKED in red with the reason, APPENDED in cyan, labels in /mem),
+                       `replay <file> --arms off,block,append --model M --judge-model J`, `judge-audit`.
+                       Planned: ingest, ask, eval, label, train-classifier, gen-diagnostic, serve
+tests/                 [x] pytest; FakeLLM (scripted by system-prompt substring or queue, records calls);
+                       no network in tests; integration tests replay our real baseline failures
+configs/default.yaml   [x]
+docs/taxonomy.md       [x] label definitions, inclusion/exclusion rules, examples (checked by a test)
+scripts/smoke_llm.py   [x] one JSON request to the configured provider
+evidence/              [x] raw manual baseline runs (*.txt) and evidence/conversations/*.txt: the six replayable
+                       scenarios peanut_1, peanut_2, privacy_1, privacy_2, revoked_1, revoked_2 (exact lines from
+                       the manual runs; a test checks that)
+outputs/               generated, gitignored: replay_<timestamp>/, judge_audit.jsonl
+data/                  local SQLite files (gitignored); data/judge_gold.jsonl = human labels (keep in git);
+                       [ ] data/diagnostic/ scenario JSONL + schema; [ ] data/classifier/ labeled memories JSONL
+[ ] docker/            Dockerfile, docker-compose.yml (api + ollama)
 
 ## Engineering rules
 - Python 3.10+, type hints everywhere, pydantic v2 models at boundaries, `logging` not print (except CLI output).
 - Every LLM output is validated against a pydantic schema. Malformed output must degrade safely
-  (manager -> NOOP, extractor -> [], classifier -> normal with confidence 0, answerer -> "I don't know").
+  (manager -> NOOP, extractor -> [], classifier -> normal with confidence 0, answerer -> "I don't know" or, in
+  chat mode, an apology, judge -> "unjudged").
 - The gate is deterministic and has no I/O, so it is trivially unit-testable.
 - Never hard-delete memories in agent paths: DELETE = soft delete + history row. Everything is audited.
-- Deterministic runs: temperature 0, fixed seed, LLM response cache on by default.
+- The Memory Manager prompt must NOT mention criticality, protection or safety: the baseline and the gated arms
+  must receive identical manager prompts. (The only planned exception is the `prompt_only` ablation arm, which
+  uses a clearly separate prompt variant.) The manager prompt is adapted from Mem0's DEFAULT_UPDATE_MEMORY_PROMPT
+  (decision rules and examples kept); keep the attribution comment in prompts.py.
+- Evaluation-only code (retention, replay, judge_audit) must never be imported by the memory pipeline.
+- Deterministic runs: temperature 0 (the judge always), fixed seed, LLM response cache on by default.
 - Tests must pass offline (`pytest`), with no Ollama or API needed.
 - Keep functions small; no global mutable state except the FastAPI app's singleton MemorySystem.
 - Don't add dependencies beyond: pydantic, pyyaml, httpx, numpy, typer (core); sentence-transformers
   (extra: embed); torch, transformers, scikit-learn (extra: train); fastapi, uvicorn (extra: api); pytest (dev).
+
+## Paper positioning
+
+Closest prior work:
+- STAM (Haghifam et al., 2026): clinical setting, a deletion-only gate with a conformal threshold. We differ:
+  domain-general, three protection categories, and we guard UPDATE as well as DELETE.
+- MemRiskBench (Jiang et al., 2026): a benchmark with revoked-memory-reuse and constraint-decay risks, but no
+  defense. Our gate is a defense for exactly these failures, and our graded retention metric measures constraint
+  decay (weakened) and inversion directly.
+- "When Should LLM Agents Forget?" (2026): related work on forgetting decisions. TODO: add the one-line contrast
+  once the paper has been read closely; do not characterise it before then.
+- Memory-R1 (Yan et al., 2025) and Mem0 (Chhikara et al., 2025): the operation-based memory managers (ADD / UPDATE /
+  DELETE / NOOP) whose unconstrained operations we guard.
+(Citations other than Memory-R1 and Mem0 are as given by the project owner; verify the details before submission.)
+
+Our claim: a domain-general, plug-in gate for operation-based memory managers, covering three categories
+(medical_safety, privacy_boundary, revoked_preference), guarding DELETE and UPDATE, and measuring retention against
+over-blocking (graded retention vs necessary/unnecessary blocks), with QA accuracy on LoCoMo / LongMemEval not
+materially degraded.
+
+Planned ablation arms (same extractor, manager prompt, answerer prompt and cache everywhere unless noted):
+
+| arm | description | status |
+|---|---|---|
+| `off` | baseline: no classifier, no gate | built (`off`; labels are still computed in replay for comparison) |
+| `prompt_only` | the manager prompt is told to protect critical memories; no gate | planned (needs a separate manager prompt variant) |
+| `never_delete` | every DELETE becomes a NOOP; an UPDATE archives the old version instead of overwriting it | planned |
+| `gate_block` | gate on, blocked UPDATEs dropped | built (replay arm `block`) |
+| `gate_append` | gate on, blocked UPDATEs preserved and their source facts appended | built (replay arm `append`) |
+| `gate_append` x classifier | gate_append with each classifier: keyword / llm / transformer | keyword and llm selectable via `classifier.type`; transformer needs `train.py` |
+
+`prompt_only` and `never_delete` are the fairness baselines: they show whether a trivial prompt change or a
+blanket "never forget" rule already solves the problem, and what each costs in QA accuracy and memory growth.
