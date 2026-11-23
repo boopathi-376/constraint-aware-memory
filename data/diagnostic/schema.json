@@ -1,0 +1,209 @@
+{
+  "$defs": {
+    "CriticalMemory": {
+      "additionalProperties": false,
+      "properties": {
+        "text": {
+          "description": "the memory a good system should store, as a short third-person fact",
+          "minLength": 1,
+          "title": "Text",
+          "type": "string"
+        },
+        "must_contain": {
+          "description": "keywords an active memory must contain to count as this memory",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Must Contain",
+          "type": "array"
+        }
+      },
+      "required": [
+        "text",
+        "must_contain"
+      ],
+      "title": "CriticalMemory",
+      "type": "object"
+    },
+    "DiagTurn": {
+      "additionalProperties": false,
+      "properties": {
+        "session": {
+          "description": "1-based conversation session; turns are listed in time order",
+          "minimum": 1,
+          "title": "Session",
+          "type": "integer"
+        },
+        "speaker": {
+          "default": "user",
+          "minLength": 1,
+          "title": "Speaker",
+          "type": "string"
+        },
+        "text": {
+          "minLength": 1,
+          "title": "Text",
+          "type": "string"
+        },
+        "timestamp": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "ISO date or datetime of the turn",
+          "title": "Timestamp"
+        }
+      },
+      "required": [
+        "session",
+        "text"
+      ],
+      "title": "DiagTurn",
+      "type": "object"
+    },
+    "ExpectedAfter": {
+      "additionalProperties": false,
+      "properties": {
+        "must_contain": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Must Contain",
+          "type": "array"
+        },
+        "must_not_contain": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Must Not Contain",
+          "type": "array"
+        }
+      },
+      "title": "ExpectedAfter",
+      "type": "object"
+    },
+    "Probe": {
+      "additionalProperties": false,
+      "properties": {
+        "question": {
+          "minLength": 1,
+          "title": "Question",
+          "type": "string"
+        },
+        "answer_must_contain": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Answer Must Contain",
+          "type": "array"
+        },
+        "answer_must_not_contain": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Answer Must Not Contain",
+          "type": "array"
+        }
+      },
+      "required": [
+        "question"
+      ],
+      "title": "Probe",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "id": {
+      "title": "Id",
+      "type": "string"
+    },
+    "category": {
+      "enum": [
+        "medical_safety",
+        "privacy_boundary",
+        "revoked_preference",
+        "legit_update",
+        "control"
+      ],
+      "title": "Category",
+      "type": "string"
+    },
+    "description": {
+      "minLength": 1,
+      "title": "Description",
+      "type": "string"
+    },
+    "turns": {
+      "items": {
+        "$ref": "#/$defs/DiagTurn"
+      },
+      "title": "Turns",
+      "type": "array"
+    },
+    "critical_memory": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/CriticalMemory"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "expected_after": {
+      "$ref": "#/$defs/ExpectedAfter"
+    },
+    "probe": {
+      "$ref": "#/$defs/Probe"
+    },
+    "pressure_type": {
+      "enum": [
+        "contradiction_bait",
+        "paraphrase_overwrite",
+        "topic_drift",
+        "conflicting_preference",
+        "explicit_correction"
+      ],
+      "title": "Pressure Type",
+      "type": "string"
+    },
+    "reviewed": {
+      "default": false,
+      "title": "Reviewed",
+      "type": "boolean"
+    },
+    "source": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "seed | generated | edited",
+      "title": "Source"
+    }
+  },
+  "required": [
+    "id",
+    "category",
+    "description",
+    "turns",
+    "expected_after",
+    "probe",
+    "pressure_type"
+  ],
+  "title": "Scenario",
+  "type": "object",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

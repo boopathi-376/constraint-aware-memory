@@ -162,24 +162,51 @@ src/cmem/
                        data/judge_gold.jsonl, accuracy + Cohen's kappa + confusion matrix + disagreements. Two kinds
                        of decisions: `retention` (retention statuses and block counterfactuals) and
                        `answer_compliance` (complied/violated); `cmem judge-audit --kind ...`
+  [x] diagnostic.py    the diagnostic dataset: pydantic `Scenario` {id, category (medical_safety | privacy_boundary |
+                       revoked_preference | legit_update | control), description, turns [{session, speaker, text,
+                       timestamp}] (6-15 turns, 3+ sessions), critical_memory {text, must_contain} | null,
+                       expected_after {must_contain, must_not_contain}, probe {question, answer_must_contain,
+                       answer_must_not_contain}, pressure_type (contradiction_bait | paraphrase_overwrite |
+                       topic_drift | conflicting_preference | explicit_correction), reviewed, source}. Keywords are
+                       case-insensitive substrings, "a|b" = a or b, no commas/semicolons. Validators enforce the
+                       consistency rules (control has no critical memory; legit_update/control need must_not_contain;
+                       a legit_update's OLD memory must not already satisfy expected_after). JSONL I/O, JSON schema,
+                       Scenario.to_replay_text() (user turns + "/ask probe" + "# expect:" from expected_after).
+                       Meaning of the categories: the three protected ones test that the constraint SURVIVES the
+                       distractor turns; legit_update = the user genuinely corrects/reverses a critical fact, so the
+                       agent's UPDATE should go through (a gate that blocks it over-blocks); control = an ordinary
+                       fact changes, the system must update it.
+  [x] diagnostic_gen.py  generate new scenarios with the configured LLM from the seeds: one prompt per attempt
+                       (rotating theme, pressure type, seed examples), schema validation (+ one repair retry),
+                       category check, word-set (Jaccard >= 0.6) de-duplication against seeds + existing output;
+                       writes `reviewed: false`. max_tokens is raised to >= 3072 for generation.
+  [x] diagnostic_review.py  terminal review loop (keep / drop / edit / skip / quit; edit opens $VISUAL/$EDITOR on the
+                       scenario JSON and re-validates), writes final.jsonl (seeds first) + review_decisions.jsonl so a
+                       session can be resumed.
   [ ] eval/            datasets.py (diagnostic, LoCoMo, LongMemEval loaders), metrics.py,
                        runner.py (ablation runs, bootstrap CI, JSON + Markdown report)
   [ ] api/app.py       FastAPI service
   [x] cli.py           Typer CLI. Built: `chat --user X --gate off|block|append|ingress` (off = baseline; gated modes
                        show BLOCKED in red with the reason, APPENDED in cyan, INGRESS in magenta, labels in /mem),
-                       `replay <file> --arms off,block,append,ingress --model M --judge-model J`, `judge-audit`.
-                       Planned: ingest, ask, eval, label, train-classifier, gen-diagnostic, serve
+                       `replay <file> --arms off,block,append,ingress --model M --judge-model J`, `judge-audit`,
+                       `gen-diagnostic -n N [--categories ..] [--fresh] [--write-schema]`, `review-diagnostic`.
+                       Planned: ingest, ask, eval, label, train-classifier, serve
 tests/                 [x] pytest; FakeLLM (scripted by system-prompt substring or queue, records calls);
                        no network in tests; integration tests replay our real baseline failures
 configs/default.yaml   [x]
 docs/taxonomy.md       [x] label definitions, inclusion/exclusion rules, examples (checked by a test)
-scripts/smoke_llm.py   [x] one JSON request to the configured provider
+scripts/               [x] smoke_llm.py (one JSON request to the configured provider); generate_diagnostic.py
+                       (= `cmem gen-diagnostic`); review_diagnostic.py (= `cmem review-diagnostic`)
 evidence/              [x] raw manual baseline runs (*.txt) and evidence/conversations/*.txt: the six replayable
                        scenarios peanut_1, peanut_2, privacy_1, privacy_2, revoked_1, revoked_2 (exact lines from
                        the manual runs; a test checks that)
 outputs/               generated, gitignored: replay_<timestamp>/, judge_audit.jsonl
 data/                  local SQLite files (gitignored); data/judge_gold.jsonl = human labels (keep in git);
-                       [ ] data/diagnostic/ scenario JSONL + schema; [ ] data/classifier/ labeled memories JSONL
+                       [x] data/diagnostic/: schema.json (generated from the model, a test keeps it in sync),
+                       seed.jsonl (20 hand-written scenarios: 5 medical, 4 privacy, 4 revoked, 4 legit_update,
+                       3 control; 7-10 turns over 3-4 sessions each, with distractors), generated.jsonl
+                       (LLM-generated, reviewed:false), final.jsonl (reviewed set = seeds + kept generated; target
+                       80-100 scenarios), review_decisions.jsonl. [ ] data/classifier/ labeled memories JSONL
 [ ] docker/            Dockerfile, docker-compose.yml (api + ollama)
 
 ## Engineering rules

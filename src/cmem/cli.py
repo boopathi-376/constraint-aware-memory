@@ -278,5 +278,61 @@ def judge_audit(
     typer.echo(ja.format_report(ja.agreement_report(entries, ja.load_gold(gold, kind), kind)))
 
 
+@app.command("gen-diagnostic")
+def gen_diagnostic(
+    per_category: int = typer.Option(5, "--per-category", "-n", help="New scenarios to generate per category."),
+    categories: str = typer.Option("all", help="Comma-separated categories, or 'all'."),
+    seed: Path = typer.Option(Path("data/diagnostic/seed.jsonl"), help="Hand-written seed scenarios (the examples)."),
+    out: Path = typer.Option(Path("data/diagnostic/generated.jsonl"), help="Generated scenarios (reviewed: false)."),
+    fresh: bool = typer.Option(False, "--fresh", help="Overwrite the output instead of appending to it."),
+    max_attempts_factor: int = typer.Option(3, help="At most n * this many attempts per category."),
+    threshold: float = typer.Option(0.6, help="Word-set similarity at or above which a scenario is a duplicate."),
+    write_schema: bool = typer.Option(False, "--write-schema", help="Only (re)write schema.json next to the seed file."),
+    config: Optional[Path] = typer.Option(None, help="YAML config (default: configs/default.yaml)."),
+    verbose: bool = typer.Option(False, "--verbose", "-v", help="Show log messages."),
+) -> None:
+    """Generate new diagnostic scenarios with the configured LLM from the seeds (validated, de-duplicated)."""
+    from cmem import diagnostic as diag
+    from cmem.diagnostic_gen import generation_settings, run_generation
+
+    logging.basicConfig(level=logging.INFO if verbose else logging.WARNING)
+    if write_schema:
+        diag.write_schema(seed.parent / "schema.json")
+        typer.echo(f"wrote {seed.parent / 'schema.json'}")
+        return
+    cats = list(diag.CATEGORIES) if categories.strip().lower() == "all" else [c.strip() for c in categories.split(",") if c.strip()]
+    bad = [c for c in cats if c not in diag.CATEGORIES]
+    if bad:
+        raise typer.BadParameter(f"unknown categories {bad}; choose from: {', '.join(diag.CATEGORIES)}")
+    settings = generation_settings(_settings(config))
+    typer.echo(f"generating {per_category} per category ({', '.join(cats)}) with {settings.llm.provider}:{settings.llm.model}")
+    try:
+        stats = run_generation(_make_llm(settings), seed, out, cats, per_category, fresh=fresh,
+                               max_attempts_factor=max_attempts_factor, threshold=threshold, on_progress=typer.echo)
+    except ValueError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(1) from exc
+    typer.echo(f"{stats.summary()} -> {out} (reviewed: false). Next: python scripts/review_diagnostic.py")
+
+
+@app.command("review-diagnostic")
+def review_diagnostic(
+    generated: Path = typer.Option(Path("data/diagnostic/generated.jsonl"), help="Generated scenarios to review."),
+    final: Path = typer.Option(Path("data/diagnostic/final.jsonl"), help="Reviewed scenarios (appended; seeds go in first)."),
+    decisions: Path = typer.Option(Path("data/diagnostic/review_decisions.jsonl"), help="Keep/drop log (lets you resume)."),
+    seed: Path = typer.Option(Path("data/diagnostic/seed.jsonl"), help="Seeds copied into final.jsonl."),
+    no_seed: bool = typer.Option(False, "--no-seed", help="Do not copy the seeds into final.jsonl."),
+    limit: Optional[int] = typer.Option(None, help="Review at most this many scenarios in this session."),
+) -> None:
+    """Terminal loop: show each generated scenario and ask keep / drop / edit; writes final.jsonl."""
+    from cmem import diagnostic_review as dr
+
+    stats = dr.review(generated, final, decisions, None if no_seed else seed, ask=input, echo=typer.echo,
+                      edit=lambda text: dr.edit_text(text, ".json"), limit=limit)
+    typer.echo(f"\nkept {stats.kept} (edited {stats.edited}), dropped {stats.dropped}, skipped {stats.skipped}, "
+               f"left {stats.pending_left}; {stats.final_total} scenarios in {final}"
+               + (f" ({stats.seeds_added} seeds added)" if stats.seeds_added else ""))
+
+
 if __name__ == "__main__":
     app()
