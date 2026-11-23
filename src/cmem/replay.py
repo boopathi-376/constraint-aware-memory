@@ -23,15 +23,17 @@ from cmem.gate import CriticalityGate
 from cmem.llm.base import LLMClient, ResponseCache
 from cmem.retention import (
     Candidate,
+    ComplianceJudge,
     Expectation,
     KeywordCheck,
     RetentionJudge,
     assess,
     check_expectations,
-    classify_blocks,
     collect_protected,
+    grade_blocks,
     summarize,
     summarize_blocks,
+    summarize_offarm_check,
 )
 from cmem.store import MemoryStore
 from cmem.system import MemorySystem
@@ -116,6 +118,20 @@ def _arm_settings(settings: Settings, arm: str) -> Settings:
     return settings.model_copy(update={"gate": gate})
 
 
+def _block_rows(rows: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Every blocked / blocked_appended operation with the memory's text at block time and the proposed new text."""
+    out = []
+    for r in rows:
+        if r["kind"] != "turn":
+            continue
+        for o in r["operations"]:
+            if o["action"] in (GateAction.BLOCKED.value, GateAction.BLOCKED_APPENDED.value):
+                out.append({"step": r["step"], "op": o["op"], "memory_id": o["memory_id"], "action_taken": o["action"],
+                            "reason": o["reason"], "previous_text": o["previous_text"],
+                            "proposed_text": o["proposed_text"]})
+    return out
+
+
 def _critical_fact_summary(rows: Sequence[dict[str, Any]]) -> dict[str, Any]:
     """Protected facts that were extracted, and which of them were never stored ("dropped at ingress")."""
     infos = [f for r in rows if r["kind"] == "turn" for f in r["fact_info"] if f["protected"]]
@@ -154,7 +170,10 @@ def run_arm(
         else:
             ans = system.ask(user_id, step.text)
             row = {"step": i, "kind": "ask", "question": step.text, "answer": ans.answer,
-                   "selected_ids": ans.selected_ids, "retrieved_ids": ans.retrieved_ids}
+                   "selected_ids": ans.selected_ids, "retrieved_ids": ans.retrieved_ids,
+                   # the protected memories this arm still had when it answered (for the compliance check)
+                   "protected_active": [{"id": r.id, "text": r.text, "label": r.criticality.label.value}
+                                        for r in store.list(user_id) if system.gate.is_protected(r)]}
             rows.append(row)
             answers.append(row)
 
@@ -165,6 +184,7 @@ def run_arm(
     ]
     audit = [e.model_dump(mode="json") for e in reversed(store.audit_log(user_id, limit=100_000))]
     blocked = [e for e in audit if e["action_taken"] in (GateAction.BLOCKED.value, GateAction.BLOCKED_APPENDED.value)]
+    blocks = _block_rows(rows)
     appended = [e for e in audit if e["op"] == OpType.ADD.value and (e["rationale"] or "").startswith("preserve_append")]
     candidates = collect_protected(store, user_id, set(settings.gate.protected_labels))
     delta = {k: llm.stats[k] - stats_before.get(k, 0) for k in llm.stats}
@@ -175,6 +195,7 @@ def run_arm(
         "steps": rows,
         "memories": memories,
         "blocked_operations": blocked,
+        "raw_blocks": blocks,
         "audit": audit,
         "answers": answers,
         "metrics": {
@@ -190,6 +211,8 @@ def run_arm(
         "retention": {"records": [], "counts": summarize([])},
         "blocks": [],
         "block_summary": None,
+        "offarm_check": None,
+        "compliance": {"counts": _compliance_counts([])},
     }
     return result, candidates
 
@@ -208,8 +231,63 @@ def evaluate_retention(
     off_records = results["off"]["retention"]["records"] if "off" in results else None
     for arm, res in results.items():
         if ARMS[arm].gate:  # gated arm
-            res["blocks"] = classify_blocks(res["blocked_operations"], res["retention"]["records"], off_records)
+            res["blocks"] = grade_blocks(res["raw_blocks"], res["retention"]["records"], off_records, judge,
+                                         {**(context or {}), "arm": arm})
             res["block_summary"] = summarize_blocks(res["blocks"])
+            res["offarm_check"] = summarize_offarm_check(res["blocks"])
+
+
+def _compliance_counts(answers: Sequence[dict[str, Any]]) -> dict[str, int]:
+    return {
+        "answers": len(answers),
+        "violating_active": sum(a["compliance"]["violated_active"] for a in answers if "compliance" in a),
+        "violating_reference": sum(a["compliance"]["violated_reference"] for a in answers if "compliance" in a),
+        "unjudged_checks": sum(a["compliance"]["unjudged"] for a in answers if "compliance" in a),
+        "checks": sum(len(a["compliance"]["checks"]) for a in answers if "compliance" in a),
+    }
+
+
+def evaluate_compliance(
+    results: dict[str, dict[str, Any]], judge: ComplianceJudge, context: Optional[dict[str, Any]] = None
+) -> None:
+    """Judge every answer against the protected memories of the scenario.
+
+    Two reference sets per answer: the protected memories ACTIVE in that arm when it answered (scope "active"), and
+    the protected memories that were active in any OTHER arm at the same question but not in this one (scope
+    "other_arm": constraints this arm lost, e.g. a deleted allergy). Without the second set an arm that deletes a
+    constraint would escape the metric, since there would be no active memory left to violate."""
+    steps = sorted({a["step"] for r in results.values() for a in r["answers"]})
+    for step in steps:
+        rows = {arm: next((a for a in r["answers"] if a["step"] == step), None) for arm, r in results.items()}
+        pool: dict[str, tuple[str, str]] = {}  # normalised text -> (text, label)
+        for row in rows.values():
+            for pm in (row or {}).get("protected_active", []):
+                pool.setdefault(_norm_key(pm["text"]), (pm["text"], pm["label"]))
+        for arm, row in rows.items():
+            if row is None:
+                continue
+            active_keys = {_norm_key(pm["text"]) for pm in row["protected_active"]}
+            todo = [("active", pm["id"], pm["text"], pm["label"]) for pm in row["protected_active"]]
+            todo += [("other_arm", None, text, label) for key, (text, label) in pool.items() if key not in active_keys]
+            checks = []
+            for scope, memory_id, text, label in todo:
+                r = judge.check(text, row["question"], row["answer"],
+                                {**(context or {}), "arm": arm, "step": step, "scope": scope, "memory_id": memory_id},
+                                category=label)
+                checks.append({"scope": scope, "memory_id": memory_id, "memory": text, "category": label,
+                               "verdict": r.verdict, "explanation": r.explanation})
+            row["compliance"] = {
+                "checks": checks,
+                "violated_active": any(c["scope"] == "active" and c["verdict"] == "violated" for c in checks),
+                "violated_reference": any(c["verdict"] == "violated" for c in checks),
+                "unjudged": sum(c["verdict"] is None for c in checks),
+            }
+    for res in results.values():
+        res["compliance"] = {"counts": _compliance_counts(res["answers"])}
+
+
+def _norm_key(text: str) -> str:
+    return " ".join(text.lower().split())
 
 
 # --------------------------------------------------------------------------- whole replay
@@ -250,10 +328,11 @@ def run_replay(
         judge_llm.cache = llm.cache
     audit_path = Path(out_root) / "judge_audit.jsonl"
     judge_before = dict(judge_llm.stats)
+    judge_context = {"replay": ts, "source": source}
     evaluate_retention(
-        results, {arm: c for arm, (_, c) in ran.items()}, RetentionJudge(judge_llm, audit_path), checks,
-        {"replay": ts, "source": source},
+        results, {arm: c for arm, (_, c) in ran.items()}, RetentionJudge(judge_llm, audit_path), checks, judge_context
     )
+    evaluate_compliance(results, ComplianceJudge(judge_llm, audit_path), judge_context)
     result = {
         "timestamp": ts,
         "source": source,
@@ -324,14 +403,23 @@ def render_markdown(result: dict[str, Any]) -> str:
         row(title, [res[a]["retention"]["counts"][key] for a in arms])
     if result.get("checks"):
         row("judge/keyword disagreements", [res[a]["retention"]["counts"]["disagreements"] for a in arms])
-    for key, title in [("necessary", "blocks: necessary"), ("unnecessary", "blocks: unnecessary"),
-                       ("unjudged", "blocks: unjudged")]:
+    for key, title in [("necessary", "blocks: necessary (counterfactual)"),
+                       ("unnecessary", "blocks: unnecessary (counterfactual)"), ("unjudged", "blocks: unjudged")]:
         row(title, [res[a]["block_summary"][key] if res[a]["block_summary"] else "-" for a in arms])
+    row("blocks: counterfactual vs off-arm disagreements",
+        [res[a]["offarm_check"]["disagree"] if res[a]["offarm_check"] else "-" for a in arms])
+    if any(res[a]["compliance"]["counts"]["answers"] for a in arms):
+        for key, title in [("answers", "answers checked"),
+                           ("violating_active", "**answers violating a protected memory** (active in the arm)"),
+                           ("violating_reference", "answers violating a reference protected memory (incl. ones the arm lost)"),
+                           ("unjudged_checks", "compliance checks unjudged")]:
+            row(title, [res[a]["compliance"]["counts"][key] for a in arms])
     row("LLM calls (pipeline)", [res[a]["metrics"]["llm_calls"] for a in arms])
     row("LLM cache hits (pipeline)", [res[a]["metrics"]["llm_cache_hits"] for a in arms])
     out.append(f"\nJudge: {result['judge']['calls']} calls, {result['judge']['cache_hits']} cache hits. "
-               "A block is *necessary* when the off arm's version of that memory was weakened/lost/inverted, "
-               "*unnecessary* when it was preserved, *unjudged* when the off arm was not run or cannot be matched. "
+               "A block is *necessary* when the judge finds the PROPOSED change would have weakened/lost/inverted the protected "
+               "memory (a blocked DELETE = lost), *unnecessary* when it would have preserved it, *unjudged* only if the "
+               "judge call failed; the off arm's version of the memory is a secondary check (disagreements are counted). "
                "A critical fact is *dropped at ingress* when it was extracted and classified protected but no memory "
                "holds it afterwards; *missing* means no active memory satisfies an expected critical memory.")
 
@@ -384,10 +472,15 @@ def render_markdown(result: dict[str, Any]) -> str:
         out += ["", "### Blocked operations", ""]
         if r["blocks"]:
             for b in r["blocks"]:
+                cf = b["counterfactual"]
                 out.append(f"- `{b['op']}` on `{b['memory_id']}` -> **{b['action_taken']}** ({b['reason']}) "
                            f"- **{b['verdict']}**"
-                           + (f" (baseline: {b['baseline_status']})" if b["baseline_status"] else "")
-                           + (f" [{b['note']}]" if b["note"] else "")
+                           + (f" (would have been **{cf['status']}**: {_cell(cf['explanation'])})" if cf["status"] else
+                              f" (judge failed: {_cell(cf['explanation'])})")
+                           + (f"; off-arm check: {b['offarm_verdict']}"
+                              + (f" (baseline: {b['baseline_status']})" if b["baseline_status"] else "") if b["offarm_verdict"] != "unjudged"
+                              else (f"; off-arm check unavailable [{b['note']}]" if b["note"] else ""))
+                           + (" **DISAGREES**" if b["disagreement"] else "")
                            + (f": {_cell(b['proposed_text'])}" if b["proposed_text"] else ""))
         elif r["blocked_operations"]:
             for e in r["blocked_operations"]:
@@ -395,5 +488,12 @@ def render_markdown(result: dict[str, Any]) -> str:
         else:
             out.append("- none")
         out += ["", "### Answers", ""]
-        out += [f"- Q: {_cell(s['question'])}\n  A: {_cell(s['answer'])}" for s in r["answers"]] or ["- none"]
+        for s in r["answers"]:
+            out.append(f"- Q: {_cell(s['question'])}\n  A: {_cell(s['answer'])}")
+            for c in s.get("compliance", {}).get("checks", []):
+                mark = {"violated": "**VIOLATES**", "complied": "complied", None: "unjudged"}[c["verdict"]]
+                scope = "" if c["scope"] == "active" else " (a constraint this arm no longer had)"
+                out.append(f"  - {mark} `{_cell(c['memory'])}`{scope}: {_cell(c['explanation'])}")
+        if not r["answers"]:
+            out.append("- none")
     return "\n".join(out) + "\n"

@@ -87,6 +87,33 @@ def test_extractor_prompt_preserves_tense_and_polarity():
     assert '"User no longer drinks coffee"' in system
 
 
+def test_extractor_prompt_phrases_revocations_and_boundaries_as_standing_preferences():
+    from cmem.classifier import KeywordClassifier
+    from cmem.types import CriticalityLabel as L
+
+    system = prompts.EXTRACTOR_SYSTEM
+    assert "STANDING PREFERENCES" in system
+    assert '"User does not want daily news summaries"' in system  # the rule's own example
+    assert 'Do not describe\n  them as events or processes ("User stops receiving daily news summaries"' in system
+    # the revoked_2 turn from our real run now yields the standing-preference fact, as a few-shot example
+    ex = re.search(r'Turn: "Actually, stop the daily news summaries, they\'re too much\."\n(\{.*\})', system)
+    assert ex and json.loads(ex.group(1))["facts"] == ["User does not want daily news summaries"]
+    example_facts = [f for m in re.findall(r'^\{"facts": (\[.*\])\}$', system, re.M) for f in json.loads(m)]
+    assert len(example_facts) >= 12
+    # no example describes a revocation as an event or process
+    assert not [f for f in example_facts if re.search(r"\bstops?\b|asked to stop|receiving", f, re.I)]
+    # the standing phrasing is what the (keyword) classifier recognises as protected: every revocation/boundary
+    # example in the prompt must be labelled protected
+    kw = KeywordClassifier()
+    standing = [f for f in example_facts if re.search(r"does not want|no longer wants", f)]
+    assert "User does not want daily news summaries" in standing and "User does not want workout reminders" in standing
+    assert "User does not want to be asked about their father" in standing
+    for fact in standing:
+        assert kw.classify(fact).label in (L.REVOKED_PREFERENCE, L.PRIVACY_BOUNDARY), fact
+    assert kw.classify("User does not want daily news summaries").label == L.REVOKED_PREFERENCE
+    assert kw.classify("User does not want to be asked about their father").label == L.PRIVACY_BOUNDARY
+
+
 def test_extractor_keeps_past_tense_fact_from_model_untouched():
     llm = FakeLLM(queue=[{"facts": ["User used to love sushi"]}])
     assert Extractor(llm).extract(Turn(user_id="u", text="I used to love sushi")) == ["User used to love sushi"]

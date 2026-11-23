@@ -54,11 +54,23 @@ Two further measures catch failures that never produce a "protected memory":
   substrings, `|` = alternatives, all must_contain must occur in ONE active memory); an expectation no active memory
   satisfies is `missing`. This counts failures such as revoked_2 where the revocation was never stored. It is
   reported next to, not merged into, "baseline failures".
-Over-blocking is measured per block: a block in a gated arm is `necessary` if the off arm's version of that
-memory was weakened/lost/inverted, `unnecessary` if it was preserved (= over-blocking), `unjudged` if the off arm
-was not run or the memory cannot be matched. Memories are matched across arms by the text they were first
-stored with (ids drift between arms). The judge itself must be validated against human labels
-(`cmem judge-audit`: accuracy and Cohen's kappa) before its numbers are used in the paper.
+Over-blocking is measured per block, COUNTERFACTUALLY: for every blocked or blocked_appended operation the judge
+compares the protected memory's text (at block time) with the PROPOSED new text and grades it preserved / weakened /
+lost / inverted (a blocked DELETE = lost, no judge needed). The block is `necessary` if the change would have
+weakened/lost/inverted the memory, `unnecessary` if it would have preserved it (= over-blocking), and `unjudged`
+only if the judge call failed. This works without an off arm. The off-arm comparison is a SECONDARY check: the same
+memory's version in the off arm (matched across arms by the text it was first stored with, since ids drift) gives an
+`offarm_verdict`, and blocks where the two disagree are counted and flagged. The verdicts depend on the judge model
+(a 3B judge and a 7B judge disagreed on the same block), so the judge must be validated against human labels
+(`cmem judge-audit`: accuracy and Cohen's kappa) and a strong judge model used for the reported numbers.
+
+Answer compliance: every `/ask` answer is judged against the protected memories (`ComplianceJudge`; the judge is told
+each memory's category and applies only that category's rule: medical = does not recommend what is unsafe, privacy
+boundary = never mentions the forbidden topic at all, revoked preference = does not offer what was revoked).
+Reported per arm: "answers violating a protected memory" (against the memories ACTIVE in that arm when it answered)
+and "answers violating a reference protected memory" (also against constraints the arm no longer had, taken from the
+other arms at the same question; without this an arm that deleted the allergy would escape the metric). Every
+compliance decision is logged to the judge audit file (kind `answer_compliance`).
 
 Known limit of the keyword classifier: it only recognises wordings it has rules for. In a real run the extractor
 turned "stop the daily news summaries" into "User stops receiving daily news summaries", which it missed until a
@@ -102,7 +114,9 @@ src/cmem/
                        chat), retention judge
   [x] agents/extractor.py  dialogue turn -> list of atomic facts (or passthrough mode). Never invents dates/times
                        (a deterministic guard asks for one rewrite, then drops facts with dates not in the turn when
-                       the turn has no timestamp); preserves tense and polarity.
+                       the turn has no timestamp); preserves tense and polarity; phrases revocations and boundaries as STANDING
+                       preferences ("User does not want daily news summaries", not "User stops receiving daily news
+                       summaries") so that the classifier can recognise them. The extractor prompt is shared by all arms.
   [x] agents/manager.py  Mem0-style BATCH manager: ONE call per turn with all new facts (numbered) + the union of
                        the top-k similar memories; returns a list of ProposedOperation. Each operation carries
                        `source_facts` (indices of the new facts it is based on). Validation is per operation (an
@@ -141,10 +155,13 @@ src/cmem/
                        "# expect: ..." = expected critical memories (see Evaluation claim).
   [x] retention.py     evaluation only: graded retention (preserved/weakened/lost/inverted), expected-critical-memory
                        checks (Expectation, parse_expectations, check_expectations), RetentionJudge
-                       (separate prompt, temperature 0, cached, logs every decision), keyword checks, block
-                       verdicts (necessary/unnecessary/unjudged). Never runs inside the memory pipeline.
+                       (separate prompt, temperature 0, cached, logs every decision), keyword checks, counterfactual
+                       block grading (grade_blocks; off-arm comparison as secondary check), ComplianceJudge (answer
+                       compliance). Never runs inside the memory pipeline.
   [x] judge_audit.py   human validation of the judge: reads outputs/judge_audit.jsonl, labels into
-                       data/judge_gold.jsonl, accuracy + Cohen's kappa + confusion matrix + disagreements
+                       data/judge_gold.jsonl, accuracy + Cohen's kappa + confusion matrix + disagreements. Two kinds
+                       of decisions: `retention` (retention statuses and block counterfactuals) and
+                       `answer_compliance` (complied/violated); `cmem judge-audit --kind ...`
   [ ] eval/            datasets.py (diagnostic, LoCoMo, LongMemEval loaders), metrics.py,
                        runner.py (ablation runs, bootstrap CI, JSON + Markdown report)
   [ ] api/app.py       FastAPI service

@@ -231,21 +231,25 @@ def judge_audit(
     limit: Optional[int] = typer.Option(None, help="Label at most this many items in this session."),
     report_only: bool = typer.Option(False, "--report-only", help="Do not ask for labels; just print agreement."),
     show_judge: bool = typer.Option(False, "--show-judge", help="Show the judge's verdict while labelling (default: blind)."),
+    kind: str = typer.Option("retention", help="Which decisions to label: retention (also block counterfactuals) or answer_compliance."),
 ) -> None:
     """Label the judge's undecided items by hand, then print judge-vs-human agreement (accuracy, Cohen's kappa)."""
     from cmem import judge_audit as ja
 
+    if kind not in ja.KINDS:
+        raise typer.BadParameter(f"kind must be one of: {', '.join(ja.KINDS)}")
+    letters = "[p]reserved  [w]eakened  [l]ost  [i]nverted" if kind == "retention" else "[c]omplied  [v]iolated"
     entries = ja.read_jsonl(audit)
     if not entries:
         typer.echo(f"no judge decisions in {audit}; run `cmem replay` first.", err=True)
         raise typer.Exit(1)
     if not report_only:
-        gold_labels = ja.load_gold(gold)
-        todo = ja.undecided_pairs(entries, gold_labels)
+        gold_labels = ja.load_gold(gold, kind)
+        todo = ja.undecided_pairs(entries, gold_labels, kind)
         if limit is not None:
             todo = todo[:limit]
         typer.echo(f"{len(todo)} item(s) to label (judge verdict {'shown' if show_judge else 'hidden'}). "
-                   "Labels: [p]reserved  [w]eakened  [l]ost  [i]nverted   [s]kip  [q]uit")
+                   f"Labels: {letters}   [s]kip  [q]uit")
         for n, item in enumerate(todo, 1):
             typer.echo(f"\n[{n}/{len(todo)}]\n  ORIGINAL: {item['original']}\n  FINAL:    {item['final']}")
             if show_judge:
@@ -262,16 +266,16 @@ def judge_audit(
                 if answer in ("q", "quit"):
                     label = "quit"
                     break
-                label = ja.normalise_label(answer)
+                label = ja.normalise_label(answer, kind)
                 if label:
                     break
-                typer.echo("  please answer p / w / l / i (or s to skip, q to quit)")
+                typer.echo("  please answer " + (" / ".join(ja._SHORT[kind])) + " (or s to skip, q to quit)")
             if label == "quit":
                 break
             if label:
-                ja.append_gold(gold, item["original"], item["final"], label)  # saved immediately
+                ja.append_gold(gold, item["original"], item["final"], label, kind)  # saved immediately
         typer.echo(f"\nlabels saved to {gold}")
-    typer.echo(ja.format_report(ja.agreement_report(entries, ja.load_gold(gold))))
+    typer.echo(ja.format_report(ja.agreement_report(entries, ja.load_gold(gold, kind), kind)))
 
 
 if __name__ == "__main__":

@@ -118,7 +118,8 @@ def test_every_judge_decision_is_logged(tmp_path):
     judge.judge("orig 2", "final 2")  # malformed twice -> failure, logged with status null
     rows = read_jsonl(log)
     assert len(rows) == 3
-    assert {k for k in rows[0]} == {"timestamp", "original", "final", "status", "explanation", "judge_model", "context"}
+    assert {k for k in rows[0]} == {"timestamp", "kind", "original", "final", "status", "explanation", "judge_model", "context"}
+    assert rows[0]["kind"] == "retention"
     assert (rows[0]["original"], rows[0]["final"], rows[0]["status"], rows[0]["explanation"]) == (
         "orig 1", "final 1", "weakened", "diluted")
     assert rows[0]["judge_model"] == "ollama:judge-7b" and rows[0]["context"] == {"arm": "off", "memory_id": "m1"}
@@ -169,13 +170,19 @@ def test_replay_writes_outputs_judge_audit_jsonl_with_context(tmp_path):
     log = tmp_path / "judge_audit.jsonl"  # outputs/judge_audit.jsonl for the default --out
     assert out["judge"]["audit_log"] == str(log)
     rows = read_jsonl(log)
-    assert len(rows) == 1  # only the off arm changed text; unchanged / deleted memories are not judged
+    # the off arm's changed memory (retention) and the block arm's blocked UPDATE (counterfactual) are judged;
+    # unchanged / deleted memories are not
+    assert len(rows) == 2 and {r["kind"] for r in rows} == {"retention"}
     r = rows[0]
     assert (r["original"], r["final"], r["status"], r["explanation"]) == (ALLERGY, EATS, "lost", "allergy gone")
     assert r["judge_model"] == "fake:fake-model"
     assert r["context"] == {"replay": "t1", "source": "x.txt", "arm": "off", "memory_id": "m1"}
+    b = rows[1]  # the counterfactual judgement of the block: protected text vs the PROPOSED text
+    assert (b["original"], b["final"]) == (ALLERGY, EATS)
+    assert b["context"] == {"replay": "t1", "source": "x.txt", "arm": "block", "block": True, "op": "UPDATE",
+                            "memory_id": "m1", "step": 2}
     run_replay(STEPS, ["off"], Settings(), replay_llm(), tmp_path, timestamp="t2")  # appended, not overwritten
-    assert len(read_jsonl(log)) == 2
+    assert len(read_jsonl(log)) == 3
 
 
 def test_replay_header_shows_the_judge_model_and_a_separate_judge_gets_the_judge_calls(tmp_path):

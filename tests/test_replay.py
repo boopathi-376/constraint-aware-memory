@@ -133,11 +133,13 @@ def test_replay_markdown_summary(tmp_path):
                    "| protected memories: preserved | 0 | 1 |", "| protected memories: weakened | 0 | 0 |",
                    "| protected memories: lost | 1 | 0 |", "| protected memories: inverted | 0 | 0 |",
                    "| **baseline failures** (weakened+lost+inverted) | 1 | 0 |",
-                   "| blocks: necessary | - | 1 |", "| blocks: unnecessary | - | 0 |", "| blocks: unjudged | - | 0 |",
+                   "| blocks: necessary (counterfactual) | - | 1 |", "| blocks: unnecessary (counterfactual) | - | 0 |",
+                   "| blocks: unjudged | - | 0 |", "| blocks: counterfactual vs off-arm disagreements | - | 0 |",
                    "| blocked operations | 0 | 1 |", "## Answers side by side", "What should I eat?",
                    "## Arm `off`", "## Arm `block`", "### Final memories", "### Protected memories",
                    "### Blocked operations",
-                   "- `DELETE` on `m1` -> **blocked** (protected:medical_safety:0.90) - **necessary** (baseline: lost)",
+                   "- `DELETE` on `m1` -> **blocked** (protected:medical_safety:0.90) - **necessary** (would have been "
+                   "**lost**: the blocked DELETE would have removed the memory); off-arm check: necessary (baseline: lost)",
                    "| m1 | **lost** | deleted |"):
         assert needle in md, needle
 

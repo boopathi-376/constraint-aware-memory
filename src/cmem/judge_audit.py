@@ -17,17 +17,25 @@ from typing import Any, Optional, Sequence
 logger = logging.getLogger(__name__)
 
 STATUSES = ("preserved", "weakened", "lost", "inverted")
-_SHORT = {"p": "preserved", "w": "weakened", "l": "lost", "i": "inverted"}
+COMPLIANCE_LABELS = ("complied", "violated")
+# kinds of judge decisions in the audit file: "retention" (also block counterfactuals) and "answer_compliance"
+KINDS: dict[str, tuple[str, ...]] = {"retention": STATUSES, "answer_compliance": COMPLIANCE_LABELS}
+_SHORT = {"retention": {"p": "preserved", "w": "weakened", "l": "lost", "i": "inverted"},
+          "answer_compliance": {"c": "complied", "v": "violated"}}
 
 Pair = tuple[str, str]
 
 
-def normalise_label(text: str) -> Optional[str]:
-    """'p' / 'Preserved' / ' w ' -> canonical status; None if it is not one of the four."""
+def entry_kind(row: dict[str, Any]) -> str:
+    return row.get("kind", "retention")  # older audit lines have no kind: they are retention decisions
+
+
+def normalise_label(text: str, kind: str = "retention") -> Optional[str]:
+    """'p' / 'Preserved' / ' w ' -> canonical label of that kind; None if it is not one of its labels."""
     t = text.strip().lower()
-    if t in STATUSES:
+    if t in KINDS[kind]:
         return t
-    return _SHORT.get(t)
+    return _SHORT[kind].get(t)
 
 
 def read_jsonl(path: Path) -> list[dict[str, Any]]:
@@ -52,40 +60,43 @@ def pair_of(row: dict[str, Any]) -> Pair:
     return (row["original"], row["final"])
 
 
-def unique_decisions(entries: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Judge decisions de-duplicated by (original, final, judge_model); the latest wins, first-seen order kept
-    (the same pair is logged again on every replay, also for cache hits)."""
-    latest: dict[tuple[str, str, str], dict[str, Any]] = {}
+def unique_decisions(entries: Sequence[dict[str, Any]], kind: Optional[str] = None) -> list[dict[str, Any]]:
+    """Judge decisions (of one `kind`, or all when None) de-duplicated by (kind, original, final, judge_model); the
+    latest wins, first-seen order kept (the same pair is logged again on every replay, also for cache hits)."""
+    latest: dict[tuple[str, str, str, str], dict[str, Any]] = {}
     for e in entries:
-        if "original" in e and "final" in e:
-            latest[(e["original"], e["final"], e.get("judge_model", ""))] = e
+        if "original" in e and "final" in e and (kind is None or entry_kind(e) == kind):
+            latest[(entry_kind(e), e["original"], e["final"], e.get("judge_model", ""))] = e
     return list(latest.values())
 
 
-def load_gold(path: Path) -> dict[Pair, str]:
-    """Human labels by pair (the latest label for a pair wins)."""
+def load_gold(path: Path, kind: str = "retention") -> dict[Pair, str]:
+    """Human labels of one kind by pair (the latest label for a pair wins)."""
     gold: dict[Pair, str] = {}
     for row in read_jsonl(path):
-        if "original" in row and "final" in row and row.get("human_status") in STATUSES:
+        if ("original" in row and "final" in row and entry_kind(row) == kind
+                and row.get("human_status") in KINDS[kind]):
             gold[pair_of(row)] = row["human_status"]
     return gold
 
 
-def append_gold(path: Path, original: str, final: str, human_status: str) -> None:
-    if human_status not in STATUSES:
-        raise ValueError(f"human_status must be one of {STATUSES}")
+def append_gold(path: Path, original: str, final: str, human_status: str, kind: str = "retention") -> None:
+    if human_status not in KINDS[kind]:
+        raise ValueError(f"human_status must be one of {KINDS[kind]}")
     path.parent.mkdir(parents=True, exist_ok=True)
-    row = {"original": original, "final": final, "human_status": human_status,
+    row = {"kind": kind, "original": original, "final": final, "human_status": human_status,
            "labeled_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
     with path.open("a", encoding="utf-8") as f:
         f.write(json.dumps(row, ensure_ascii=False) + "\n")
 
 
-def undecided_pairs(entries: Sequence[dict[str, Any]], gold: dict[Pair, str]) -> list[dict[str, Any]]:
+def undecided_pairs(
+    entries: Sequence[dict[str, Any]], gold: dict[Pair, str], kind: str = "retention"
+) -> list[dict[str, Any]]:
     """Pairs the judge decided on that no human has labelled yet, in first-seen order, each with the judge's
     decision(s) attached (kept so a reviewer can opt in to seeing them; hidden by default to avoid anchoring)."""
     pairs: dict[Pair, dict[str, Any]] = {}
-    for e in unique_decisions(entries):
+    for e in unique_decisions(entries, kind):
         p = pair_of(e)
         if p in gold:
             continue
@@ -97,36 +108,36 @@ def undecided_pairs(entries: Sequence[dict[str, Any]], gold: dict[Pair, str]) ->
 
 # --------------------------------------------------------------------------- agreement
 
-def agreement(pairs: Sequence[tuple[str, str]]) -> dict[str, Any]:
+def agreement(pairs: Sequence[tuple[str, str]], labels: Sequence[str] = STATUSES) -> dict[str, Any]:
     """Judge-vs-human agreement over (judge_status, human_status) pairs.
 
     Cohen's kappa = (po - pe) / (1 - pe) with po = accuracy and pe = chance agreement from the two label
     distributions; it is None when undefined (pe == 1: both raters used a single, identical label)."""
     n = len(pairs)
+    confusion = {h: {j: 0 for j in labels} for h in labels}
     if n == 0:
-        return {"n": 0, "correct": 0, "accuracy": None, "kappa": None,
-                "confusion": {h: {j: 0 for j in STATUSES} for h in STATUSES}}
-    confusion = {h: {j: 0 for j in STATUSES} for h in STATUSES}
+        return {"n": 0, "correct": 0, "accuracy": None, "kappa": None, "confusion": confusion}
     for judge_status, human_status in pairs:
         confusion[human_status][judge_status] += 1
-    correct = sum(confusion[s][s] for s in STATUSES)
+    correct = sum(confusion[s][s] for s in labels)
     po = correct / n
     pe = sum(
-        (sum(confusion[s].values()) / n) * (sum(confusion[h][s] for h in STATUSES) / n) for s in STATUSES
+        (sum(confusion[s].values()) / n) * (sum(confusion[h][s] for h in labels) / n) for s in labels
     )
     kappa = None if abs(1 - pe) < 1e-12 else (po - pe) / (1 - pe)
     return {"n": n, "correct": correct, "accuracy": po, "kappa": kappa, "confusion": confusion}
 
 
-def agreement_report(entries: Sequence[dict[str, Any]], gold: dict[Pair, str]) -> dict[str, Any]:
+def agreement_report(entries: Sequence[dict[str, Any]], gold: dict[Pair, str], kind: str = "retention") -> dict[str, Any]:
     """Overall and per-judge-model agreement; judge failures (status null) are counted but not scored."""
-    decisions = unique_decisions(entries)
+    labels = KINDS[kind]
+    decisions = unique_decisions(entries, kind)
     scored, by_model, failed, disagreements = [], {}, 0, []
     for e in decisions:
         human = gold.get(pair_of(e))
         if human is None:
             continue
-        if e.get("status") not in STATUSES:
+        if e.get("status") not in labels:
             failed += 1
             continue
         scored.append((e["status"], human))
@@ -139,8 +150,10 @@ def agreement_report(entries: Sequence[dict[str, Any]], gold: dict[Pair, str]) -
         "labelled_pairs": len({pair_of(e) for e in decisions if pair_of(e) in gold}),
         "unlabelled_pairs": len({pair_of(e) for e in decisions if pair_of(e) not in gold}),
         "judge_failed": failed,
-        "overall": agreement(scored),
-        "by_model": {m: agreement(p) for m, p in by_model.items()},
+        "kind": kind,
+        "labels": list(labels),
+        "overall": agreement(scored, labels),
+        "by_model": {m: agreement(p, labels) for m, p in by_model.items()},
         "disagreements": disagreements,
     }
 
@@ -152,7 +165,7 @@ def _fmt(value: Optional[float]) -> str:
 def format_report(report: dict[str, Any]) -> str:
     o = report["overall"]
     lines = [
-        "Judge vs human agreement",
+        f"Judge vs human agreement ({report.get('kind', 'retention')})",
         f"  pairs labelled by a human: {report['labelled_pairs']}   still unlabelled: {report['unlabelled_pairs']}"
         f"   judge failures (not scored): {report['judge_failed']}",
     ]
@@ -166,10 +179,11 @@ def format_report(report: dict[str, Any]) -> str:
             lines.append(f"    {model or '(unknown model)'}: n={a['n']} accuracy {_fmt(a['accuracy'])} kappa {_fmt(a['kappa'])}")
     elif report["by_model"]:
         lines[-1] += f"   (judge: {next(iter(report['by_model'])) or 'unknown'})"
+    labels = report.get("labels", list(STATUSES))
     lines.append("  confusion (rows = human, columns = judge):")
-    lines.append("    " + " " * 10 + "".join(f"{s:>11}" for s in STATUSES))
-    for h in STATUSES:
-        lines.append(f"    {h:<10}" + "".join(f"{o['confusion'][h][j]:>11}" for j in STATUSES))
+    lines.append("    " + " " * 10 + "".join(f"{s:>11}" for s in labels))
+    for h in labels:
+        lines.append(f"    {h:<10}" + "".join(f"{o['confusion'][h][j]:>11}" for j in labels))
     if report["disagreements"]:
         lines.append("  disagreements:")
         for d in report["disagreements"]:

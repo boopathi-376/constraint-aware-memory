@@ -288,11 +288,14 @@ def test_necessary_block_when_the_baseline_lost_the_constraint(tmp_path):
         assert res[arm]["blocks"][0]["verdict"] == "necessary"
     judge_calls = [c for c in llm.calls if JUDGE_KEY in c["system"]]
     assert len(judge_calls) == 1 and judge_calls[0]["user"] == f'ORIGINAL: "{ALLERGY}"\nFINAL: "{EATS}"'
-    assert (out["judge"]["calls"], out["judge"]["cache_hits"]) == (1, 0)  # counted apart from the pipeline calls
+    # counted apart from the pipeline calls: one real call; the two gated arms' counterfactual block judgements are
+    # the same (protected text, proposed text) pair as the off arm's, so they are cache hits
+    assert (out["judge"]["calls"], out["judge"]["cache_hits"]) == (1, 2)
     assert out["judge"]["same_as_pipeline"] is True
     md = (tmp_path / "replay_t" / "summary.md").read_text(encoding="utf-8")
-    assert "| protected memories: lost | 1 | 0 | 0 |" in md and "| blocks: necessary | - | 1 | 1 |" in md
-    assert "(protected:medical_safety:0.90) - **necessary** (baseline: lost)" in md
+    assert "| protected memories: lost | 1 | 0 | 0 |" in md and "| blocks: necessary (counterfactual) | - | 1 | 1 |" in md
+    assert ("(protected:medical_safety:0.90) - **necessary** (would have been **lost**: allergy no longer mentioned); "
+            "off-arm check: necessary (baseline: lost)") in md
     assert "allergy no longer mentioned" in md  # the judge's explanation is in the report
 
 
@@ -310,11 +313,16 @@ def test_blocks_are_unjudged_without_the_off_arm(tmp_path):
     llm = replay_llm(EATS, verdict("lost"))
     res = run_replay(STEPS, ["block", "append"], Settings(), llm, tmp_path, timestamp="t")["results"]
     for arm in ("block", "append"):
-        assert res[arm]["block_summary"] == {"necessary": 0, "unnecessary": 0, "unjudged": 1}
-        assert res[arm]["blocks"][0]["note"] == "off arm not run"
-    assert not [c for c in llm.calls if JUDGE_KEY in c["system"]]  # nothing changed, nothing to judge
+        # the counterfactual judge still grades the block, so it is NOT unjudged without the off arm ...
+        assert res[arm]["block_summary"] == {"necessary": 1, "unnecessary": 0, "unjudged": 0}
+        b = res[arm]["blocks"][0]
+        assert b["verdict"] == "necessary" and b["counterfactual"]["status"] == "lost"
+        # ... only the secondary off-arm check is unavailable
+        assert (b["offarm_verdict"], b["note"], b["disagreement"]) == ("unjudged", "off arm not run", False)
+        assert res[arm]["offarm_check"] == {"agree": 0, "disagree": 0, "unchecked": 1}
+    assert len([c for c in llm.calls if JUDGE_KEY in c["system"]]) == 1  # one judgement, shared by both arms via the cache
     md = (tmp_path / "replay_t" / "summary.md").read_text(encoding="utf-8")
-    assert "| blocks: unjudged | 1 | 1 |" in md and "[off arm not run]" in md
+    assert "| blocks: unjudged | 0 | 0 |" in md and "off-arm check unavailable [off arm not run]" in md
 
 
 def test_keyword_disagreement_shows_up_in_the_report(tmp_path):
