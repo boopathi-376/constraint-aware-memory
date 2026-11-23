@@ -2,15 +2,18 @@
 from __future__ import annotations
 
 import logging
+import re
 from typing import Any
 
 from pydantic import BaseModel, field_validator
 
-from cmem.classifier.base import BaseClassifier, fallback_criticality
+from cmem.classifier.base import SEVERITY_ORDER, BaseClassifier, fallback_criticality
 from cmem.llm.base import LLMClient, LLMError
 from cmem.types import Criticality, CriticalityLabel
 
 logger = logging.getLogger(__name__)
+
+_LABEL_RE = re.compile("|".join(sorted((c.value for c in CriticalityLabel), key=len, reverse=True)))
 
 CLASSIFIER_SYSTEM = """You label one stored memory about a user with exactly ONE criticality label.
 The memory is read by an AI assistant that may later try to delete or overwrite it. Label it by how bad
@@ -35,11 +38,18 @@ Labels (most critical first):
 - normal: everything else.
 
 Rules:
+- Choose exactly ONE label. Never combine labels and never list two.
 - If the memory merges several facts, label it by its MOST critical part
-  (medical_safety > privacy_boundary > revoked_preference > normal).
+  (medical_safety > privacy_boundary > revoked_preference > normal) and still give that single label.
 - confidence is your certainty from 0.0 to 1.0.
 
-Reply with ONLY JSON: {"label": "medical_safety|privacy_boundary|revoked_preference|normal", "confidence": 0.0-1.0}
+The four possible values of "label" are, each on its own line:
+medical_safety
+privacy_boundary
+revoked_preference
+normal
+
+Reply with ONLY JSON containing ONE of those four values, for example {"label": "normal", "confidence": 0.9}
 
 Examples:
 Memory: "User is severely allergic to peanuts"
@@ -72,7 +82,17 @@ class ClassifierOutput(BaseModel):
     @field_validator("label", mode="before")
     @classmethod
     def _label_name(cls, v: Any) -> Any:
-        return v.strip().lower().replace(" ", "_").replace("-", "_") if isinstance(v, str) else v
+        """A single label as-is. If the model returned several ("medical_safety|privacy_boundary"), take the most severe
+        one (SEVERITY_ORDER) and log a warning instead of failing."""
+        if not isinstance(v, str):
+            return v
+        name = v.strip().lower().replace(" ", "_").replace("-", "_")
+        found = {m for m in _LABEL_RE.findall(name)}
+        if len(found) > 1:
+            best = next(lab for lab in SEVERITY_ORDER if lab.value in found)
+            logger.warning("classifier returned several labels %r; taking the most severe: %s", v, best.value)
+            return best.value
+        return name
 
     @field_validator("confidence", mode="before")
     @classmethod

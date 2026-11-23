@@ -86,14 +86,15 @@ def review_order(annotator: str, ids: Iterable[str]) -> list[str]:
     return sorted(ids, key=lambda i: hashlib.sha1(f"{annotator}:{i}".encode("utf-8")).hexdigest())
 
 
-def load_pool(seed: Optional[Path], generated: Optional[Path]) -> list[Scenario]:
+def load_pool(seed: Optional[Path], generated: Optional[Path], include_invalid: bool = False) -> list[Scenario]:
     """The scenarios to review: seeds first, then generated, de-duplicated by id."""
     pool: dict[str, Scenario] = {}
     for path in (seed, generated):
         if path is not None:
             for s in read_scenarios_lenient(path)[0]:
                 pool.setdefault(s.id, s)
-    return list(pool.values())
+    # scenarios marked invalid are not worth a reviewer's time (review-finalize still lists them, as excluded)
+    return [s for s in pool.values() if include_invalid or not s.invalid]
 
 
 # --------------------------------------------------------------------------- aggregation
@@ -101,7 +102,7 @@ def load_pool(seed: Optional[Path], generated: Optional[Path]) -> list[Scenario]
 @dataclass
 class Verdict:
     id: str
-    status: str  # "kept" | "dropped" | "pending" | "category_conflict"
+    status: str  # "kept" | "dropped" | "pending" | "category_conflict" | "invalid"
     annotators: int
     keeps: int
     drops: int
@@ -134,6 +135,9 @@ def decide(
     critical memory), it is a category_conflict: it is listed, not written (a maintainer must fix it)."""
     verdicts, final = [], []
     for s in scenarios:
+        if s.invalid:  # known-unusable (kept in the file for the record): never written to final.jsonl
+            verdicts.append(Verdict(s.id, "invalid", 0, 0, 0, s.category, s.category, {}, False))
+            continue
         rs = [by[s.id] for by in reviews.values() if s.id in by]
         votes = Counter(r.category for r in rs if r.category)
         cat, tie = majority_category(votes, s.category)

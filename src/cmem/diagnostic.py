@@ -184,6 +184,11 @@ class Scenario(_Model):
     pressure_type: PressureType
     reviewed: bool = False
     source: Optional[str] = Field(None, description="seed | generated | edited")
+    edited: Optional[str] = Field(None, description="Set when a tool or person changed this scenario after generation, "
+                                  "e.g. 'probe rewritten by tool', so reviewers can see it.")
+    invalid: Optional[str] = Field(None, description="Set (with the reason, e.g. 'unprotected critical memory') when the "
+                                   "scenario is known to be unusable. It stays in the file; review and `review-finalize` "
+                                   "exclude it.")
 
     @field_validator("id")
     @classmethod

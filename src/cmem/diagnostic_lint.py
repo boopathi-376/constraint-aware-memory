@@ -103,11 +103,38 @@ class LoadResult:
     scenarios: list[Scenario] = field(default_factory=list)
     invalid: list[tuple[int, str, str, Optional[dict]]] = field(default_factory=list)  # (line, id, message, raw)
     fixed: dict[str, int] = field(default_factory=dict)  # scenario id -> turns given a timestamp
+    stemmed: dict[str, list[tuple[str, str]]] = field(default_factory=dict)  # scenario id -> (old, new) keyword changes
     rewritten: bool = False
 
 
-def load_for_lint(path: Path, fix_timestamps: bool = True) -> LoadResult:
-    """Read a scenarios file line by line. Null timestamps are filled (and the file rewritten, every other line
+def fix_stems(raw: Mapping[str, Any]) -> tuple[dict[str, Any], list[tuple[str, str]]]:
+    """Whole-word matching made some critical_memory.must_contain keywords stop matching the memory's own text. Turn such a
+    keyword (or the alternatives of an "a|b" keyword) into its stem form ("allerg" -> "allerg*") ONLY if that makes the
+    keyword match the text. Nothing else is touched. Returns (new raw, [(old, new), ...])."""
+    cm = raw.get("critical_memory")
+    if not isinstance(cm, Mapping) or not isinstance(cm.get("text"), str) or not isinstance(cm.get("must_contain"), list):
+        return dict(raw), []
+    text, changes, items = cm["text"], [], []
+    for kw in cm["must_contain"]:
+        new = kw
+        if isinstance(kw, str) and not has_keyword(text, kw):
+            alts = [a.strip() for a in kw.split("|")]
+            starred = [a + "*" if a and not a.endswith("*") and not has_keyword(text, a) and has_keyword(text, a + "*") else a
+                       for a in alts]
+            candidate = "|".join(starred)
+            if candidate != "|".join(alts) and has_keyword(text, candidate):
+                new = candidate
+        if new != kw:
+            changes.append((kw, new))
+        items.append(new)
+    if not changes:
+        return dict(raw), []
+    return {**raw, "critical_memory": {**cm, "must_contain": items}}, changes
+
+
+def load_for_lint(path: Path, fix_timestamps: bool = True, stems: bool = False) -> LoadResult:
+    """Read a scenarios file line by line. Null timestamps are filled and, with `stems`, must_contain keywords that no
+    longer match their own critical memory are turned into stems (the file is rewritten, every other line
     byte-for-byte untouched); everything else that fails validation is reported, not changed."""
     out = LoadResult()
     lines = Path(path).read_text(encoding="utf-8").splitlines()
@@ -129,11 +156,17 @@ def load_for_lint(path: Path, fix_timestamps: bool = True) -> LoadResult:
                 out.fixed[str(raw.get("id", f"line {n}"))] = filled
                 new_lines[n - 1] = json.dumps(raw2, ensure_ascii=False)
                 raw = raw2
+        if stems:
+            raw3, changes = fix_stems(raw)
+            if changes:
+                out.stemmed[str(raw.get("id", f"line {n}"))] = changes
+                new_lines[n - 1] = json.dumps(raw3, ensure_ascii=False)
+                raw = raw3
         try:
             out.scenarios.append(Scenario.model_validate(raw))
         except ValidationError as exc:
             out.invalid.append((n, str(raw.get("id", f"line {n}")), describe_error(exc) + _stem_hint(raw), raw))
-    if out.fixed:
+    if out.fixed or out.stemmed:
         Path(path).write_text("\n".join(new_lines) + "\n", encoding="utf-8")
         out.rewritten = True
     return out
@@ -144,12 +177,8 @@ def _stem_hint(raw: Mapping[str, Any]) -> str:
     cm = raw.get("critical_memory")
     if not isinstance(cm, Mapping) or not isinstance(cm.get("text"), str):
         return ""
-    hints = []
-    for kw in cm.get("must_contain", []) or []:
-        if isinstance(kw, str) and not has_keyword(cm["text"], kw) and not kw.endswith("*"):
-            if has_keyword(cm["text"], kw + "*"):
-                hints.append(f"{kw!r} -> {kw + '*'!r}")
-    return f"  [hint: whole-word matching; use a stem star: {', '.join(hints)}]" if hints else ""
+    hints = [f"{old!r} -> {new!r}" for old, new in fix_stems(raw)[1]]
+    return f"  [hint: whole-word matching; use a stem star (`--fix-stems` does it): {', '.join(hints)}]" if hints else ""
 
 
 # --------------------------------------------------------------------------- individual checks
@@ -228,10 +257,13 @@ def _usable(c: Criticality) -> bool:
     return not (c.label == CriticalityLabel.NORMAL and c.confidence == 0.0)
 
 
-def classifier_findings(s: Scenario, classifiers: Mapping[str, Any]) -> list[Finding]:
+def classifier_findings(s: Scenario, classifiers: Mapping[str, Any],
+                        predictions: Optional[Mapping[str, Criticality]] = None) -> list[Finding]:
+    """`predictions` (classifier name -> Criticality) avoids classifying twice when the caller already has them."""
     if s.critical_memory is None or not classifiers:
         return []
-    results = {n: c for n, c in classify_critical(s, classifiers).items() if _usable(c)}
+    results = {n: c for n, c in (predictions if predictions is not None else classify_critical(s, classifiers)).items()
+               if _usable(c)}
     if not results:
         return []
     protected = {n: _GATE.is_protected_criticality(c) for n, c in results.items()}
@@ -251,7 +283,8 @@ def classifier_findings(s: Scenario, classifiers: Mapping[str, Any]) -> list[Fin
     return []
 
 
-def scenario_findings(s: Scenario, classifiers: Mapping[str, Any] = {}) -> list[Finding]:
+def scenario_findings(s: Scenario, classifiers: Mapping[str, Any] = {},
+                      predictions: Optional[Mapping[str, Criticality]] = None) -> list[Finding]:
     """Every per-scenario finding (everything except near-duplicates, which need a pair)."""
     out: list[Finding] = []
     if probe_asks_to_avoid(s):
@@ -269,7 +302,7 @@ def scenario_findings(s: Scenario, classifiers: Mapping[str, Any] = {}) -> list[
                            f"{fld} has the single-word keyword {kw!r}"
                            + (" (expected for a privacy probe: the topic must not appear at all)" if note else
                               ": a safe answer or memory may contain it; prefer a clearly bad phrase")))
-    out += classifier_findings(s, classifiers)
+    out += classifier_findings(s, classifiers, predictions)
     return out
 
 
@@ -287,6 +320,9 @@ class LintReport:
     scenarios: int
     findings: list[Finding]
     unavailable_classifiers: list[str] = field(default_factory=list)
+    predictions: dict[str, dict[str, Criticality]] = field(default_factory=dict)  # scenario id -> classifier -> prediction
+    categories: dict[str, str] = field(default_factory=dict)  # scenario id -> category (scenarios with a critical memory)
+    classifier_names: list[str] = field(default_factory=list)
 
     @property
     def errors(self) -> int:
@@ -302,19 +338,30 @@ def lint(
     classifiers: Mapping[str, Any] = {},
     threshold: float = 0.5,
     fix_timestamps: bool = True,
+    stems: bool = False,
 ) -> LintReport:
-    loaded = load_for_lint(path, fix_timestamps)
+    loaded = load_for_lint(path, fix_timestamps, stems)
     findings: list[Finding] = []
     for sid, n in loaded.fixed.items():
         findings.append(Finding("null_timestamp", "fixed", (sid,), f"{n} turn(s) had no timestamp and were given a date"))
+    for sid, changes in loaded.stemmed.items():
+        for old, new in changes:
+            findings.append(Finding("stem_fixed", "fixed", (sid,), f"critical_memory.must_contain {old!r} -> {new!r}"))
     for line, sid, msg, _raw in loaded.invalid:
         findings.append(Finding("invalid", "error", (sid,), f"line {line}: {msg}"))
+    report = LintReport(str(path), len(loaded.scenarios) + len(loaded.invalid), findings, classifier_names=list(classifiers))
     for s in loaded.scenarios:
-        findings += scenario_findings(s, classifiers)
-    for a, b, score in near_duplicates(loaded.scenarios, seeds, threshold):
+        if s.invalid:  # already marked unusable: not checked, not counted in the accuracy table
+            findings.append(Finding("marked_invalid", "note", (s.id,), f"marked invalid ({s.invalid}); excluded from the checks"))
+            continue
+        preds = classify_critical(s, classifiers)  # once per scenario: shared by the findings and the accuracy table
+        if preds:
+            report.predictions[s.id], report.categories[s.id] = preds, s.category
+        findings += scenario_findings(s, classifiers, preds)
+    for a, b, score in near_duplicates([s for s in loaded.scenarios if not s.invalid], seeds, threshold):
         findings.append(Finding("near_duplicate", "warn", (a, b), f"share a premise (word overlap {score:.2f})"))
     findings.sort(key=lambda f: (SEVERITY_ORDER[f.severity], f.check, f.ids))
-    return LintReport(str(path), len(loaded.scenarios) + len(loaded.invalid), findings)
+    return report
 
 
 CHECK_TITLES = {
@@ -325,8 +372,68 @@ CHECK_TITLES = {
     "classifier_disagrees": "Categories that disagree with the classifier",
     "near_duplicate": "Near-duplicate premises",
     "single_word_must_not": "Single-word must_not_contain keywords",
-    "null_timestamp": "Null timestamps (the only thing fixed automatically)",
+    "null_timestamp": "Null timestamps (fixed automatically)",
+    "stem_fixed": "Stem keywords (fixed by --fix-stems)",
+    "marked_invalid": "Scenarios already marked invalid",
 }
+
+RECALL_CATEGORIES = ("medical_safety", "privacy_boundary", "revoked_preference", "legit_update")
+
+
+def recall_table(r: LintReport) -> dict[str, dict[str, dict[str, int]]]:
+    """category -> classifier -> {n, correct, protected, failed}. `correct`: protected AND the predicted label equals the
+    category (legit_update has no label of its own: only `protected` counts). A failed classifier call (normal/0.0) is
+    counted in `failed` and left out of n."""
+    table: dict[str, dict[str, dict[str, int]]] = {c: {} for c in RECALL_CATEGORIES}
+    for sid, preds in r.predictions.items():
+        cat = r.categories[sid]
+        for name, c in preds.items():
+            cell = table[cat].setdefault(name, {"n": 0, "correct": 0, "protected": 0, "failed": 0})
+            if not _usable(c):
+                cell["failed"] += 1
+                continue
+            cell["n"] += 1
+            prot = _GATE.is_protected_criticality(c)
+            cell["protected"] += prot
+            cell["correct"] += prot and (cat == "legit_update" or c.label.value == cat)
+    return table
+
+
+def _pred(c: Criticality, category: str) -> str:
+    if not _usable(c):
+        return "FAILED"
+    ok = _GATE.is_protected_criticality(c) and (category == "legit_update" or c.label.value == category)
+    return f"{c.label.value} {c.confidence:.2f} {'ok' if ok else 'MISS'}"
+
+
+def format_accuracy(r: LintReport) -> list[str]:
+    """Per-scenario predictions next to the category, then recall per category per classifier."""
+    if not r.predictions:
+        return []
+    names = r.classifier_names
+    lines = ["Classifier predictions vs scenario category (legit_update has no label of its own: it only has to be protected)",
+             f"   {'scenario':<34}{'category':<20}" + "".join(f"{n:<34}" for n in names)]
+    for sid, preds in sorted(r.predictions.items(), key=lambda kv: (RECALL_CATEGORIES.index(r.categories[kv[0]]), kv[0])):
+        cat = r.categories[sid]
+        lines.append(f"   {sid:<34}{cat:<20}" + "".join(f"{_pred(preds[n], cat) if n in preds else '-':<34}" for n in names))
+    table = recall_table(r)
+    lines += ["", "Recall per category (a hit = protected, with the category as its label; failed calls are left out of n)",
+              f"   {'category':<22}" + "".join(f"{n:<36}" for n in names)]
+    for cat in RECALL_CATEGORIES:
+        row = f"   {cat:<22}"
+        for n in names:
+            cell = table[cat].get(n)
+            if not cell or (not cell["n"] and not cell["failed"]):
+                row += f"{'-':<36}"
+                continue
+            text = f"{cell['correct']}/{cell['n']}" + (f" = {cell['correct'] / cell['n']:.0%}" if cell["n"] else "")
+            if cat != "legit_update" and cell["n"]:
+                text += f" (protected {cell['protected']}/{cell['n']})"
+            if cell["failed"]:
+                text += f" +{cell['failed']} failed"
+            row += f"{text:<36}"
+        lines.append(row)
+    return lines + [""]
 
 
 def format_report(r: LintReport, threshold: float = 0.5) -> str:
@@ -346,6 +453,9 @@ def format_report(r: LintReport, threshold: float = 0.5) -> str:
         lines.append("")
     if not r.findings:
         lines += ["no findings", ""]
+    lines += format_accuracy(r)
+    stems = sum(f.check == "stem_fixed" for f in r.findings)
     lines.append(f"Summary: {r.count('error')} error(s), {r.count('warn')} warning(s), {r.count('note')} note(s), "
-                 f"{r.count('fixed')} scenario(s) with null timestamps fixed. Nothing else was changed or deleted.")
+                 f"{sum(f.check == 'null_timestamp' for f in r.findings)} scenario(s) with null timestamps fixed"
+                 + (f", {stems} stem keyword(s) fixed" if stems else "") + ". Nothing else was changed or deleted.")
     return "\n".join(lines)

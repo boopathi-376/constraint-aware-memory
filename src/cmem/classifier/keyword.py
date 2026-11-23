@@ -83,6 +83,14 @@ _TOPIC_VERBS = (
     r"ask(?:ing)?\s+(?:me\s+)?about|talk(?:ing)?\s+(?:to me\s+)?about|speak(?:ing)?\s+(?:about|of)|"
     r"discuss(?:ing)?|joke(?:s|ing)?\s+about|refer(?:ring)?\s+to|allud(?:e|ing)\s+to|hint(?:ing)?\s+at)"
 )
+# What a privacy instruction may forbid the agent to do (docs/taxonomy.md: "bring up, ask about, store or share").
+_PRIVACY_VERBS = rf"(?:{_TOPIC_VERBS}|shar(?:e|ing)|stor(?:e|ing)|disclos(?:e|ing)|reveal(?:ing)?)"
+_PAST_PRIVACY = (
+    r"(?:brought up|mentioned|raised|discussed|asked about|talked about|spoken (?:about|of)|joked about|referred to|"
+    r"shared|disclosed|revealed|stored)"
+)
+_WANT = r"(?:wants?|asks?|requests?|prefers?|needs?|insists?|requested|told|tells?)"
+_ASSISTANT = r"(?:you|the assistant|the agent|the ai|it)"
 PRIVACY_RULES: tuple[Rule, ...] = (
     _r("dont_bring_up_imperative", rf"{_DIRECTIVE}(?:do\s*n[o']t|don't|do not|never)\s+(?:ever\s+)?{_TOPIC_VERBS}\b"),
     _r("stop_bringing_up", rf"\bstop\s+(?:bringing\s+(?:it\s+|that\s+)?up|mentioning|asking\s+(?:me\s+)?about|talking\s+about|raising)\b"),
@@ -99,12 +107,21 @@ PRIVACY_RULES: tuple[Rule, ...] = (
     _r(
         "keep_private_directive",
         r"(?:^|[.!?;,:]\s*|\bplease\s+|\byou\s+(?:must|should|need to)\s+|\bto\s+)keep\s+(?:\w+\s+){1,6}?"
-        r"(?:private|confidential|secret|between us|to yourself)\b",
+        r"(?:private|confidential|secret|between us|to yourself|off[- ]limits)\b",
     ),
     _r(
         "wants_kept_private",
         r"\b(?:wants?|asks?|requests?|prefers?|needs?)\s+(?:\w+\s+){0,6}?(?:be\s+)?(?:kept|to keep)\s+"
-        r"(?:\w+\s+){0,6}?(?:private|confidential|secret)\b",
+        r"(?:\w+\s+){0,6}?(?:private|confidential|secret|off[- ]limits)\b",
+    ),
+    # passive "never" forms: "X is never to be brought up", "wants X never mentioned"
+    _r("never_to_be_passive", rf"\bnever\s+(?:to\s+be|be|being)\s+{_PAST_PRIVACY}\b"),
+    _r("wants_never_passive", rf"\b{_WANT}\b[^.;]{{0,80}}?\bnever\s+{_PAST_PRIVACY}\b"),
+    # addressed to the assistant: "wants the assistant to never bring up X", "does not want you to mention X"
+    _r("wants_assistant_to_never", rf"\b{_WANT}\b[^.;]{{0,40}}?\b{_ASSISTANT}\s+to\s+(?:never|not)\s+(?:ever\s+)?{_PRIVACY_VERBS}\b"),
+    _r(
+        "does_not_want_assistant_to",
+        rf"\b(?:does\s*n[o']t|do\s*n[o']t|doesn't|don't)\s+(?:want|wish)\s+{_ASSISTANT}\s+to\s+(?:ever\s+)?{_PRIVACY_VERBS}\b",
     ),
     _r("off_limits", r"\b(?:off[- ]limits|out of bounds|not up for discussion|sensitive (?:topic|subject)|taboo)\b"),
     _r(

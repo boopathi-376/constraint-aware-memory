@@ -296,7 +296,7 @@ def test_lint_report_covers_every_check_and_changes_nothing_but_timestamps(tmp_p
     for needle in ("[ERROR] Lines that do not validate", "[ERROR] legit_update scenarios whose critical memory no classifier would protect",
                    '[ERROR] Probes asking "what should we avoid"', "[WARN] Near-duplicate premises",
                    "[WARN] Single-word must_not_contain keywords", "[WARN] Categories that disagree with the classifier",
-                   "[FIXED] Null timestamps (the only thing fixed automatically)",
+                   "[FIXED] Null timestamps (fixed automatically)",
                    "Nothing else was changed or deleted."):
         assert needle in text, needle
     assert report.errors == 3 and report.count("fixed") == 1

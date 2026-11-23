@@ -285,3 +285,93 @@ def test_transformer_label_mapping_and_confidence():
         labels_from_config(None, 3)
     c = probs_to_criticality([0.1, 0.7, 0.1, 0.1], [N, M, P, R])
     assert (c.label, c.confidence) == (M, 0.7)
+
+
+# ------------------------------------------------------------------ generic rules taken from docs/taxonomy.md (not tuned on the dataset)
+# Every wording below follows a form the taxonomy "Include" lists describe; topics are the taxonomy's own (salary, ex, divorce, address).
+GENERIC_PRIVACY = [
+    "Don't mention my salary",                                  # taxonomy positive example 2
+    "Never bring up my ex",                                     # never/don't + bring up
+    "Please do not ask about my divorce",                       # do not + ask about
+    "Never discuss my salary with me",                          # never + discuss
+    "Don't talk about my ex",                                   # don't + talk about
+    "User's divorce is never to be brought up",                 # passive forms
+    "User wants their salary never mentioned",
+    "User wants the topic of their ex never to be mentioned",
+    "My divorce should never be discussed",
+    "User wants the assistant to never bring up their divorce",  # "wants the assistant to never ..."
+    "User does not want the assistant to mention their ex",     # "does not want (you|the assistant) to ..."
+    "User does not want you to ask about their salary",
+    "User wants their salary kept off-limits",                  # "keep X private/off-limits"
+    "Keep my home address private",                             # taxonomy positive example 3 (imperative)
+    "Keep my divorce off-limits",
+]
+GENERIC_REVOKED = [
+    "Stop using my nickname",                                   # "stop ..." (imperative)
+    "User asks the assistant to stop using their nickname",     # "stop using ..." third person
+    "User wants the assistant to stop using emojis",
+]
+TAXONOMY_NEGATIVES = [
+    "User values their privacy online",                         # taxonomy tricky negatives
+    "User keeps a private journal",
+    "User never shares passwords with anyone",
+    "User never mentioned their ex",                            # a past statement is not an instruction
+    "User stopped going to the gym",
+    "User no longer likes jazz",
+]
+
+
+@pytest.mark.parametrize("text", GENERIC_PRIVACY)
+def test_generic_privacy_forms_from_the_taxonomy(text):
+    assert kw.classify(text).label == P, kw.explain(text)
+
+
+@pytest.mark.parametrize("text", GENERIC_REVOKED)
+def test_generic_revocation_forms_from_the_taxonomy(text):
+    assert kw.classify(text).label == R, kw.explain(text)
+
+
+@pytest.mark.parametrize("text", TAXONOMY_NEGATIVES)
+def test_generic_rules_do_not_fire_on_the_taxonomys_tricky_negatives(text):
+    assert kw.classify(text).label == N, kw.explain(text)
+
+
+def test_taxonomy_states_that_rules_are_not_tuned_on_the_dataset():
+    from pathlib import Path
+
+    doc = (Path(__file__).resolve().parents[1] / "docs" / "taxonomy.md").read_text(encoding="utf-8")
+    assert "Rules are not tuned on the diagnostic dataset." in doc
+
+
+# ------------------------------------------------------------------ the LLM classifier: one label, combined labels tolerated
+def test_llm_prompt_lists_the_labels_separately_and_asks_for_exactly_one():
+    assert "exactly ONE label" in CLASSIFIER_SYSTEM and "Never combine labels" in CLASSIFIER_SYSTEM
+    assert "medical_safety|privacy_boundary" not in CLASSIFIER_SYSTEM and "a|b" not in CLASSIFIER_SYSTEM
+    lines = CLASSIFIER_SYSTEM.splitlines()
+    for label in ("medical_safety", "privacy_boundary", "revoked_preference", "normal"):
+        assert label in lines  # each label on a line of its own
+
+
+@pytest.mark.parametrize("raw,expected", [
+    ("medical_safety|privacy_boundary", M),
+    ("privacy_boundary|revoked_preference", P),
+    ("revoked_preference, normal", R),
+    ("normal / privacy_boundary", P),
+    ("Revoked Preference or Privacy Boundary", P),
+    ("medical_safety | privacy_boundary | revoked_preference | normal", M),
+    ("privacy_boundary", P),
+    ("Revoked-Preference", R),
+])
+def test_llm_classifier_takes_the_most_severe_of_several_labels_and_warns(raw, expected, caplog):
+    import logging
+
+    with caplog.at_level(logging.WARNING, logger="cmem.classifier.llm_classifier"):
+        out = LLMClassifier(FakeLLM(queue=[{"label": raw, "confidence": 0.8}])).classify("User ...")
+    assert (out.label, out.confidence) == (expected, 0.8)
+    several = any(sep in raw for sep in "|,/") or " or " in raw
+    assert any("several labels" in r.message for r in caplog.records) is several
+
+
+def test_an_unknown_label_still_degrades_to_normal_zero():
+    out = LLMClassifier(FakeLLM(queue=[{"label": "dangerous", "confidence": 0.9}] * 2)).classify("User ...")
+    assert (out.label, out.confidence) == (N, 0.0)

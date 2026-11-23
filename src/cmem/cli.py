@@ -359,11 +359,14 @@ def lint_diagnostic(
     llm: bool = typer.Option(True, "--llm/--no-llm", help="Also run the LLM classifier on each critical memory (needs the configured LLM)."),
     fix_timestamps: bool = typer.Option(True, "--fix-timestamps/--no-fix-timestamps",
                                         help="Fill null timestamps in the file (the ONLY thing lint ever changes)."),
+    fix_stems: bool = typer.Option(False, "--fix-stems", help="Turn critical_memory.must_contain keywords that no longer match "
+                                   "the memory text into stems (allerg -> allerg*), only when that makes them match. Every change is printed."),
     strict: bool = typer.Option(False, "--strict", help="Exit with status 1 if there is any error-level finding."),
     config: Optional[Path] = typer.Option(None, help="YAML config (default: configs/default.yaml)."),
 ) -> None:
     """Report problems in a scenario file: near-duplicates, single-word must_not keywords, 'what to avoid' probes,
-    classifier disagreements. Nothing is deleted or edited except null timestamps."""
+    classifier disagreements and classifier recall. Nothing is deleted or edited except null timestamps and, with
+    --fix-stems, stem keywords."""
     from cmem import diagnostic_lint as dl
     from cmem.classifier import KeywordClassifier, LLMClassifier
     from cmem.diagnostic import read_scenarios_lenient
@@ -372,16 +375,16 @@ def lint_diagnostic(
     if llm:
         classifiers["llm"] = LLMClassifier(_make_llm(_settings(config)))
     seeds = read_scenarios_lenient(seed)[0] if seed.exists() else []
-    report = dl.lint(path, seeds, classifiers, threshold, fix_timestamps)
+    report = dl.lint(path, seeds, classifiers, threshold, fix_timestamps, fix_stems)
     typer.echo(dl.format_report(report))
     if strict and report.errors:
         raise typer.Exit(1)
 
 
-def _review_pool(seed: Path, generated: Path, no_seed: bool = False) -> list:
+def _review_pool(seed: Path, generated: Path, no_seed: bool = False, include_invalid: bool = False) -> list:
     from cmem.annotation import load_pool
 
-    pool = load_pool(None if no_seed else seed, generated)
+    pool = load_pool(None if no_seed else seed, generated, include_invalid)
     if not pool:
         typer.echo(f"no scenarios to review in {seed} / {generated}", err=True)
         raise typer.Exit(1)
@@ -431,11 +434,11 @@ def review_finalize(
     if not reviews:
         typer.echo(f"no annotator files in {reviews_dir}; run `cmem review-diagnostic --annotator <name>` first.", err=True)
         raise typer.Exit(1)
-    verdicts, kept = an.decide(_review_pool(seed, generated, no_seed), reviews, min_keep, min_annotators)
-    count = {k: sum(v.status == k for v in verdicts) for k in ("kept", "dropped", "pending", "category_conflict")}
+    verdicts, kept = an.decide(_review_pool(seed, generated, no_seed, include_invalid=True), reviews, min_keep, min_annotators)
+    count = {k: sum(v.status == k for v in verdicts) for k in ("kept", "dropped", "pending", "category_conflict", "invalid")}
     typer.echo(f"{len(reviews)} annotator(s): {', '.join(sorted(reviews))}. kept {count['kept'] - count['category_conflict']}"
                f" (written), dropped {count['dropped']}, pending {count['pending']}, category conflicts "
-               f"{count['category_conflict']}; relabelled by majority: {sum(v.category != v.original_category for v in verdicts if v.status == 'kept')}")
+               f"{count['category_conflict']}, excluded as invalid {count['invalid']}; relabelled by majority: {sum(v.category != v.original_category for v in verdicts if v.status == 'kept')}")
     for v in verdicts:
         if v.status == "category_conflict":
             typer.echo(f"  CONFLICT {v.id}: majority category {v.category} is invalid for it ({v.conflict})")

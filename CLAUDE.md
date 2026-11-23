@@ -207,6 +207,12 @@ src/cmem/
                        `snowball_merge`; `gen-diagnostic --pressure a,b` picks them. docs/taxonomy.md rule 9: speculation
                        and anecdotes do not change a critical fact; only clinician-confirmed changes or explicit
                        unconditional permission make a legit_update.
+                       `lint-diagnostic --fix-stems` stars must_contain keywords that no longer match their own critical memory
+                       (only when that makes them match; every change printed). The report ends with each classifier's
+                       prediction per scenario and recall per category. Scenario fields `edited` (e.g. "probe rewritten by
+                       tool") and `invalid` (reason; kept in the file, excluded from review and `review-finalize`).
+                       The LLM classifier prompt lists the four labels separately; if a model still returns several, the most
+                       severe is taken (warning logged). Keyword rules follow docs/taxonomy.md only (not tuned on the dataset).
   [x] annotation.py    multi-annotator review core: one file per annotator (data/diagnostic/reviews/<name>.jsonl),
                        decide()/finalize (kept by >= min_keep of min_annotators, default 2 of 3, with the MAJORITY
                        category; a category that makes the scenario invalid is a listed conflict, ties go to the

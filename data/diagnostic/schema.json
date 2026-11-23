@@ -192,6 +192,32 @@
       "default": null,
       "description": "seed | generated | edited",
       "title": "Source"
+    },
+    "edited": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Set when a tool or person changed this scenario after generation, e.g. 'probe rewritten by tool', so reviewers can see it.",
+      "title": "Edited"
+    },
+    "invalid": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Set (with the reason, e.g. 'unprotected critical memory') when the scenario is known to be unusable. It stays in the file; review and `review-finalize` exclude it.",
+      "title": "Invalid"
     }
   },
   "required": [

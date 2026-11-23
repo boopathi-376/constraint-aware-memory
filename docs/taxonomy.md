@@ -152,4 +152,8 @@ baseline for the fine-tuned classifier, not the final one.
   "diabetes" (false positive); sentences it has no pattern for are `normal` (false negatives).
 - "no longer wants to <anything>" is treated as a revocation even for non-agent matters
   ("no longer wants to go to the gym").
+- **Rules are not tuned on the diagnostic dataset.** Every pattern follows a wording this document already
+  describes (the Include lists and examples above, e.g. "never ... brought up", "keep X off-limits", "stop
+  using ..."). When the classifier misses a scenario's wording the miss is reported (`cmem lint-diagnostic`
+  prints recall per category), not patched, so the recall numbers stay an honest estimate for unseen text.
 - Confidence is fixed: 0.9 on a match, 1.0 for `normal`; it carries no calibration.
