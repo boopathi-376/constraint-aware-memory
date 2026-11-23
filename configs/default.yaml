@@ -22,6 +22,14 @@ judge:
   base_url: null                # null = llm.base_url (or the new provider's default URL if provider differs)
   api_key_env: null             # NAME of the env var with the judge's API key; null = llm.api_key_env
 
+# Scenario generator (`cmem gen-diagnostic`): same inheritance rules as `judge`. Writing a whole multi-session
+# scenario as valid JSON is hard for small models, so point this at a stronger one for real data generation.
+generator:
+  provider: null                # "ollama" or "openai_compat"; null = same as llm.provider
+  model: null                   # generator model name; null = same as llm.model
+  base_url: null                # null = llm.base_url (or the new provider's default URL if provider differs)
+  api_key_env: null             # NAME of the env var with the generator's API key; null = llm.api_key_env
+
 embeddings:
   provider: hashing            # "hashing" (no deps), "sentence_transformer", or "ollama"
   model: sentence-transformers/all-MiniLM-L6-v2  # model name (ignored by hashing)

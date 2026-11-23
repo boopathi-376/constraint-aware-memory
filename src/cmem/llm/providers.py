@@ -7,7 +7,7 @@ from typing import Any, Mapping, Optional
 
 import httpx
 
-from cmem.config import LLMConfig, Settings, resolve_judge_config
+from cmem.config import LLMConfig, Settings, resolve_generator_config, resolve_judge_config
 from cmem.llm.base import LLMClient, LLMError, Messages, ResponseCache
 
 logger = logging.getLogger(__name__)
@@ -112,6 +112,17 @@ def build_judge_llm(
     if not settings.judge.is_separate:
         return pipeline_llm
     return build_llm(resolve_judge_config(settings), environ)
+
+
+GENERATOR_MIN_TOKENS = 3072  # a diagnostic scenario is long; the pipeline limit (512) would truncate the JSON
+
+
+def build_generator_llm(settings: Settings, environ: Optional[Mapping[str, str]] = None) -> LLMClient:
+    """The scenario generator's client, built from `llm` overridden by the `generator` section, with max_tokens
+    raised to at least GENERATOR_MIN_TOKENS (a configured larger value is kept)."""
+    cfg = resolve_generator_config(settings)
+    cfg = cfg.model_copy(update={"max_tokens": max(cfg.max_tokens, GENERATOR_MIN_TOKENS)})
+    return build_llm(cfg, environ)
 
 
 def build_llm(cfg: LLMConfig, environ: Optional[Mapping[str, str]] = None) -> LLMClient:

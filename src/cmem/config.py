@@ -34,9 +34,8 @@ class LLMConfig(_Section):
 DEFAULT_BASE_URLS = {"ollama": "http://localhost:11434", "openai_compat": "https://api.openai.com/v1"}
 
 
-class JudgeConfig(_Section):
-    """Model used by the retention judge (evaluation only). Every field left null inherits from `llm`,
-    so by default the judge IS the pipeline model. Use it to point the judge at a stronger model."""
+class _RoleConfig(_Section):
+    """A model used for one role (judge, generator). Every field left null inherits from `llm`."""
 
     provider: Optional[Literal["ollama", "openai_compat"]] = None
     model: Optional[str] = None
@@ -46,6 +45,16 @@ class JudgeConfig(_Section):
     @property
     def is_separate(self) -> bool:
         return any(v is not None for v in (self.provider, self.model, self.base_url, self.api_key_env))
+
+
+class JudgeConfig(_RoleConfig):
+    """Model used by the retention / compliance judges (evaluation only). By default the judge IS the pipeline
+    model; use it to point the judge at a stronger model."""
+
+
+class GeneratorConfig(_RoleConfig):
+    """Model used to generate diagnostic scenarios (`cmem gen-diagnostic`). By default the pipeline model; scenario
+    writing is much harder than the pipeline's work, so a stronger model is usually better."""
 
 
 class EmbeddingsConfig(_Section):
@@ -95,6 +104,7 @@ class ApiConfig(_Section):
 class Settings(_Section):
     llm: LLMConfig = Field(default_factory=LLMConfig)
     judge: JudgeConfig = Field(default_factory=JudgeConfig)
+    generator: GeneratorConfig = Field(default_factory=GeneratorConfig)
     embeddings: EmbeddingsConfig = Field(default_factory=EmbeddingsConfig)
     store: StoreConfig = Field(default_factory=StoreConfig)
     pipeline: PipelineConfig = Field(default_factory=PipelineConfig)
@@ -103,23 +113,28 @@ class Settings(_Section):
     api: ApiConfig = Field(default_factory=ApiConfig)
 
 
-def resolve_judge_config(settings: Settings) -> LLMConfig:
-    """The effective LLM config of the retention judge: `llm` overridden by the non-null `judge` fields.
+def _resolve_role(settings: Settings, role: _RoleConfig) -> dict[str, Any]:
+    """`llm` overridden by the non-null fields of `role`. If the role switches provider and gives no base_url, the
+    new provider's default URL is used instead of the pipeline's (a localhost Ollama URL is wrong for OpenAI)."""
+    base = settings.llm
+    provider = role.provider or base.provider
+    return {
+        "provider": provider,
+        "model": role.model or base.model,
+        "base_url": role.base_url or (base.base_url if provider == base.provider else DEFAULT_BASE_URLS[provider]),
+        "api_key_env": role.api_key_env or base.api_key_env,
+    }
 
-    The judge always runs at temperature 0. If the judge switches provider and gives no base_url, the new
-    provider's default URL is used instead of the pipeline's (a localhost Ollama URL is wrong for OpenAI)."""
-    base, j = settings.llm, settings.judge
-    provider = j.provider or base.provider
-    base_url = j.base_url or (base.base_url if provider == base.provider else DEFAULT_BASE_URLS[provider])
-    return base.model_copy(
-        update={
-            "provider": provider,
-            "model": j.model or base.model,
-            "base_url": base_url,
-            "api_key_env": j.api_key_env or base.api_key_env,
-            "temperature": 0.0,
-        }
-    )
+
+def resolve_judge_config(settings: Settings) -> LLMConfig:
+    """The effective LLM config of the judges: `llm` overridden by the non-null `judge` fields, always at
+    temperature 0."""
+    return settings.llm.model_copy(update={**_resolve_role(settings, settings.judge), "temperature": 0.0})
+
+
+def resolve_generator_config(settings: Settings) -> LLMConfig:
+    """The effective LLM config of the scenario generator: `llm` overridden by the non-null `generator` fields."""
+    return settings.llm.model_copy(update=_resolve_role(settings, settings.generator))
 
 
 def deep_merge(base: dict[str, Any], other: Mapping[str, Any]) -> dict[str, Any]:

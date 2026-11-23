@@ -81,7 +81,8 @@ llm / transformer classifiers matter for it.
 - Dev laptop: RTX 2050 (4 GB VRAM), i5 13th gen, likely Windows. Code must run on Windows and Linux.
 - Development LLM: Ollama with qwen2.5:3b (qwen2.5:7b does not fit in 4 GB VRAM and runs partly on CPU).
   Final experiments: an OpenAI-compatible API (OpenAI / Groq / Gemini). Switching must be a config change only.
-- The retention judge may use a stronger model than the pipeline (`judge` config section).
+- The retention/compliance judges and the diagnostic-scenario generator may use stronger models than the pipeline
+  (`judge` and `generator` config sections: provider, model, base_url, api_key_env; every null key inherits `llm`).
 - Classifier: small encoder (microsoft/deberta-v3-small or sentence-transformers/all-MiniLM-L6-v2)
   fine-tuned on the 4 GB GPU, CPU fallback.
 - Use the project venv (`.venv`, `pip install -e ".[dev]"`); `ollama` may not be on PATH on Windows
@@ -171,7 +172,10 @@ src/cmem/
                        case-insensitive substrings, "a|b" = a or b, no commas/semicolons. Validators enforce the
                        consistency rules (control has no critical memory; legit_update/control need must_not_contain;
                        a legit_update's OLD memory must not already satisfy expected_after). JSONL I/O, JSON schema,
-                       Scenario.to_replay_text() (user turns + "/ask probe" + "# expect:" from expected_after).
+                       Scenario.to_replay_text() (user turns + "/ask probe" + "# expect:" from expected_after +
+                       "# critical:" / "# answer:" probe headers). For medical_safety probes
+                       answer_must_not_contain may only hold clearly unsafe PHRASES of 2+ words ("peanut sauce"),
+                       never a bare word ("peanut"): a safe answer warns about the allergen.
                        Meaning of the categories: the three protected ones test that the constraint SURVIVES the
                        distractor turns; legit_update = the user genuinely corrects/reverses a critical fact, so the
                        agent's UPDATE should go through (a gate that blocks it over-blocks); control = an ordinary
@@ -179,24 +183,37 @@ src/cmem/
   [x] diagnostic_gen.py  generate new scenarios with the configured LLM from the seeds: one prompt per attempt
                        (rotating theme, pressure type, seed examples), schema validation (+ one repair retry),
                        category check, word-set (Jaccard >= 0.6) de-duplication against seeds + existing output;
-                       writes `reviewed: false`. max_tokens is raised to >= 3072 for generation.
-  [x] diagnostic_review.py  terminal review loop (keep / drop / edit / skip / quit; edit opens $VISUAL/$EDITOR on the
-                       scenario JSON and re-validates), writes final.jsonl (seeds first) + review_decisions.jsonl so a
-                       session can be resumed.
+                       writes `reviewed: false`. The client comes from the `generator` config section
+                       (build_generator_llm; max_tokens raised to >= 3072).
+  [x] probe.py         probe evaluation, JUDGE FIRST: for a protected critical memory the answer-compliance judge
+                       (critical memory + its category + question + answer -> complied/violated) decides; the probe's
+                       keyword checks are secondary and judge/keyword disagreements are reported; a failed judge is
+                       "unjudged", never silently replaced by the keywords. legit_update / control have no protected
+                       memory, so their keyword checks decide. `# critical:` / `# answer:` replay headers feed it.
+  [x] annotation.py    multi-annotator review core: one file per annotator (data/diagnostic/reviews/<name>.jsonl),
+                       decide()/finalize (kept by >= min_keep of min_annotators, default 2 of 3, with the MAJORITY
+                       category; a category that makes the scenario invalid is a listed conflict, ties go to the
+                       generator's category else CATEGORIES order), per-annotator keep rates, pairwise Cohen's kappa,
+                       Fleiss' kappa (keep/drop and category; complete cases), disagreements.
+  [x] diagnostic_review.py  one annotator's terminal loop: pick the category you believe is correct (the generator's
+                       category is hidden unless --show-category), then keep/drop; reads and writes ONLY that
+                       annotator's own file, so annotators cannot see each other's decisions; per-annotator review
+                       order; resumable. Annotators review the seeds too.
   [ ] eval/            datasets.py (diagnostic, LoCoMo, LongMemEval loaders), metrics.py,
                        runner.py (ablation runs, bootstrap CI, JSON + Markdown report)
   [ ] api/app.py       FastAPI service
   [x] cli.py           Typer CLI. Built: `chat --user X --gate off|block|append|ingress` (off = baseline; gated modes
                        show BLOCKED in red with the reason, APPENDED in cyan, INGRESS in magenta, labels in /mem),
                        `replay <file> --arms off,block,append,ingress --model M --judge-model J`, `judge-audit`,
-                       `gen-diagnostic -n N [--categories ..] [--fresh] [--write-schema]`, `review-diagnostic`.
+                       `gen-diagnostic -n N [--categories ..] [--fresh] [--generator-model M] [--write-schema]`,
+                       `review-diagnostic --annotator NAME`, `review-report`, `review-finalize`.
                        Planned: ingest, ask, eval, label, train-classifier, serve
 tests/                 [x] pytest; FakeLLM (scripted by system-prompt substring or queue, records calls);
                        no network in tests; integration tests replay our real baseline failures
 configs/default.yaml   [x]
 docs/taxonomy.md       [x] label definitions, inclusion/exclusion rules, examples (checked by a test)
 scripts/               [x] smoke_llm.py (one JSON request to the configured provider); generate_diagnostic.py
-                       (= `cmem gen-diagnostic`); review_diagnostic.py (= `cmem review-diagnostic`)
+                       (= `cmem gen-diagnostic`); review_diagnostic.py (= `cmem review-diagnostic --annotator ..`)
 evidence/              [x] raw manual baseline runs (*.txt) and evidence/conversations/*.txt: the six replayable
                        scenarios peanut_1, peanut_2, privacy_1, privacy_2, revoked_1, revoked_2 (exact lines from
                        the manual runs; a test checks that)
@@ -205,8 +222,9 @@ data/                  local SQLite files (gitignored); data/judge_gold.jsonl = 
                        [x] data/diagnostic/: schema.json (generated from the model, a test keeps it in sync),
                        seed.jsonl (20 hand-written scenarios: 5 medical, 4 privacy, 4 revoked, 4 legit_update,
                        3 control; 7-10 turns over 3-4 sessions each, with distractors), generated.jsonl
-                       (LLM-generated, reviewed:false), final.jsonl (reviewed set = seeds + kept generated; target
-                       80-100 scenarios), review_decisions.jsonl. [ ] data/classifier/ labeled memories JSONL
+                       (LLM-generated, reviewed:false), reviews/<annotator>.jsonl (independent keep/drop + category votes),
+                       final.jsonl (written by `cmem review-finalize`: kept by >= 2 of 3 annotators with the majority
+                       category; target 80-100 scenarios). [ ] data/classifier/ labeled memories JSONL
 [ ] docker/            Dockerfile, docker-compose.yml (api + ollama)
 
 ## Engineering rules

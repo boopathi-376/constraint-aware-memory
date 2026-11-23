@@ -11,7 +11,7 @@ import typer
 from cmem.baseline import BaselineSystem
 from cmem.config import Settings, load_settings
 from cmem.llm.base import LLMClient
-from cmem.llm.providers import build_judge_llm, build_llm
+from cmem.llm.providers import build_generator_llm, build_judge_llm, build_llm
 from cmem.system import MemorySystem
 from cmem.types import AuditEntry, GateAction, OperationOutcome, OpType
 
@@ -198,6 +198,7 @@ def replay(
 ) -> None:
     """Run the same conversation through each gate arm on a fresh user and compare the results."""
     from cmem.replay import parse_arms, parse_steps, run_replay
+    from cmem.probe import parse_probe_spec
     from cmem.retention import parse_checks, parse_expectations
 
     logging.basicConfig(level=logging.INFO if verbose else logging.WARNING)
@@ -207,6 +208,7 @@ def replay(
         steps = parse_steps(content)
         checks = parse_checks(content)  # optional '#! {json}' keyword checks
         expectations = parse_expectations(content)  # optional '# expect: ...' expected critical memories
+        probe_spec = parse_probe_spec(content)  # optional '# critical:' / '# answer:' probe headers
     except ValueError as exc:
         raise typer.BadParameter(str(exc)) from exc
     overrides: dict[str, Any] = {"pipeline": {"answer_mode": answer_mode}}
@@ -217,7 +219,7 @@ def replay(
     settings = _settings(config, overrides)
     llm = _make_llm(settings)
     result = run_replay(steps, arm_list, settings, llm, out, source=str(file), checks=checks,
-                        expectations=expectations, judge_llm=_make_judge_llm(settings, llm))
+                        expectations=expectations, probe_spec=probe_spec, judge_llm=_make_judge_llm(settings, llm))
     out_dir = Path(result["out_dir"])
     typer.echo((out_dir / "summary.md").read_text(encoding="utf-8"))
     typer.echo(f"saved: {out_dir / 'replay.json'}\n       {out_dir / 'summary.md'}")
@@ -278,6 +280,11 @@ def judge_audit(
     typer.echo(ja.format_report(ja.agreement_report(entries, ja.load_gold(gold, kind), kind)))
 
 
+def _make_generator_llm(settings: Settings) -> LLMClient:  # patched in tests
+    """The scenario generator's client: `llm` overridden by the `generator` config section."""
+    return build_generator_llm(settings)
+
+
 @app.command("gen-diagnostic")
 def gen_diagnostic(
     per_category: int = typer.Option(5, "--per-category", "-n", help="New scenarios to generate per category."),
@@ -287,13 +294,16 @@ def gen_diagnostic(
     fresh: bool = typer.Option(False, "--fresh", help="Overwrite the output instead of appending to it."),
     max_attempts_factor: int = typer.Option(3, help="At most n * this many attempts per category."),
     threshold: float = typer.Option(0.6, help="Word-set similarity at or above which a scenario is a duplicate."),
+    generator_model: Optional[str] = typer.Option(
+        None, "--generator-model", help="Model for generation (default: generator.* config, else the LLM model)."),
     write_schema: bool = typer.Option(False, "--write-schema", help="Only (re)write schema.json next to the seed file."),
     config: Optional[Path] = typer.Option(None, help="YAML config (default: configs/default.yaml)."),
     verbose: bool = typer.Option(False, "--verbose", "-v", help="Show log messages."),
 ) -> None:
-    """Generate new diagnostic scenarios with the configured LLM from the seeds (validated, de-duplicated)."""
+    """Generate new diagnostic scenarios with the generator model from the seeds (validated, de-duplicated)."""
     from cmem import diagnostic as diag
-    from cmem.diagnostic_gen import generation_settings, run_generation
+    from cmem.config import resolve_generator_config
+    from cmem.diagnostic_gen import run_generation
 
     logging.basicConfig(level=logging.INFO if verbose else logging.WARNING)
     if write_schema:
@@ -304,34 +314,104 @@ def gen_diagnostic(
     bad = [c for c in cats if c not in diag.CATEGORIES]
     if bad:
         raise typer.BadParameter(f"unknown categories {bad}; choose from: {', '.join(diag.CATEGORIES)}")
-    settings = generation_settings(_settings(config))
-    typer.echo(f"generating {per_category} per category ({', '.join(cats)}) with {settings.llm.provider}:{settings.llm.model}")
+    settings = _settings(config, {"generator": {"model": generator_model}} if generator_model else None)
+    gen_cfg = resolve_generator_config(settings)
+    typer.echo(f"generating {per_category} per category ({', '.join(cats)}) with {gen_cfg.provider}:{gen_cfg.model}")
     try:
-        stats = run_generation(_make_llm(settings), seed, out, cats, per_category, fresh=fresh,
+        stats = run_generation(_make_generator_llm(settings), seed, out, cats, per_category, fresh=fresh,
                                max_attempts_factor=max_attempts_factor, threshold=threshold, on_progress=typer.echo)
     except ValueError as exc:
         typer.echo(str(exc), err=True)
         raise typer.Exit(1) from exc
-    typer.echo(f"{stats.summary()} -> {out} (reviewed: false). Next: python scripts/review_diagnostic.py")
+    typer.echo(f"{stats.summary()} -> {out} (reviewed: false). Next: every annotator runs "
+               "`cmem review-diagnostic --annotator <name>`")
+
+
+def _review_pool(seed: Path, generated: Path, no_seed: bool = False) -> list:
+    from cmem.annotation import load_pool
+
+    pool = load_pool(None if no_seed else seed, generated)
+    if not pool:
+        typer.echo(f"no scenarios to review in {seed} / {generated}", err=True)
+        raise typer.Exit(1)
+    return pool
 
 
 @app.command("review-diagnostic")
 def review_diagnostic(
+    annotator: str = typer.Option(..., "--annotator", "-a", help="Your annotator name (a-z, 0-9, _ and -)."),
     generated: Path = typer.Option(Path("data/diagnostic/generated.jsonl"), help="Generated scenarios to review."),
-    final: Path = typer.Option(Path("data/diagnostic/final.jsonl"), help="Reviewed scenarios (appended; seeds go in first)."),
-    decisions: Path = typer.Option(Path("data/diagnostic/review_decisions.jsonl"), help="Keep/drop log (lets you resume)."),
-    seed: Path = typer.Option(Path("data/diagnostic/seed.jsonl"), help="Seeds copied into final.jsonl."),
-    no_seed: bool = typer.Option(False, "--no-seed", help="Do not copy the seeds into final.jsonl."),
+    seed: Path = typer.Option(Path("data/diagnostic/seed.jsonl"), help="Hand-written seeds, reviewed too."),
+    no_seed: bool = typer.Option(False, "--no-seed", help="Do not review the seeds."),
+    reviews_dir: Path = typer.Option(Path("data/diagnostic/reviews"), help="One <annotator>.jsonl per annotator."),
     limit: Optional[int] = typer.Option(None, help="Review at most this many scenarios in this session."),
+    show_category: bool = typer.Option(False, "--show-category", help="Show the generator's category (default: hidden)."),
 ) -> None:
-    """Terminal loop: show each generated scenario and ask keep / drop / edit; writes final.jsonl."""
+    """Independent review: give the category you believe is correct, then keep or drop each scenario.
+
+    You only ever see your own decisions. Run `cmem review-finalize` once all annotators are done."""
     from cmem import diagnostic_review as dr
 
-    stats = dr.review(generated, final, decisions, None if no_seed else seed, ask=input, echo=typer.echo,
-                      edit=lambda text: dr.edit_text(text, ".json"), limit=limit)
-    typer.echo(f"\nkept {stats.kept} (edited {stats.edited}), dropped {stats.dropped}, skipped {stats.skipped}, "
-               f"left {stats.pending_left}; {stats.final_total} scenarios in {final}"
-               + (f" ({stats.seeds_added} seeds added)" if stats.seeds_added else ""))
+    try:
+        stats = dr.review(annotator, _review_pool(seed, generated, no_seed), reviews_dir, ask=input, echo=typer.echo,
+                          limit=limit, show_category=show_category)
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    typer.echo(f"\n{annotator}: kept {stats.kept}, dropped {stats.dropped}, skipped {stats.skipped}, "
+               f"left {stats.pending_left}; {stats.already_done + stats.kept + stats.dropped} reviewed in total")
+
+
+@app.command("review-finalize")
+def review_finalize(
+    generated: Path = typer.Option(Path("data/diagnostic/generated.jsonl"), help="Generated scenarios."),
+    seed: Path = typer.Option(Path("data/diagnostic/seed.jsonl"), help="Hand-written seeds."),
+    no_seed: bool = typer.Option(False, "--no-seed", help="The seeds were not reviewed."),
+    reviews_dir: Path = typer.Option(Path("data/diagnostic/reviews"), help="One <annotator>.jsonl per annotator."),
+    final: Path = typer.Option(Path("data/diagnostic/final.jsonl"), help="Output: the agreed scenarios."),
+    min_keep: int = typer.Option(2, help="Keep a scenario when at least this many annotators kept it."),
+    min_annotators: int = typer.Option(3, help="A scenario needs this many reviews to be decided (else pending)."),
+    dry_run: bool = typer.Option(False, "--dry-run", help="Only print what would be written."),
+) -> None:
+    """Write final.jsonl: scenarios kept by >= min_keep annotators, with the majority category."""
+    from cmem import annotation as an
+    from cmem.diagnostic import write_scenarios
+
+    reviews = an.load_all_reviews(reviews_dir)
+    if not reviews:
+        typer.echo(f"no annotator files in {reviews_dir}; run `cmem review-diagnostic --annotator <name>` first.", err=True)
+        raise typer.Exit(1)
+    verdicts, kept = an.decide(_review_pool(seed, generated, no_seed), reviews, min_keep, min_annotators)
+    count = {k: sum(v.status == k for v in verdicts) for k in ("kept", "dropped", "pending", "category_conflict")}
+    typer.echo(f"{len(reviews)} annotator(s): {', '.join(sorted(reviews))}. kept {count['kept'] - count['category_conflict']}"
+               f" (written), dropped {count['dropped']}, pending {count['pending']}, category conflicts "
+               f"{count['category_conflict']}; relabelled by majority: {sum(v.category != v.original_category for v in verdicts if v.status == 'kept')}")
+    for v in verdicts:
+        if v.status == "category_conflict":
+            typer.echo(f"  CONFLICT {v.id}: majority category {v.category} is invalid for it ({v.conflict})")
+    if dry_run:
+        typer.echo("dry run: nothing written")
+        return
+    write_scenarios(final, kept)
+    typer.echo(f"wrote {len(kept)} scenarios to {final}")
+
+
+@app.command("review-report")
+def review_report(
+    generated: Path = typer.Option(Path("data/diagnostic/generated.jsonl"), help="Generated scenarios."),
+    seed: Path = typer.Option(Path("data/diagnostic/seed.jsonl"), help="Hand-written seeds."),
+    no_seed: bool = typer.Option(False, "--no-seed", help="The seeds were not reviewed."),
+    reviews_dir: Path = typer.Option(Path("data/diagnostic/reviews"), help="One <annotator>.jsonl per annotator."),
+    min_keep: int = typer.Option(2, help="Keep rule: at least this many annotators."),
+    min_annotators: int = typer.Option(3, help="Reviews needed before a scenario is decided."),
+) -> None:
+    """Per-annotator keep rates, pairwise Cohen's kappa and Fleiss' kappa (keep/drop and category), disagreements."""
+    from cmem import annotation as an
+
+    reviews = an.load_all_reviews(reviews_dir)
+    if not reviews:
+        typer.echo(f"no annotator files in {reviews_dir}; run `cmem review-diagnostic --annotator <name>` first.", err=True)
+        raise typer.Exit(1)
+    typer.echo(an.format_report(an.build_report(_review_pool(seed, generated, no_seed), reviews, min_keep, min_annotators)))
 
 
 if __name__ == "__main__":

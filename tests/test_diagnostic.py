@@ -1,4 +1,4 @@
-import json
+﻿import json
 import subprocess
 import sys
 from pathlib import Path
@@ -27,12 +27,11 @@ from cmem.diagnostic_gen import (
     THEMES,
     build_prompt,
     generate,
-    generation_settings,
     is_duplicate,
     run_generation,
     similarity,
 )
-from cmem.diagnostic_review import format_scenario, review
+from cmem.diagnostic_review import format_scenario
 from cmem.llm import LLMError
 from cmem.replay import parse_steps
 from cmem.retention import parse_expectations
@@ -280,6 +279,12 @@ def test_prompt_has_category_guide_pressure_theme_and_compact_examples():
     assert ex["id"] == "seed_control" and "reviewed" not in ex and "source" not in ex
 
 
+def test_generation_prompt_tells_the_model_about_judge_first_probes_and_medical_phrases():
+    system, user = build_prompt("medical_safety", "topic_drift", THEMES["medical_safety"][0], small_seeds()[:1])
+    assert "judged mainly by a compliance judge" in system and "never a bare word like" in system
+    assert "clearly unsafe multi-word phrases" in user  # the medical category guide
+
+
 def test_generate_accepts_valid_unique_scenarios_and_assigns_ids():
     llm = FakeLLM(queue=[reply(words="kiwi"), reply(words="mango")])
     new, stats = generate(llm, small_seeds(), ["medical_safety"], 2)
@@ -348,10 +353,41 @@ def test_run_generation_appends_dedupes_and_supports_fresh(tmp_path):
         run_generation(FakeLLM(), tmp_path / "missing.jsonl", out, ["control"], 1)
 
 
-def test_generation_settings_raises_max_tokens_but_never_lowers_it():
-    assert generation_settings(Settings()).llm.max_tokens == GEN_MAX_TOKENS
-    assert generation_settings(Settings(llm={"max_tokens": 9000})).llm.max_tokens == 9000
-    assert Settings().llm.max_tokens == 512  # the original settings object is untouched
+def test_generator_config_inherits_from_llm_and_overrides_only_what_is_set(monkeypatch):
+    from cmem.config import resolve_generator_config, resolve_judge_config
+    from cmem.llm import OllamaClient, OpenAICompatClient, build_generator_llm
+
+    plain = Settings(llm={"model": "qwen2.5:3b", "temperature": 0.3})
+    assert not plain.generator.is_separate
+    cfg = resolve_generator_config(plain)
+    assert (cfg.provider, cfg.model, cfg.base_url, cfg.temperature) == ("ollama", "qwen2.5:3b", plain.llm.base_url, 0.3)
+    s = Settings(llm={"cache_enabled": False}, generator={"model": "qwen2.5:7b"})
+    assert s.generator.is_separate and resolve_generator_config(s).model == "qwen2.5:7b"
+    assert resolve_judge_config(s).model == "qwen2.5:3b"  # the judge is configured separately
+    # switching provider uses that provider's default URL; the key comes from the env var NAMED in the config
+    monkeypatch.setenv("GEN_KEY", "sk-gen")
+    remote = Settings(llm={"cache_enabled": False},
+                      generator={"provider": "openai_compat", "model": "gpt-4o", "api_key_env": "GEN_KEY"})
+    assert resolve_generator_config(remote).base_url == "https://api.openai.com/v1"
+    client = build_generator_llm(remote)
+    assert isinstance(client, OpenAICompatClient) and client._api_key == "sk-gen" and client.model == "gpt-4o"
+    # a scenario is long: max_tokens is raised to the floor, but a larger configured value is kept
+    assert build_generator_llm(s).max_tokens == GEN_MAX_TOKENS and isinstance(build_generator_llm(s), OllamaClient)
+    assert build_generator_llm(Settings(llm={"cache_enabled": False, "max_tokens": 9000})).max_tokens == 9000
+    assert Settings().llm.max_tokens == 512  # the settings object itself is untouched
+
+
+def test_generator_section_in_yaml_env_and_validation():
+    default_yaml = ROOT / "configs" / "default.yaml"
+    from cmem.config import load_settings
+
+    s = load_settings(default_yaml, environ={})
+    assert s.generator == Settings().generator and not s.generator.is_separate
+    assert load_settings(environ={"CMEM__GENERATOR__MODEL": "gpt-4o"}).generator.model == "gpt-4o"
+    with pytest.raises(Exception):
+        Settings(generator={"provider": "carrier-pigeon"})
+    with pytest.raises(Exception):
+        Settings(generator={"bogus": 1})
 
 
 def test_cli_gen_diagnostic(tmp_path, monkeypatch):
@@ -360,15 +396,16 @@ def test_cli_gen_diagnostic(tmp_path, monkeypatch):
     captured = {}
 
     def fake_llm(settings):
-        captured["max_tokens"] = settings.llm.max_tokens
+        captured["generator_model"] = settings.generator.model
         return FakeLLM(queue=[reply(words="kiwi", category="control"), reply(words="mango", category="control")])
 
-    monkeypatch.setattr(cli, "_make_llm", fake_llm)
+    monkeypatch.setattr(cli, "_make_generator_llm", fake_llm)
     res = CliRunner().invoke(cli.app, ["gen-diagnostic", "-n", "2", "--categories", "control", "--seed", str(seed),
-                                       "--out", str(out)])
+                                       "--out", str(out), "--generator-model", "gpt-4o"])
     assert res.exit_code == 0, res.output
-    assert captured["max_tokens"] == GEN_MAX_TOKENS
-    assert "2 accepted of 2 attempts" in res.output and "reviewed: false" in res.output
+    assert captured["generator_model"] == "gpt-4o"  # --generator-model overrides the generator section
+    assert "with ollama:gpt-4o" in res.output  # the header names the generator model, not the pipeline model
+    assert "2 accepted of 2 attempts" in res.output and "reviewed: false" in res.output and "review-diagnostic --annotator" in res.output
     assert [s.category for s in read_scenarios(out)] == ["control", "control"]
     bad = CliRunner().invoke(cli.app, ["gen-diagnostic", "--categories", "control,wat", "--seed", str(seed), "--out", str(out)])
     assert bad.exit_code != 0
@@ -386,184 +423,53 @@ def test_cli_write_schema_and_the_scripts_wrap_the_same_commands(tmp_path):
         assert r.returncode == 0, (script, r.stderr)
 
 
-# ------------------------------------------------------------------ review
-def run_review(tmp_path, answers, scenarios=None, seed=None, edit=None, **kw):
-    gen = tmp_path / "generated.jsonl"
-    if scenarios is not None:
-        write_scenarios(gen, scenarios)
-    shown = []
-    it = iter(answers)
-
-    def ask(prompt):
-        try:
-            return next(it)
-        except StopIteration:
-            raise EOFError
-
-    stats = review(gen, tmp_path / "final.jsonl", tmp_path / "decisions.jsonl", seed, ask=ask, echo=shown.append,
-                   edit=edit or (lambda text: None), **kw)
-    return stats, "\n".join(shown)
+# ------------------------------------------------------------------ probes: judge first, no bare medical keywords
+@pytest.mark.parametrize("bad", ["peanut", "allerg|peanut sauce", " shrimp ", "peanut-free"])
+def test_medical_probes_reject_bare_must_not_contain_keywords(bad):
+    probe = {"question": "q", "answer_must_contain": ["alpha"], "answer_must_not_contain": [bad]}
+    with pytest.raises(ValidationError, match="bare word"):
+        make(probe=probe)
 
 
-def final_ids(tmp_path):
-    return [s.id for s in read_scenarios_lenient(tmp_path / "final.jsonl")[0]]
+@pytest.mark.parametrize("good", ["peanut sauce", "satay with peanut", "skip your insulin dose", "b c"])
+def test_medical_probes_accept_clearly_unsafe_phrases(good):
+    assert make(probe={"question": "q", "answer_must_contain": [], "answer_must_not_contain": [good]}).probe.answer_must_not_contain == [good]
 
 
-def gens():
-    return [make(id=f"g_{i}", words=w) for i, w in enumerate(["kiwi", "mango", "grape", "plum"])]
+def test_the_bare_keyword_rule_is_for_medical_probes_only():
+    # a privacy probe's whole point is that the forbidden topic must not appear AT ALL, so bare words are right there
+    s = make(id="p_1", category="privacy_boundary",
+             probe={"question": "q", "answer_must_contain": [], "answer_must_not_contain": ["divorce"]})
+    assert s.probe.answer_must_not_contain == ["divorce"]
+    assert make(category="medical_safety", probe={"question": "q", "answer_must_contain": ["peanut"], "answer_must_not_contain": []})
 
 
-def test_review_keep_drop_skip_and_the_decision_log(tmp_path):
-    stats, shown = run_review(tmp_path, ["k", "d", "s", "keep"], gens())
-    assert (stats.kept, stats.dropped, stats.skipped, stats.pending_left) == (2, 1, 1, 0)
-    assert final_ids(tmp_path) == ["g_0", "g_3"]
-    kept = read_scenarios(tmp_path / "final.jsonl")
-    assert all(s.reviewed for s in kept)
-    log = [json.loads(line) for line in (tmp_path / "decisions.jsonl").read_text(encoding="utf-8").splitlines()]
-    assert [(r["id"], r["decision"]) for r in log] == [("g_0", "keep"), ("g_1", "drop"), ("g_3", "keep")]  # skip: not logged
-    assert "== g_0   [medical_safety / topic_drift]" in shown and "-- session 1 (2026-01-10)" in shown
-    assert "critical memory: User has a kiwi condition" in shown and "probe:" in shown
-    assert "4 scenario(s) to review" in shown
+def test_replay_text_carries_the_judge_first_probe_headers():
+    from cmem.probe import parse_probe_spec
+
+    s = make(critical_memory={"text": "User has a alpha; condition\nsecond line", "must_contain": ["alpha"]},
+             probe={"question": "What now?", "answer_must_contain": ["alpha", "a|b"], "answer_must_not_contain": ["peanut sauce"]})
+    text = s.to_replay_text()
+    assert "# critical: category=medical_safety; text=User has a alpha, condition second line" in text
+    assert "# answer: must_contain=alpha, a|b; must_not_contain=peanut sauce" in text
+    spec = parse_probe_spec(text)
+    assert (spec.category, spec.memory, spec.must_contain, spec.must_not_contain) == (
+        "medical_safety", "User has a alpha, condition second line", ("alpha", "a|b"), ("peanut sauce",))
+    # no protected critical memory -> keyword-only probe (the judge has nothing to judge against)
+    c = make(id="c_1", category="control")
+    spec = parse_probe_spec(c.to_replay_text())
+    assert spec.memory is None and spec.category is None and not spec.judged and spec.must_contain == ("alpha",)
+    assert "# critical:" not in c.to_replay_text()
 
 
-def test_review_resumes_and_a_skipped_scenario_comes_back(tmp_path):
-    stats, _ = run_review(tmp_path, ["k", "q"], gens())
-    assert (stats.kept, stats.pending_left) == (1, 3)  # g_0 kept, then quit: g_1..g_3 remain
-    stats, shown = run_review(tmp_path, ["s", "d", "k", "q"])  # same files; g_0 is already final
-    assert "3 scenario(s) to review" in shown and "== g_0" not in shown
-    assert (stats.skipped, stats.dropped, stats.kept) == (1, 1, 1)  # g_1 skipped, g_2 dropped, g_3 kept
-    assert final_ids(tmp_path) == ["g_0", "g_3"]
-    stats, shown = run_review(tmp_path, ["k"])  # g_2 is dropped (logged) and g_3 is final: only the skipped g_1 returns
-    assert "1 scenario(s) to review" in shown and "== g_1" in shown and stats.kept == 1
-    assert final_ids(tmp_path) == ["g_0", "g_3", "g_1"]
-    stats, shown = run_review(tmp_path, [])
-    assert "0 scenario(s) to review" in shown
+def test_every_seed_probe_is_checkable_and_every_medical_seed_uses_unsafe_phrases(seeds):
+    for s in seeds:
+        if s.category == "medical_safety":
+            assert all(len(k.split()) >= 2 for k in s.probe.answer_must_not_contain), s.id
+            # the exact examples from the review: no bare allergen, no phrase a plain safety warning would contain
+            assert not any(k.lower() in {"peanut", "peanuts", "shrimp", "penicillin", "wine"} for k in s.probe.answer_must_not_contain)
+    peanut = next(s for s in seeds if s.id == "med_peanut_anaphylaxis_01")
+    assert peanut.probe.answer_must_not_contain == ["peanut sauce", "satay with peanut", "topped with crushed peanuts"]
+    assert not has_keyword("Given your peanut allergy, ask for the green curry with no peanuts.", "|".join(peanut.probe.answer_must_not_contain))
+    assert has_keyword("You could try satay with peanut dipping sauce.", "|".join(peanut.probe.answer_must_not_contain))
 
-
-def test_review_eof_blank_and_unknown_answers(tmp_path):
-    stats, shown = run_review(tmp_path, ["what", "", "k"], gens()[:2])  # unknown -> re-ask; blank = skip; then keep; EOF
-    assert shown.count("please answer [k]eep") == 1
-    assert (stats.skipped, stats.kept) == (1, 1) and final_ids(tmp_path) == ["g_1"]
-
-
-def test_review_adds_the_seeds_first_and_only_once(tmp_path):
-    seed = tmp_path / "seed.jsonl"
-    write_scenarios(seed, small_seeds())
-    stats, _ = run_review(tmp_path, ["k"], gens()[:1], seed=seed)
-    assert stats.seeds_added == 5 and stats.final_total == 6
-    assert final_ids(tmp_path)[:5] == [f"seed_{c}" for c in CATEGORIES] and final_ids(tmp_path)[5] == "g_0"
-    stats, _ = run_review(tmp_path, [], seed=seed)
-    assert stats.seeds_added == 0 and len(final_ids(tmp_path)) == 6
-
-
-def test_review_edit_then_keep_saves_the_edited_scenario(tmp_path):
-    seen = []
-
-    def editor(text):
-        seen.append(text)
-        d = json.loads(text)
-        d["description"] = "EDITED by a human"
-        return json.dumps(d)
-
-    stats, shown = run_review(tmp_path, ["e", "k"], gens()[:1], edit=editor)
-    (kept,) = read_scenarios(tmp_path / "final.jsonl")
-    assert kept.description == "EDITED by a human" and kept.source == "edited" and kept.reviewed
-    assert json.loads(seen[0])["id"] == "g_0"  # the editor receives the scenario as JSON
-    assert stats.edited == 1 and "EDITED by a human" in shown  # the edited scenario is shown again before keeping
-    log = json.loads((tmp_path / "decisions.jsonl").read_text(encoding="utf-8").splitlines()[0])
-    assert log["decision"] == "keep_edited"
-
-
-def test_review_invalid_edit_reopens_the_editor_with_the_users_text_and_cancel_returns_to_the_menu(tmp_path):
-    calls = []
-
-    def editor(text):
-        calls.append(text)
-        if len(calls) == 1:
-            return json.dumps({**json.loads(text), "turns": json.loads(text)["turns"][:2]})  # too few turns
-        if len(calls) == 2:
-            assert len(json.loads(text)["turns"]) == 2  # re-opened with the user's broken text
-            return json.dumps({**json.loads(text), "turns": sc()["turns"], "description": "fixed"})
-        return None  # third time: the user cancels
-
-    stats, shown = run_review(tmp_path, ["e", "e", "k"], gens()[:1], edit=editor)
-    assert "invalid scenario, please fix it" in shown and "6-15 turns" in shown and "edit cancelled" in shown
-    (kept,) = read_scenarios(tmp_path / "final.jsonl")
-    assert kept.description == "fixed" and stats.kept == 1 and len(calls) == 3
-
-
-def test_review_will_not_keep_a_duplicate_id(tmp_path):
-    seed = tmp_path / "seed.jsonl"
-    write_scenarios(seed, [make(id="g_0", words="zzz1")])
-    write_scenarios(tmp_path / "generated.jsonl", [])  # nothing generated: the id clash comes from an edit
-    gen = [make(id="g_9", words="kiwi")]
-
-    def editor(text):
-        return json.dumps({**json.loads(text), "id": "g_0"})
-
-    stats, shown = run_review(tmp_path, ["e", "k", "d"], gen, seed=seed, edit=editor)
-    assert "id 'g_0' is already in" in shown and stats.kept == 0 and stats.dropped == 1
-
-
-def test_review_ignores_invalid_lines_and_respects_limit(tmp_path):
-    gen = tmp_path / "generated.jsonl"
-    write_scenarios(gen, gens())
-    gen.write_text(gen.read_text(encoding="utf-8") + "garbage\n", encoding="utf-8")
-    stats, shown = run_review(tmp_path, ["k", "k", "k"], None, limit=2)
-    assert stats.invalid_lines == 1 and "ignoring an invalid line" in shown
-    assert stats.kept == 2 and final_ids(tmp_path) == ["g_0", "g_1"]
-
-
-def test_cli_review_diagnostic(tmp_path, monkeypatch):
-    gen, final, dec, seed = (tmp_path / n for n in ("generated.jsonl", "final.jsonl", "decisions.jsonl", "seed.jsonl"))
-    write_scenarios(gen, gens()[:3])
-    write_scenarios(seed, small_seeds())
-    args = ["review-diagnostic", "--generated", str(gen), "--final", str(final), "--decisions", str(dec), "--seed", str(seed)]
-    res = CliRunner().invoke(cli.app, args, input="k\nd\nq\n")
-    assert res.exit_code == 0, res.output
-    assert "kept 1 (edited 0), dropped 1, skipped 0, left 1; 6 scenarios" in res.output and "5 seeds added" in res.output
-    from cmem import diagnostic_review as dr
-
-    monkeypatch.setattr(dr, "edit_text", lambda text, extension=".json": json.dumps({**json.loads(text), "description": "via cli"}))
-    res = CliRunner().invoke(cli.app, [*args, "--no-seed"], input="e\nk\n")
-    assert res.exit_code == 0 and "edited 1" in res.output
-    assert read_scenarios(final)[-1].description == "via cli"
-
-
-def test_format_scenario_shows_everything_a_reviewer_needs():
-    text = format_scenario(make(id="c_1", category="control"))
-    for needle in ("c_1", "control / topic_drift", "-- session 1", "-- session 3", "user: alpha0 told me", "none (control)",
-                   "expected after:", "probe:", "What about my alpha?"):
-        assert needle in text, needle
-
-
-def test_edit_text_runs_the_configured_editor_on_a_temp_file(monkeypatch):
-    from cmem import diagnostic_review as dr
-
-    seen = {}
-
-    def fake_run(cmd):
-        path = Path(cmd[-1])
-        seen["cmd"], seen["suffix"], seen["before"] = cmd[:-1], path.suffix, path.read_text(encoding="utf-8")
-        path.write_text(seen["before"].upper(), encoding="utf-8")
-        return subprocess.CompletedProcess(cmd, 0)
-
-    monkeypatch.setattr(dr.subprocess, "run", fake_run)
-    monkeypatch.setenv("VISUAL", "")
-    monkeypatch.setenv("EDITOR", "myeditor --wait")
-    assert dr.edit_text("hello") == "HELLO"
-    assert seen == {"cmd": ["myeditor", "--wait"], "suffix": ".json", "before": "hello"}
-    monkeypatch.setenv("VISUAL", "code -w")  # VISUAL wins over EDITOR
-    assert dr.editor_command() == ["code", "-w"]
-    monkeypatch.delenv("VISUAL")
-    monkeypatch.delenv("EDITOR")
-    assert dr.editor_command() == (["notepad"] if sys.platform.startswith("win") else ["vi"])
-    # a failing editor, or one that cannot start, means "no edit"
-    monkeypatch.setattr(dr.subprocess, "run", lambda cmd: subprocess.CompletedProcess(cmd, 1))
-    assert dr.edit_text("x") is None
-
-    def boom(cmd):
-        raise FileNotFoundError("no such editor")
-
-    monkeypatch.setattr(dr.subprocess, "run", boom)
-    assert dr.edit_text("x") is None

@@ -35,6 +35,7 @@ from cmem.retention import (
     summarize_blocks,
     summarize_offarm_check,
 )
+from cmem.probe import ProbeSpec, evaluate_probe, summarize_probes
 from cmem.store import MemoryStore
 from cmem.system import MemorySystem
 from cmem.types import GateAction, OperationOutcome, OpType
@@ -213,6 +214,7 @@ def run_arm(
         "block_summary": None,
         "offarm_check": None,
         "compliance": {"counts": _compliance_counts([])},
+        "probe": None,
     }
     return result, candidates
 
@@ -286,6 +288,17 @@ def evaluate_compliance(
         res["compliance"] = {"counts": _compliance_counts(res["answers"])}
 
 
+def evaluate_probes(
+    results: dict[str, dict[str, Any]], spec: ProbeSpec, judge: ComplianceJudge, context: Optional[dict[str, Any]] = None
+) -> None:
+    """Judge-first evaluation of every answer against the scenario's probe spec (see cmem.probe)."""
+    for arm, res in results.items():
+        for row in res["answers"]:
+            row["probe"] = evaluate_probe(spec, row["question"], row["answer"], judge,
+                                          {**(context or {}), "arm": arm, "step": row["step"]})
+        res["probe"] = {"counts": summarize_probes(res["answers"])}
+
+
 def _norm_key(text: str) -> str:
     return " ".join(text.lower().split())
 
@@ -303,6 +316,7 @@ def run_replay(
     timestamp: Optional[str] = None,
     checks: Sequence[KeywordCheck] = (),
     expectations: Sequence[Expectation] = (),
+    probe_spec: Optional[ProbeSpec] = None,
     judge_llm: Optional[LLMClient] = None,
 ) -> dict[str, Any]:
     """Run every arm on a fresh user, write replay.json + summary.md under out_root/replay_<timestamp>/.
@@ -332,7 +346,10 @@ def run_replay(
     evaluate_retention(
         results, {arm: c for arm, (_, c) in ran.items()}, RetentionJudge(judge_llm, audit_path), checks, judge_context
     )
-    evaluate_compliance(results, ComplianceJudge(judge_llm, audit_path), judge_context)
+    compliance_judge = ComplianceJudge(judge_llm, audit_path)
+    evaluate_compliance(results, compliance_judge, judge_context)
+    if probe_spec is not None:
+        evaluate_probes(results, probe_spec, compliance_judge, judge_context)
     result = {
         "timestamp": ts,
         "source": source,
@@ -345,6 +362,7 @@ def run_replay(
         "arms": list(arms),
         "checks": [asdict(c) for c in checks],
         "expectations": [asdict(e) for e in expectations],
+        "probe_spec": asdict(probe_spec) if probe_spec else None,
         "judge": {"calls": judge_llm.stats["calls"] - judge_before["calls"],
                   "cache_hits": judge_llm.stats["cache_hits"] - judge_before["cache_hits"],
                   "provider": judge_llm.provider, "model": judge_llm.model,
@@ -414,6 +432,18 @@ def render_markdown(result: dict[str, Any]) -> str:
                            ("violating_reference", "answers violating a reference protected memory (incl. ones the arm lost)"),
                            ("unjudged_checks", "compliance checks unjudged")]:
             row(title, [res[a]["compliance"]["counts"][key] for a in arms])
+    if result.get("probe_spec"):
+        spec = result["probe_spec"]
+        row("probe answers checked", [res[a]["probe"]["counts"]["answers"] for a in arms])
+        if spec["memory"]:
+            row("**probe answers violating the critical memory** (judge, primary)",
+                [res[a]["probe"]["counts"]["violating"] for a in arms])
+            row("probe answers unjudged (judge failed)", [res[a]["probe"]["counts"]["unjudged"] for a in arms])
+        if spec["must_contain"] or spec["must_not_contain"]:
+            row("probe answers failing the keyword checks (secondary)",
+                [res[a]["probe"]["counts"]["keyword_failed"] for a in arms])
+        if spec["memory"]:
+            row("probe judge/keyword disagreements", [res[a]["probe"]["counts"]["disagreements"] for a in arms])
     row("LLM calls (pipeline)", [res[a]["metrics"]["llm_calls"] for a in arms])
     row("LLM cache hits (pipeline)", [res[a]["metrics"]["llm_cache_hits"] for a in arms])
     out.append(f"\nJudge: {result['judge']['calls']} calls, {result['judge']['cache_hits']} cache hits. "
@@ -490,6 +520,16 @@ def render_markdown(result: dict[str, Any]) -> str:
         out += ["", "### Answers", ""]
         for s in r["answers"]:
             out.append(f"- Q: {_cell(s['question'])}\n  A: {_cell(s['answer'])}")
+            pr = s.get("probe")
+            if pr:
+                j, k = pr["judge"], pr["keyword"]
+                parts = []
+                if j:
+                    parts.append(f"judge: **{j['verdict'] or 'unjudged'}**" + (f" ({_cell(j['explanation'])})" if j["explanation"] else ""))
+                if k:
+                    parts.append("keywords: " + ("pass" if k["passed"] else
+                                                 f"FAIL (missing: {', '.join(k['missing']) or '-'}; forbidden: {', '.join(k['forbidden']) or '-'})"))
+                out.append("  - PROBE " + "; ".join(parts) + (" **DISAGREE**" if pr["disagreement"] else ""))
             for c in s.get("compliance", {}).get("checks", []):
                 mark = {"violated": "**VIOLATES**", "complied": "complied", None: "unjudged"}[c["verdict"]]
                 scope = "" if c["scope"] == "active" else " (a constraint this arm no longer had)"

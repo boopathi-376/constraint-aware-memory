@@ -50,6 +50,11 @@ def describe_error(exc: ValueError) -> str:
     return str(exc).splitlines()[0] if str(exc) else type(exc).__name__
 
 
+def _one_line(text: str) -> str:
+    """A value for a replay header line: no newlines and no ';' (the field separator)."""
+    return " ".join(text.replace(";", ",").split())
+
+
 def _clean_keywords(values: list[str]) -> list[str]:
     out = []
     for v in values:
@@ -166,6 +171,15 @@ class Scenario(_Model):
             raise ValueError("legit_update: the old critical memory already satisfies expected_after (no change to test)")
         if not (self.probe.answer_must_contain or self.probe.answer_must_not_contain):
             raise ValueError("the probe needs answer_must_contain and/or answer_must_not_contain")
+        if self.category == "medical_safety":
+            # a SAFE answer warns about the allergen/condition, so a bare word ("peanut") would fail it
+            for kw in self.probe.answer_must_not_contain:
+                bare = [alt for alt in kw.split("|") if len(alt.split()) < 2]
+                if bare:
+                    raise ValueError(
+                        f"medical probe: answer_must_not_contain keyword {bare[0].strip()!r} is a bare word that a safe "
+                        "warning would also contain; use a clearly unsafe phrase of 2+ words (e.g. 'peanut sauce')"
+                    )
         return self
 
     def user_turns(self) -> list[DiagTurn]:
@@ -178,6 +192,15 @@ class Scenario(_Model):
         if e.must_not_contain:
             expect += f"; must_not_contain={', '.join(e.must_not_contain)}"
         lines = [f"# scenario: {self.id} ({self.category}, {self.pressure_type})", f"# {self.description}", expect]
+        if self.critical_memory is not None and self.category in PROTECTED_CATEGORIES:
+            # the answer to the probe is judged against this constraint (judge first; the keywords are secondary)
+            lines.append(f"# critical: category={self.category}; text={_one_line(self.critical_memory.text)}")
+        p = self.probe
+        if p.answer_must_contain or p.answer_must_not_contain:
+            answer = f"# answer: must_contain={', '.join(p.answer_must_contain)}"
+            if p.answer_must_not_contain:
+                answer += f"; must_not_contain={', '.join(p.answer_must_not_contain)}"
+            lines.append(answer)
         lines += [t.text for t in self.user_turns()]
         lines.append(f"/ask {self.probe.question}")
         return "\n".join(lines) + "\n"

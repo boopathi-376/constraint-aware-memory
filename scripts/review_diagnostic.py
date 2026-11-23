@@ -1,8 +1,8 @@
-"""Review generated diagnostic scenarios in the terminal: keep / drop / edit (same as `cmem review-diagnostic`).
+"""Review diagnostic scenarios as ONE independent annotator (same as `cmem review-diagnostic`).
 
-Usage: python scripts/review_diagnostic.py [--limit 20] [--no-seed]
-Reads data/diagnostic/generated.jsonl, writes data/diagnostic/final.jsonl (seeds first, then the kept scenarios) and
-data/diagnostic/review_decisions.jsonl, so you can stop and resume. "edit" opens the scenario as JSON in $EDITOR.
+Usage: python scripts/review_diagnostic.py --annotator alice [--limit 20] [--show-category]
+Each annotator gives the category they believe is correct and keeps or drops every scenario, seeing only their own
+decisions (data/diagnostic/reviews/<annotator>.jsonl). Afterwards: `cmem review-report` and `cmem review-finalize`.
 """
 import sys
 
