@@ -1,18 +1,40 @@
+
+# Python environments
 .venv/
 venv/
 env/
+
+# Python cache and build
 __pycache__/
 *.py[cod]
 *.egg-info/
 build/
 dist/
+
+# Testing and tooling
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
 .ipynb_checkpoints/
+
+# Local databases
 data/*.sqlite
 data/*.sqlite-*
+
+# Model weights and downloaded models
 models/
-outputs/
+*.gguf
+*.safetensors
+*.onnx
+
+# Generated outputs (keep selected evidence)
+outputs/*
+!outputs/.gitkeep
+
+# Environment secrets
 .env
+.env.*
+
+# IDE
 .vscode/
+.idea/
