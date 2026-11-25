@@ -439,7 +439,8 @@ def test_a_failed_judge_call_is_unjudged_not_incorrect(tmp_path, locomo_file):
 def test_confirmation_can_abort_before_anything_runs(tmp_path, locomo_file):
     seen = []
     out, llm = run_qa(tmp_path / "o", load_locomo(locomo_file), arms=["off"], confirm=lambda est: seen.append(est) or False)
-    assert out["aborted"] is True and out["executed"] == 0 and llm.calls == []
+    assert out["aborted"] is True and out["executed"] == 0
+    assert len(llm.calls) == 1 and "fact extractor" in llm.calls[0]["system"]  # only the call-time measurement for the runtime estimate
     assert not (tmp_path / "o" / "results.jsonl").exists()
     assert seen[0]["items"] == 2 and seen[0]["lower"] > 0
 

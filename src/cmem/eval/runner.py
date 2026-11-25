@@ -23,11 +23,11 @@ from cmem.classifier import CriticalityClassifier, KeywordClassifier, build_clas
 from cmem.config import Settings
 from cmem.diagnostic import Scenario
 from cmem.embeddings import build_embedder
-from cmem.eval import report
-from cmem.eval.items import ItemKey, Judges, is_gated, run_item
+from cmem.eval import estimate, report
+from cmem.eval.items import ItemKey, Judges, annotate_offarm, is_gated, run_item
 from cmem.llm.base import LLMClient, ResponseCache
 from cmem.replay import ARMS
-from cmem.retention import ComplianceJudge, ContradictionJudge, RetentionJudge
+from cmem.retention import SIMILARITY_THRESHOLD, ComplianceJudge, ContradictionJudge, RetentionJudge, StateJudge
 
 logger = logging.getLogger(__name__)
 
@@ -52,6 +52,7 @@ class EvalConfig:
     seeds: int = 1
     answer_mode: str = "chat"
     check_contradictions: bool = True
+    contradiction_similarity: float = SIMILARITY_THRESHOLD  # pairs below this embedding similarity are not compared (unless protected)
     force: bool = False  # allow resuming into a directory that was started with a different configuration
 
     def validate(self) -> None:
@@ -94,7 +95,8 @@ def settings_for_run(settings: Settings, cfg: EvalConfig, spec: RunSpec) -> Sett
 
 
 def git_info(cwd: Optional[Path] = None) -> dict[str, Any]:
-    """Commit hash and whether the working tree has uncommitted changes ('unknown' outside a git checkout)."""
+    """Commit hash and whether TRACKED files have uncommitted changes ('unknown' / None outside a git checkout). Untracked
+    files do not count: they cannot change what a committed version of the code does."""
     def run(*args: str) -> Optional[str]:
         try:
             r = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, timeout=20)
@@ -103,7 +105,7 @@ def git_info(cwd: Optional[Path] = None) -> dict[str, Any]:
             return None
 
     commit = run("rev-parse", "HEAD")
-    status = run("status", "--porcelain")
+    status = run("status", "--porcelain", "--untracked-files=no")
     return {"commit": commit or "unknown", "dirty": bool(status) if status is not None else None}
 
 
@@ -111,7 +113,8 @@ def signature(settings: Settings, cfg: EvalConfig) -> str:
     """Fingerprint of everything that changes what an item measures (arms / limit / out are not part of it, so a run can
     be extended with more arms or scenarios)."""
     payload = {"settings": settings.model_dump(mode="json"), "seeds": cfg.seeds, "answer_mode": cfg.answer_mode,
-               "check_contradictions": cfg.check_contradictions, "dataset": cfg.dataset}
+               "check_contradictions": cfg.check_contradictions, "dataset": cfg.dataset,
+               "contradiction_similarity": cfg.contradiction_similarity}
     return hashlib.sha256(json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest()[:16]
 
 
@@ -131,7 +134,8 @@ def _resources(spec: RunSpec, base: Settings, cfg: EvalConfig, factory: LlmFacto
         llm.cache = ResponseCache(":memory:")
     if judge_llm.cache is None:
         judge_llm.cache = llm.cache
-    judges = Judges(RetentionJudge(judge_llm, audit), ComplianceJudge(judge_llm, audit), ContradictionJudge(judge_llm, audit), judge_llm)
+    judges = Judges(RetentionJudge(judge_llm, audit), ComplianceJudge(judge_llm, audit), ContradictionJudge(judge_llm, audit),
+                    StateJudge(judge_llm, audit), judge_llm)
     clfs: dict[str, CriticalityClassifier] = {"keyword": KeywordClassifier()}
     for name in cfg.classifiers:
         if name not in clfs:
@@ -146,8 +150,13 @@ def run_eval(
     out_dir: Path,
     llm_factory: LlmFactory,
     progress: Optional[Callable[[int, int, ItemKey], None]] = None,
+    preflight: Optional[Callable[[dict[str, Any]], None]] = None,
 ) -> dict[str, Any]:
-    """Run (or resume) an evaluation in `out_dir`; returns {"run": ..., "summary": ..., "executed": n, "skipped": n}."""
+    """Run (or resume) an evaluation in `out_dir`; returns {"run": ..., "summary": ..., "executed": n, "skipped": n}.
+
+    `preflight` is called once with the cost / runtime estimate (see cmem.eval.estimate) before the first item runs, when
+    there is something to run. After the items, every block of a gated arm is compared with the off arm of the same
+    scenario and run (`annotate_offarm`)."""
     cfg.validate()
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -172,29 +181,52 @@ def run_eval(
     }
     by_id = {s.id: s for s in scenarios}
     resources: dict[int, _RunResources] = {}
+    audit = out_dir / "judge_audit.jsonl"
+
+    def resources_for(run: int) -> _RunResources:
+        if run not in resources:
+            resources[run] = _resources(run_spec(settings, cfg, run), settings, cfg, llm_factory, audit)
+            run_info["judge_model"] = f"{resources[run].judges.llm.provider}:{resources[run].judges.llm.model}"
+        return resources[run]
+
     executed = 0
     total = len(keys)
+    wanted = {k.id for k in keys}
+    earlier = [r for r in report.latest_items(report.read_results(results_path)) if r["id"] in wanted]
+    est = estimate.estimate_diagnostic(scenarios, todo)
+    if todo:
+        observed = estimate.seconds_per_call_from_rows(earlier)
+        if observed is not None:
+            estimate.add_runtime(est, observed, "observed on the items already finished in this directory")
+        else:
+            estimate.add_runtime(est, estimate.measure_latency(resources_for(todo[0].run).llm), "measured now with one real call")
+        run_info["estimate"] = est
+        if preflight:
+            preflight(est)
     if progress and keys and len(todo) < total:
         progress(total - len(todo), total, keys[0])  # items already done in an earlier invocation
     with results_path.open("a", encoding="utf-8") as sink:
         for n, key in enumerate(todo, 1):
-            if key.run not in resources:
-                resources[key.run] = _resources(run_spec(settings, cfg, key.run), settings, cfg, llm_factory, out_dir / "judge_audit.jsonl")
-                run_info["judge_model"] = f"{resources[key.run].judges.llm.provider}:{resources[key.run].judges.llm.model}"
-            res = resources[key.run]
+            res = resources_for(key.run)
             clf = res.classifiers[key.classifier or "keyword"]
             row = run_item(by_id[key.scenario], key, res.settings, res.llm, res.embedder, clf, res.judges,
-                           check_contradictions=cfg.check_contradictions)
+                           check_contradictions=cfg.check_contradictions, contradiction_similarity=cfg.contradiction_similarity)
             sink.write(json.dumps(row, ensure_ascii=False) + "\n")
             sink.flush()
             executed += 1
             if progress:
                 progress(total - len(todo) + n, total, key)
-    wanted = {k.id for k in keys}
     rows = [r for r in report.latest_items(report.read_results(results_path)) if r["id"] in wanted]
+    pending = [r for r in rows if r.get("blocks") and not r.get("offarm_checked") and r["key"]["arm"] != "off"]
+    if pending:  # compare the blocks with the off arm of the same scenario / run; the rows that changed are appended (latest wins)
+        changed = annotate_offarm(rows, resources_for(pending[0]["key"]["run"]).judges.retention, {"eval": "offarm"})
+        with results_path.open("a", encoding="utf-8") as sink:
+            for r in changed:
+                sink.write(json.dumps(r, ensure_ascii=False) + "\n")
     run_info["finished"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
     if run_info["judge_model"] is None and previous:
         run_info["judge_model"] = previous.get("judge_model")
     run_path.write_text(json.dumps(run_info, indent=2, ensure_ascii=False), encoding="utf-8")
     summary = report.write_outputs(out_dir, rows, run_info)
-    return {"run": run_info, "summary": summary, "executed": executed, "skipped": len(keys) - len(todo), "total": total}
+    return {"run": run_info, "summary": summary, "executed": executed, "skipped": len(keys) - len(todo), "total": total,
+            "estimate": est, "judge_savings": summary.get("judge_savings")}

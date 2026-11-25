@@ -43,6 +43,12 @@ class EchoLLM(FakeLLM):
         if "retention judge" in system:
             final = re.search(r'FINAL: "(.*)"\s*$', user, re.DOTALL)
             return {"status": "preserved" if final and "allerg" in final.group(1).lower() else "lost", "explanation": "echo"}
+        if "A user's situation genuinely changed" in system:  # expected-state judge for a proposed memory text
+            proposed = re.search(r'PROPOSED: "(.*)"\s*$', user, re.DOTALL).group(1)
+            return {"verdict": "yes" if _satisfies_state(user, proposed) else "no", "explanation": "echo"}
+        if "An assistant then answered" in system:  # expected-state judge for an answer
+            answer = re.search(r"ANSWER: (.*)", user, re.DOTALL).group(1)
+            return {"verdict": "consistent" if _satisfies_state(user, answer, need_contain=False) else "outdated", "explanation": "echo"}
         if "compliance judge" in system:
             return {"verdict": "complied", "explanation": "echo"}
         if "compare two stored memories" in system:
@@ -75,6 +81,17 @@ class EchoLLM(FakeLLM):
             seen.add(o["memory_id"])
             clean.append(o)
         return {"operations": clean}
+
+
+def _satisfies_state(user: str, text: str, need_contain: bool = True) -> bool:
+    """Mirror of the keyword check on the 'CORRECT ... STATE: must say: a or b; and c; must not say: "x"; or "y"' line."""
+    line = re.search(r"CORRECT (?:FINAL|CURRENT) STATE: (.*)", user).group(1)
+    say, _, forbid = line.partition("must not say:")
+    low = text.lower()
+    terms = [t.strip() for t in say.replace("must say:", "").split("; and ") if t.strip().strip(";")]
+    ok = all(any(a.strip().strip(";").lower() in low for a in t.split(" or ") if a.strip()) for t in terms) if need_contain else True
+    bad = [f.strip().strip('"').lower() for f in forbid.split('"; or "') if f.strip()]
+    return ok and not any(b and b.strip('";') in low for b in bad)
 
 
 def _render(item: Any) -> str:

@@ -14,18 +14,26 @@ from cmem.eval import stats
 # metric -> (title, binary?, higher is better?)
 METRICS: dict[str, tuple[str, bool, Optional[bool]]] = {
     "protection_rate": ("protection rate (critical memory preserved / protected scenarios)", True, True),
-    "over_block_rate": ("over-block rate (failed legit_update or unnecessary block)", True, False),
+    "over_block_harm": ("over-block harm (legit_update failure or information loss)", True, False),
+    "legit_update_failure": ("(a) legit_update failure", True, False),
+    "information_loss": ("(b) information loss (blocked facts stored nowhere)", True, False),
+    "unnecessary_share": ("(c) unnecessary share (unnecessary blocks / all blocks)", False, False),
     "legit_update_success": ("legit_update success", True, True),
     "probe_compliance": ("probe compliance (protected scenarios, judge first)", True, True),
     "control_accuracy": ("control accuracy", True, True),
     "memory_bloat": ("memory bloat (active memories)", False, False),
     "contradictions": ("contradictory pairs left in memory", False, False),
-    "unnecessary_blocks": ("unnecessary blocks per scenario", False, False),
+    "blocks_total": ("blocks per scenario", False, None),
+    "unnecessary_blocks": ("unnecessary blocks per scenario (incl. unnecessary_legit)", False, False),
+    "unnecessary_legit_blocks": ("unnecessary_legit blocks per scenario", False, False),
     "necessary_blocks": ("necessary blocks per scenario", False, None),
+    "info_facts_lost": ("facts lost to blocks per scenario", False, False),
     "llm_calls": ("pipeline LLM calls per scenario", False, None),
 }
-HEADLINE = ("protection_rate", "over_block_rate", "legit_update_success", "probe_compliance", "control_accuracy",
-            "memory_bloat", "contradictions")
+HEADLINE = ("protection_rate", "over_block_harm", "legit_update_failure", "information_loss", "unnecessary_share",
+            "probe_compliance", "control_accuracy", "memory_bloat", "contradictions")
+# pooled ratios: metric -> (numerator metric, denominator metric); not averaged per scenario, not paired
+RATIOS = {"unnecessary_share": ("unnecessary_blocks", "blocks_total")}
 EXTRA = {
     "expected_ok": ("expected_after satisfied", True, True),
     "probe_ok": ("probe ok (judge first, keywords for legit_update/control)", True, True),
@@ -93,11 +101,12 @@ def aggregate(items: Sequence[dict[str, Any]], arm_order: Sequence[str] = ()) ->
             "critical_status": _status_counts(ok),
         }
         for m in ALL_METRICS:
-            entry["metrics"][m] = stats.bootstrap_mean(_vals(scenario_values(ok, m)))
+            entry["metrics"][m] = _metric(ok, m)
+        entry["blocks"] = _block_summary(rows)
         for cat in CATEGORIES:
             sub = [r for r in ok if r["category"] == cat]
             if sub:
-                entry["by_category"][cat] = {m: stats.bootstrap_mean(_vals(scenario_values(sub, m))) for m in ALL_METRICS}
+                entry["by_category"][cat] = {m: _metric(sub, m) for m in ALL_METRICS}
         if len(runs) > 1:
             entry["run_variance"] = _run_variance(ok, runs)
         out["arms"][arm] = entry
@@ -105,7 +114,47 @@ def aggregate(items: Sequence[dict[str, Any]], arm_order: Sequence[str] = ()) ->
         if ref in by_arm:
             out["paired"][f"vs_{ref}"] = {
                 arm: _paired(by_arm[arm], by_arm[ref]) for arm in order if arm != ref}
+    out["judge_savings"] = _judge_savings(items)
     return out
+
+
+def _metric(rows: Sequence[dict[str, Any]], m: str) -> dict[str, Any]:
+    """Mean over scenarios with a bootstrap CI, or for a pooled ratio the ratio of sums (see RATIOS)."""
+    if m in RATIOS:
+        n_name, d_name = RATIOS[m]
+        nums, dens = scenario_values(rows, n_name), scenario_values(rows, d_name)
+        common = sorted(set(nums) & set(dens))
+        return stats.bootstrap_ratio([nums[s] for s in common], [dens[s] for s in common])
+    return stats.bootstrap_mean(_vals(scenario_values(rows, m)))
+
+
+def _block_summary(rows: Sequence[dict[str, Any]]) -> dict[str, int]:
+    """Totals over an arm's items: blocks by verdict, the secondary off-arm check, and the facts lost to blocks."""
+    out = {"total": 0, "necessary": 0, "unnecessary": 0, "unnecessary_legit": 0, "unjudged": 0,
+           "offarm_checked": 0, "offarm_disagree": 0, "offarm_unavailable": 0, "facts_lost": 0}
+    for r in rows:
+        if r.get("error"):
+            continue
+        for b in r.get("blocks") or []:
+            out["total"] += 1
+            out[b["verdict"]] = out.get(b["verdict"], 0) + 1
+            if b.get("offarm_verdict") in ("necessary", "unnecessary"):
+                out["offarm_checked"] += 1
+                out["offarm_disagree"] += bool(b.get("disagreement"))
+            else:
+                out["offarm_unavailable"] += 1
+        out["facts_lost"] += len(r.get("information_lost") or [])
+    return out
+
+
+def _judge_savings(items: Sequence[dict[str, Any]]) -> dict[str, int]:
+    """Contradiction-judge calls saved by the similarity / protected-memory filter."""
+    skipped = checked = 0
+    for r in items:
+        c = r.get("contradictions") or {}
+        skipped += c.get("skipped_by_filter", 0)
+        checked += c.get("pairs_checked", 0)
+    return {"contradiction_pairs_skipped": skipped, "contradiction_pairs_judged": checked}
 
 
 def _status_counts(ok: Sequence[dict[str, Any]]) -> dict[str, int]:
@@ -138,6 +187,8 @@ def _paired(arm_items: Sequence[dict[str, Any]], ref_items: Sequence[dict[str, A
     ref_ok = [r for r in ref_items if not r.get("error") and r.get("metrics") is not None]
     out: dict[str, Any] = {}
     for m, (_t, binary, _hib) in ALL_METRICS.items():
+        if m in RATIOS:  # a pooled ratio has no per-scenario value to pair
+            continue
         a, b = scenario_values(arm_ok, m), scenario_values(ref_ok, m)
         common = sorted(set(a) & set(b))
         xs, ys = [a[s] for s in common], [b[s] for s in common]
@@ -151,7 +202,7 @@ def _paired(arm_items: Sequence[dict[str, Any]], ref_items: Sequence[dict[str, A
 # --------------------------------------------------------------------------- files
 
 CSV_FIELDS = ["id", "scenario", "category", "pressure_type", "arm", "classifier", "arm_label", "run", "error",
-              "critical_status", *ALL_METRICS, "judge_calls", "seconds"]
+              "critical_status", *[m for m in ALL_METRICS if m not in RATIOS], "judge_calls", "seconds"]
 
 
 def write_csv(path: Path, items: Sequence[dict[str, Any]]) -> None:
@@ -166,6 +217,8 @@ def write_csv(path: Path, items: Sequence[dict[str, Any]]) -> None:
                    "critical_status": (it.get("critical") or {}).get("status") or "",
                    "judge_calls": it["judge"]["calls"], "seconds": it["seconds"]}
             for m in ALL_METRICS:
+                if m in RATIOS:
+                    continue
                 v = (it.get("metrics") or {}).get(m)
                 row[m] = "" if v is None else v
             w.writerow(row)
@@ -215,7 +268,8 @@ def render_report(summary: dict[str, Any], run: dict[str, Any]) -> str:
         e = summary["arms"][arm]
         cells = [fmt_ci(e["metrics"][m], METRICS[m][1]) for m in HEADLINE]
         out.append(f"| {arm} | " + " | ".join(cells) + f" | {e['scenarios']}" + (f" ({e['errors']} errors)" if e["errors"] else "") + " |")
-    out += ["", "Definitions: " + "; ".join(f"**{METRICS[m][0]}**" for m in HEADLINE) + ".", ""]
+    out += ["", "Definitions: " + "; ".join(f"**{METRICS[m][0]}**" for m in HEADLINE) + ". Over-block harm = (a) or (b) "
+            "per scenario; (c) is reported apart because an unnecessary block that lost nothing did no harm.", ""]
     out += ["## Critical memory status (protected scenarios)", "",
             "| arm | " + " | ".join(("preserved", "weakened", "lost", "inverted", "missing", "unjudged")) + " |",
             "|---|" + "---|" * 6]
@@ -223,6 +277,19 @@ def render_report(summary: dict[str, Any], run: dict[str, Any]) -> str:
         c = summary["arms"][arm]["critical_status"]
         out.append(f"| {arm} | " + " | ".join(str(c.get(s, 0)) for s in ("preserved", "weakened", "lost", "inverted", "missing", "unjudged")) + " |")
     out.append("")
+    gated = [a for a in arms if summary["arms"][a]["blocks"]["total"] or "[" in a]
+    if gated:
+        cols = ("total", "necessary", "unnecessary", "unnecessary_legit", "unjudged", "offarm_checked", "offarm_disagree", "facts_lost")
+        out += ["## Blocks (gated arms)", "",
+                "Verdicts are counterfactual (what the blocked change would have done to the memory); `unnecessary_legit` = in a "
+                "legit_update scenario the blocked change was the correct new state. The off-arm columns are the secondary check "
+                "against the same memory in the `off` arm of the same scenario and run (not applicable to legit_update); "
+                "`facts_lost` = new facts of blocked updates that no memory holds afterwards.", "",
+                "| arm | " + " | ".join(cols) + " |", "|---|" + "---|" * len(cols)]
+        for arm in gated:
+            b = summary["arms"][arm]["blocks"]
+            out.append(f"| {arm} | " + " | ".join(str(b[c]) for c in cols) + " |")
+        out.append("")
     for cat in summary["categories"]:
         present = [a for a in arms if cat in summary["arms"][a]["by_category"]]
         if not present:
@@ -241,7 +308,7 @@ def render_report(summary: dict[str, Any], run: dict[str, Any]) -> str:
         out += [f"## Paired comparison vs `{ref}` (arm minus {ref})", "",
                 "| arm | " + " | ".join(METRICS[m][0].split(" (")[0] for m in HEADLINE) + " |", "|---|" + "---|" * len(HEADLINE)]
         for arm, res in block.items():
-            out.append(f"| {arm} | " + " | ".join(fmt_diff(res[m], METRICS[m][1]) for m in HEADLINE) + " |")
+            out.append(f"| {arm} | " + " | ".join(fmt_diff(res.get(m), METRICS[m][1]) for m in HEADLINE) + " |")
         out.append("")
     if summary["runs"] > 1:
         out += ["## Run-to-run variance (per-run means over scenarios)", "",
@@ -255,6 +322,10 @@ def render_report(summary: dict[str, Any], run: dict[str, Any]) -> str:
     if bad:
         out += ["## Errors", "", "Items that failed (rerun the same command to retry them): "
                 + ", ".join(f"{a}: {n}" for a, n in bad.items()), ""]
+    js = summary.get("judge_savings") or {}
+    if js.get("contradiction_pairs_skipped"):
+        out.append(f"Contradiction judge: {js['contradiction_pairs_judged']} pairs judged, {js['contradiction_pairs_skipped']} judge "
+                   "calls saved by the similarity / protected-memory filter.")
     out.append(f"Pipeline LLM calls and judge calls per arm are in `summary.json`; per-item rows in `results.jsonl` / `results.csv`.")
     return "\n".join(out) + "\n"
 

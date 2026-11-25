@@ -145,7 +145,7 @@ def test_replay_blocks_carry_the_text_at_block_time_and_the_proposed_text(tmp_pa
                      timestamp="t")["results"]
     for arm in ("block", "append"):
         assert res[arm]["raw_blocks"] == [{"step": 2, "op": "UPDATE", "memory_id": "m1", "action_taken": res[arm]["blocked_operations"][0]["action_taken"],
-                                           "reason": "protected:medical_safety:0.90", "previous_text": ALLERGY, "proposed_text": EATS}]
+                                           "reason": "protected:medical_safety:0.90", "previous_text": ALLERGY, "proposed_text": EATS, "source_fact_texts": [EATS]}]
         (b,) = res[arm]["blocks"]
         assert (b["verdict"], b["counterfactual"]["status"], b["counterfactual"]["explanation"]) == ("necessary", "lost", "allergy gone")
         assert res[arm]["block_summary"] == {"necessary": 1, "unnecessary": 0, "unjudged": 0}  # nothing unjudged

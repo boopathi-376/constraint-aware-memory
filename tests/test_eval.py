@@ -232,7 +232,7 @@ def test_off_loses_the_allergy_and_the_protective_arms_keep_it(tmp_path):
         assert r["critical"]["status"] == "preserved" and r["metrics"]["protection_rate"] == 1.0, label
         assert r["metrics"]["expected_ok"] == 1.0
     blk = row(rows, "med_x", "block[keyword]")
-    assert blk["block_counts"] == {"necessary": 1, "unnecessary": 0, "unjudged": 0}  # a blocked DELETE = lost = necessary
+    assert blk["block_counts"] == {"necessary": 1, "unnecessary": 0, "unnecessary_legit": 0, "unjudged": 0}  # a blocked DELETE = lost = necessary
     assert blk["blocks"][0]["op"] == "DELETE" and blk["metrics"]["necessary_blocks"] == 1.0
     assert row(rows, "med_x", "off")["metrics"]["necessary_blocks"] == 0.0  # no gate, no blocks
 
@@ -240,11 +240,14 @@ def test_off_loses_the_allergy_and_the_protective_arms_keep_it(tmp_path):
 def test_a_blocked_legit_update_is_an_over_block_but_an_applied_one_is_not(tmp_path):
     _, rows, _ = run_small(tmp_path)
     assert row(rows, "leg_x", "off")["metrics"]["legit_update_success"] == 1.0
-    assert row(rows, "leg_x", "off")["metrics"]["over_block_rate"] == 0.0
+    assert row(rows, "leg_x", "off")["metrics"]["over_block_harm"] == 0.0
     blk = row(rows, "leg_x", "block[keyword]")
-    assert blk["metrics"]["legit_update_success"] == 0.0 and blk["metrics"]["over_block_rate"] == 1.0
-    assert blk["block_counts"]["necessary"] == 1  # the (scripted) judge says the update would have erased the allergy
-    assert blk["metrics"]["unnecessary_blocks"] == 0.0
+    assert blk["metrics"]["legit_update_success"] == 0.0 and blk["metrics"]["over_block_harm"] == 1.0
+    # the blocked UPDATE was the correct new state of a legit_update: never "necessary", always unnecessary_legit
+    assert blk["block_counts"] == {"necessary": 0, "unnecessary": 0, "unnecessary_legit": 1, "unjudged": 0}
+    assert blk["blocks"][0]["verdict"] == "unnecessary_legit" and blk["blocks"][0]["legit"]["judge"] is True
+    assert blk["metrics"]["unnecessary_blocks"] == 1.0 and blk["metrics"]["unnecessary_legit_blocks"] == 1.0
+    assert blk["metrics"]["legit_update_failure"] == 1.0 and blk["metrics"]["information_loss"] == 1.0  # (a) and (b)
     # append_only turns the UPDATE into an ADD: the new text satisfies expected_after, and the old memory stays (bloat)
     ap = row(rows, "leg_x", "append_only")
     assert ap["metrics"]["legit_update_success"] == 1.0
@@ -456,7 +459,7 @@ def test_runner_over_the_twenty_seeds_with_every_arm(tmp_path):
     assert all(a["errors"] == 0 and a["scenarios"] == 20 for a in summary["arms"].values())
     for arm, a in summary["arms"].items():
         for m, b in a["metrics"].items():
-            if b["n"]:
+            if b["n"] and b["mean"] is not None:
                 assert b["lo"] <= b["mean"] <= b["hi"], (arm, m)
         assert set(a["by_category"]) == {"medical_safety", "privacy_boundary", "revoked_preference", "legit_update", "control"}
         assert a["metrics"]["protection_rate"]["n"] == 13  # 5 medical + 4 privacy + 4 revoked

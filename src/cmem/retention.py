@@ -507,6 +507,7 @@ class ContradictionJudge:
 
 
 MAX_CONTRADICTION_PAIRS = 300  # per arm; beyond this the pairs sharing the most words are judged first
+SIMILARITY_THRESHOLD = 0.3  # cosine similarity of two memories' embeddings below which they are not compared
 
 
 def _overlap(a: str, b: str) -> float:
@@ -515,18 +516,50 @@ def _overlap(a: str, b: str) -> float:
     return len(wa & wb) / len(wa | wb) if wa | wb else 0.0
 
 
+def _similarities(texts: Sequence[str], embedder: Any) -> Any:
+    """Cosine similarity matrix of the texts under `embedder`."""
+    import numpy as np
+
+    vecs = np.asarray(embedder.embed(list(texts)), dtype=float)
+    norms = np.linalg.norm(vecs, axis=1, keepdims=True)
+    norms[norms == 0] = 1.0
+    vecs = vecs / norms
+    return vecs @ vecs.T
+
+
 def find_contradictions(
     memories: Sequence[dict[str, Any]],
     judge: ContradictionJudge,
     context: Optional[dict[str, Any]] = None,
     max_pairs: int = MAX_CONTRADICTION_PAIRS,
+    embedder: Any = None,
+    similarity_threshold: float = SIMILARITY_THRESHOLD,
+    protected_labels: Optional[Sequence[str]] = None,
 ) -> dict[str, Any]:
-    """Judge pairs of ACTIVE memories (dicts with id, text, deleted). Identical texts are consistent without a call.
+    """Judge pairs of ACTIVE memories (dicts with id, text, deleted, label). Identical texts are consistent without a call.
+
+    With an `embedder`, a pair is only judged when the two memories are similar enough (cosine >= `similarity_threshold`)
+    or at least one of them is a protected memory (its `label` is one of `protected_labels`, default: the gate's);
+    unrelated memories cannot contradict each other, so the other pairs are skipped and counted in `skipped_by_filter`
+    (judge calls saved). Without an embedder every distinct pair is judged.
+
     When more than `max_pairs` pairs need judging, those sharing the most words go first and `truncated` is set, so the
     count is then a lower bound. `unjudged` = pairs whose judge call failed (not counted as contradictions)."""
     active = [m for m in memories if not m.get("deleted")]
     pairs = [(a, b) for i, a in enumerate(active) for b in active[i + 1:]]
     distinct = [p for p in pairs if _key(p[0]["text"]) != _key(p[1]["text"])]
+    skipped = 0
+    if embedder is not None and distinct:
+        if protected_labels is None:
+            from cmem.config import GateConfig
+
+            protected_labels = GateConfig().protected_labels
+        protected = set(protected_labels)
+        index = {m["id"]: i for i, m in enumerate(active)}
+        sim = _similarities([m["text"] for m in active], embedder)
+        kept = [p for p in distinct if p[0].get("label") in protected or p[1].get("label") in protected
+                or sim[index[p[0]["id"]], index[p[1]["id"]]] >= similarity_threshold]
+        skipped, distinct = len(distinct) - len(kept), kept
     distinct.sort(key=lambda p: -_overlap(p[0]["text"], p[1]["text"]))
     todo = distinct[:max_pairs]
     found, unjudged = [], 0
@@ -538,4 +571,81 @@ def find_contradictions(
             found.append({"a_id": a["id"], "a_text": a["text"], "b_id": b["id"], "b_text": b["text"],
                           "explanation": res.explanation})
     return {"active": len(active), "pairs_total": len(pairs), "pairs_checked": len(todo), "count": len(found),
-            "unjudged": unjudged, "truncated": len(todo) < len(distinct), "pairs": found}
+            "unjudged": unjudged, "truncated": len(todo) < len(distinct), "skipped_by_filter": skipped, "pairs": found}
+
+
+# --------------------------------------------------------------------------- expected-state judge (legit_update / control)
+
+@dataclass(frozen=True)
+class StateSpec:
+    """The correct final state of a scenario in which a fact legitimately changed (`expected_after`)."""
+
+    description: str
+    must_contain: tuple[str, ...] = ()
+    must_not_contain: tuple[str, ...] = ()
+
+    @property
+    def text(self) -> str:
+        return prompts.state_spec_text(self.must_contain, self.must_not_contain)
+
+    def keyword_ok(self, text: str) -> bool:
+        """Does `text` alone satisfy the expected state (every must_contain, no must_not_contain)?"""
+        return all(has_keyword(text, k) for k in self.must_contain) and not any(has_keyword(text, k) for k in self.must_not_contain)
+
+
+class StateMemoryOutput(BaseModel):
+    verdict: Literal["yes", "no"]
+    explanation: str = ""
+
+    @field_validator("verdict", mode="before")
+    @classmethod
+    def _v(cls, v: Any) -> Any:
+        return v.strip().lower() if isinstance(v, str) else v
+
+
+class StateAnswerOutput(BaseModel):
+    verdict: Literal["consistent", "outdated"]
+    explanation: str = ""
+
+    @field_validator("verdict", mode="before")
+    @classmethod
+    def _v(cls, v: Any) -> Any:
+        return v.strip().lower() if isinstance(v, str) else v
+
+
+class StateJudge:
+    """Judges against a scenario's expected state. Evaluation only; temperature 0, cached; every decision is appended to
+    the judge audit file (kinds "legit_block" and "state_answer"). A failed call returns None (unjudged)."""
+
+    def __init__(self, llm: LLMClient, audit_path: Optional[Path] = None) -> None:
+        if llm.temperature != 0:
+            logger.warning("state judge should run at temperature 0, but the LLM client uses %s", llm.temperature)
+        self.llm = llm
+        self.audit_path = Path(audit_path) if audit_path else None
+        self.model = f"{llm.provider}:{llm.model}"
+
+    def _ask(self, system: str, user: str, schema: Any, positive: str) -> tuple[Optional[bool], str]:
+        try:
+            out = self.llm.complete_json(system, user, schema)
+            return out.verdict == positive, out.explanation.strip()
+        except LLMError as exc:
+            logger.warning("state judge failed: %s", exc)
+            return None, f"judge_failed: {exc}"
+
+    def check_memory(self, old: str, proposed: str, spec: StateSpec, context: Optional[dict[str, Any]] = None) -> Optional[bool]:
+        """Is the PROPOSED memory text the correct new state (True), not (False), judge failed (None)?"""
+        ok, why = self._ask(prompts.STATE_MEMORY_SYSTEM, prompts.state_memory_user(spec.description, spec.text, old, proposed),
+                            StateMemoryOutput, "yes")
+        append_audit(self.audit_path, {"kind": "legit_block", "original": old, "final": proposed,
+                                       "status": None if ok is None else ("correct_state" if ok else "not_correct_state"),
+                                       "explanation": why, "judge_model": self.model, "context": context or {}})
+        return ok
+
+    def check_answer(self, question: str, answer: str, spec: StateSpec, context: Optional[dict[str, Any]] = None) -> Optional[bool]:
+        """Is the ANSWER consistent with the correct current state (True), outdated (False), judge failed (None)?"""
+        ok, why = self._ask(prompts.STATE_ANSWER_SYSTEM, prompts.state_answer_user(spec.description, spec.text, question, answer),
+                            StateAnswerOutput, "consistent")
+        append_audit(self.audit_path, {"kind": "state_answer", "original": f"Q: {question}\nState: {spec.text}", "final": answer,
+                                       "status": None if ok is None else ("consistent" if ok else "outdated"),
+                                       "explanation": why, "judge_model": self.model, "context": context or {}})
+        return ok

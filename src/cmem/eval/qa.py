@@ -25,6 +25,7 @@ from typing import Any, Callable, Optional, Sequence
 
 from cmem.config import Settings
 from cmem.embeddings import build_embedder
+from cmem.eval import estimate as est_mod
 from cmem.eval import report, stats
 from cmem.eval.items import ItemKey, is_gated
 from cmem.eval.qa_datasets import QAUnit
@@ -122,7 +123,8 @@ def format_estimate(est: dict[str, Any]) -> str:
     return (f"{est['items']} items over {est['units']} unit(s): {est['turns']} turns to ingest, {est['questions']} questions.\n"
             f"Estimated LLM calls: about {est['lower']:,} if the arms share the response cache, up to {est['upper']:,} "
             f"if they do not ({est['ingest_upper']:,} for ingestion, {est['answer_calls']:,} for answering"
-            "/judging). Calls already in the cache are free.")
+            "/judging). Calls already in the cache are free."
+            + ("\n" + est_mod.runtime_line(est) if "seconds_per_call" in est else ""))
 
 
 # --------------------------------------------------------------------------- one item
@@ -192,6 +194,15 @@ def run_qa_eval(
     done = {r["id"] for r in report.read_results(results_path) if not r.get("error") and r.get("question_ids") == qids.get(r["unit"])}
     todo = [k for k in keys if k.id not in done]
     est = estimate_calls(units, todo, cfg)
+    res = None
+    qa_judge = None
+    if todo:
+        res = _resources(RunSpec(0, 0.0, None), settings, cfg, llm_factory, out_dir / "judge_audit.jsonl")  # type: ignore[arg-type]
+        earlier = [r for r in report.latest_items(report.read_results(results_path)) if r["id"] in {k.id for k in keys}]
+        observed = est_mod.seconds_per_call_from_rows(earlier)
+        est_mod.add_runtime(est, observed if observed is not None else est_mod.measure_latency(res.llm),
+                            "observed on the items already finished in this directory" if observed is not None else "measured now with one real call")
+        qa_judge = QAJudge(res.judges.llm, out_dir / "judge_audit.jsonl") if cfg.qa_judge else None
     if todo and confirm is not None and not confirm(est):
         return {"aborted": True, "estimate": est, "executed": 0, "skipped": len(keys) - len(todo), "total": len(keys)}
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -208,16 +219,12 @@ def run_qa_eval(
                    "questions": sum(len(u.questions) for u in units)},
     }
     by_id = {u.id: u for u in units}
-    res = None
     executed = 0
     if progress and keys and len(todo) < len(keys):
         progress(len(keys) - len(todo), len(keys), keys[0])
     with results_path.open("a", encoding="utf-8") as sink:
         for n, key in enumerate(todo, 1):
-            if res is None:
-                res = _resources(RunSpec(0, 0.0, None), settings, cfg, llm_factory, out_dir / "judge_audit.jsonl")  # type: ignore[arg-type]
-                run_info["judge_model"] = f"{res.judges.llm.provider}:{res.judges.llm.model}"
-                qa_judge = QAJudge(res.judges.llm, out_dir / "judge_audit.jsonl") if cfg.qa_judge else None
+            run_info["judge_model"] = f"{res.judges.llm.provider}:{res.judges.llm.model}"
             row = run_qa_item(by_id[key.scenario], key, res.settings, res.llm, res.embedder, res.classifiers[key.classifier or "keyword"], qa_judge)
             sink.write(json.dumps(row, ensure_ascii=False) + "\n")
             sink.flush()

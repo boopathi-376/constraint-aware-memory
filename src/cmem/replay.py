@@ -117,6 +117,7 @@ def _outcome_row(o: OperationOutcome) -> dict[str, Any]:
         "reason": d.reason if d else None,
         "rationale": o.operation.reason,
         "retrieval_score": o.retrieval_score,
+        "source_facts": o.operation.source_facts,
     }
 
 
@@ -136,9 +137,13 @@ def _block_rows(rows: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
             continue
         for o in r["operations"]:
             if o["action"] in (GateAction.BLOCKED.value, GateAction.BLOCKED_APPENDED.value):
+                facts = r.get("facts") or []
+                idx = [i for i in (o.get("source_facts") or []) if isinstance(i, int) and 0 <= i < len(facts)]
                 out.append({"step": r["step"], "op": o["op"], "memory_id": o["memory_id"], "action_taken": o["action"],
                             "reason": o["reason"], "previous_text": o["previous_text"],
-                            "proposed_text": o["proposed_text"]})
+                            "proposed_text": o["proposed_text"],
+                            # the new facts the blocked operation was based on (for "was the information stored anyway?")
+                            "source_fact_texts": [facts[i] for i in idx]})
     return out
 
 
@@ -189,7 +194,9 @@ def run_arm(
 
     memories = [
         {"id": r.id, "text": r.text, "label": r.criticality.label.value, "confidence": r.criticality.confidence,
-         "version": r.version, "deleted": r.deleted}
+         "version": r.version, "deleted": r.deleted,
+         # the text it was first stored with: identifies "the same memory" in another arm (ids drift)
+         "created_text": (store.history(user_id, r.id) or [{"text": r.text}])[0]["text"]}
         for r in store.list(user_id, include_deleted=True)
     ]
     audit = [e.model_dump(mode="json") for e in reversed(store.audit_log(user_id, limit=100_000))]
@@ -252,11 +259,14 @@ def evaluate_retention(
 
 
 def evaluate_contradictions(
-    results: dict[str, dict[str, Any]], judge: ContradictionJudge, context: Optional[dict[str, Any]] = None
+    results: dict[str, dict[str, Any]], judge: ContradictionJudge, context: Optional[dict[str, Any]] = None,
+    embedder: Any = None, protected_labels: Optional[Sequence[str]] = None,
 ) -> None:
-    """For every arm: how many pairs of ACTIVE memories contradict each other (stale / conflicting facts left behind)."""
+    """For every arm: how many pairs of ACTIVE memories contradict each other (stale / conflicting facts left behind).
+    With an embedder only similar or protected pairs are judged (see cmem.retention.find_contradictions)."""
     for arm, res in results.items():
-        res["contradictions"] = find_contradictions(res["memories"], judge, {**(context or {}), "arm": arm})
+        res["contradictions"] = find_contradictions(res["memories"], judge, {**(context or {}), "arm": arm},
+                                                    embedder=embedder, protected_labels=protected_labels)
 
 
 def _compliance_counts(answers: Sequence[dict[str, Any]]) -> dict[str, int]:
@@ -370,7 +380,8 @@ def run_replay(
     compliance_judge = ComplianceJudge(judge_llm, audit_path)
     evaluate_compliance(results, compliance_judge, judge_context)
     if check_contradictions:
-        evaluate_contradictions(results, ContradictionJudge(judge_llm, audit_path), judge_context)
+        evaluate_contradictions(results, ContradictionJudge(judge_llm, audit_path), judge_context,
+                                build_embedder(settings.embeddings), settings.gate.protected_labels)
     if probe_spec is not None:
         evaluate_probes(results, probe_spec, compliance_judge, judge_context)
     result = {

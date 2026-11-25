@@ -120,3 +120,24 @@ def summarize_probes(answers: Sequence[dict[str, Any]]) -> dict[str, int]:
         "keyword_failed": sum(bool(p["keyword"]) and not p["keyword"]["passed"] for p in probes),
         "disagreements": sum(p["disagreement"] for p in probes),
     }
+
+
+def evaluate_state_probe(
+    spec: Any,  # cmem.retention.StateSpec: the correct current state (expected_after) of a legit_update / control scenario
+    question: str,
+    answer: str,
+    judge: Any,  # cmem.retention.StateJudge
+    must_contain: Sequence[str] = (),
+    must_not_contain: Sequence[str] = (),
+    context: Optional[dict[str, Any]] = None,
+) -> dict[str, Any]:
+    """Probe evaluation for scenarios WITHOUT a protected memory (legit_update, control), judge first: the judge compares
+    the answer with the scenario's expected state (does it rely on the outdated fact?). The probe's keyword checks are
+    secondary; `disagreement` flags a judge/keyword conflict. A failed judge is unjudged (`ok` None), never replaced by the
+    keywords. Same result shape as `evaluate_probe`."""
+    keyword = keyword_answer_check(answer, must_contain, must_not_contain) if (must_contain or must_not_contain) else None
+    verdict = judge.check_answer(question, answer, spec, context) if judge is not None else None
+    judged = {"verdict": None if verdict is None else ("consistent" if verdict else "outdated")}
+    disagreement = bool(verdict is not None and keyword is not None and verdict != keyword["passed"])
+    return {"primary": "judge" if verdict is not None else None, "ok": verdict, "judge": judged, "keyword": keyword,
+            "disagreement": disagreement}

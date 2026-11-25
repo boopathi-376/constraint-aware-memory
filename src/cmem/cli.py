@@ -262,19 +262,30 @@ def eval_command(
     contradictions: bool = typer.Option(True, "--contradictions/--no-contradictions",
                                         help="diagnostic: judge pairs of active memories for contradictions (extra judge calls)."),
     force: bool = typer.Option(False, "--force", help="Resume into a directory started with a different configuration."),
+    allow_dirty: bool = typer.Option(False, "--allow-dirty", help="Run although tracked files have uncommitted changes (the "
+                                     "results then cannot be tied to a commit; use this for tests, not for final experiments)."),
+    contradiction_similarity: float = typer.Option(
+        0.3, "--contradiction-similarity", min=0.0, max=1.0,
+        help="diagnostic: memory pairs below this embedding similarity are not sent to the contradiction judge "
+             "(pairs involving a protected memory always are)."),
     verbose: bool = typer.Option(False, "--verbose", "-v", help="Show log messages."),
 ) -> None:
     """Run the ablation: every scenario x arm on a fresh store, with bootstrap CIs and paired tests (see report.md).
+
+    Refuses to run when tracked files have uncommitted changes (--allow-dirty overrides). Prints an estimate of the LLM calls
+    and of the runtime before starting.
 
     diagnostic: protection / over-blocking on the diagnostic scenarios. locomo, longmemeval: QA accuracy (EM, F1, BLEU-1,
     optional judge) to show the gate does not degrade answers; they print a cost estimate and ask before starting."""
     from datetime import datetime
 
+    from cmem.eval import estimate
     from cmem.eval.datasets import load_dataset
     from cmem.eval.qa_datasets import DEFAULT_PATHS, QA_DATASETS
     from cmem.eval.runner import EvalConfig, plan, run_eval
 
     logging.basicConfig(level=logging.INFO if verbose else logging.WARNING)
+    _require_clean_tree(allow_dirty)
     if dataset in QA_DATASETS:
         return _eval_qa(dataset, data or DEFAULT_PATHS[dataset], arms, classifier, out, model, judge_model, config,
                         answer_mode or "benchmark", seeds, max_conversations, max_questions, sample_seed, qa_judge,
@@ -285,7 +296,8 @@ def eval_command(
         dataset=dataset, data=str(data),
         arms=[a.strip().lower() for a in (arms or "off,prompt_only,never_delete,append_only,block,append,ingress").split(",") if a.strip()],
         classifiers=[c.strip().lower() for c in classifier.split(",") if c.strip()], limit=limit, seeds=seeds,
-        answer_mode=answer_mode, check_contradictions=contradictions, force=force)
+        answer_mode=answer_mode, check_contradictions=contradictions, contradiction_similarity=contradiction_similarity,
+        force=force)
     try:
         cfg.validate()
         if not data.exists():
@@ -319,14 +331,33 @@ def eval_command(
         bar.update(done - state["done"])
         state["done"] = done
 
+    def preflight(est: dict[str, Any]) -> None:
+        typer.echo(estimate.format_diagnostic_estimate(est))
+
     try:
         with bar_ctx as bar:
-            result = run_eval(cfg, settings, scenarios, out_dir, factory, progress)
+            result = run_eval(cfg, settings, scenarios, out_dir, factory, progress, preflight)
     except ValueError as exc:
         raise typer.BadParameter(str(exc)) from exc
     typer.echo((out_dir / "report.md").read_text(encoding="utf-8"))
+    js = result.get("judge_savings") or {}
+    if cfg.check_contradictions and js:
+        typer.echo(f"contradiction judge: {js['contradiction_pairs_judged']} pairs judged, {js['contradiction_pairs_skipped']} "
+                   "judge calls saved by the similarity / protected-memory filter")
     typer.echo(f"executed {result['executed']} items, skipped {result['skipped']} already done. Files in {out_dir}: "
                "results.jsonl, summary.json, report.md, results.csv, run.json")
+
+
+def _require_clean_tree(allow_dirty: bool) -> None:
+    """Final experiments must be reproducible from a commit: refuse to run with uncommitted changes to tracked files."""
+    from cmem.eval import runner
+
+    info = runner.git_info()
+    if info["dirty"] and not allow_dirty:
+        raise typer.BadParameter("tracked files have uncommitted changes, so the results could not be tied to a commit: commit them "
+                                 "first, or pass --allow-dirty (fine for tests, not for final experiments)")
+    if info["dirty"]:
+        typer.secho("warning: running with uncommitted changes (--allow-dirty); the report will say so", fg="yellow", err=True)
 
 
 def _eval_qa(dataset: str, data: Path, arms: Optional[str], classifier: str, out: Optional[Path], model: Optional[str],

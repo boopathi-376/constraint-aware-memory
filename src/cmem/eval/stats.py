@@ -79,6 +79,28 @@ def bootstrap_mean(
     return {"n": n, "mean": mean, "lo": lo, "hi": hi}
 
 
+def bootstrap_ratio(
+    num: Sequence[Optional[float]], den: Sequence[Optional[float]], n_boot: int = N_BOOT, seed: int = SEED, alpha: float = ALPHA,
+) -> dict[str, Optional[float]]:
+    """Pooled ratio sum(num) / sum(den) over scenarios (e.g. unnecessary blocks / all blocks), with a bootstrap CI that
+    resamples scenarios. Scenarios with a None numerator or denominator are ignored; `den_total` is the pooled
+    denominator (None ratio when it is 0: nothing to take a share of)."""
+    pairs = [(float(a), float(b)) for a, b in zip(num, den) if a is not None and b is not None]
+    total = sum(b for _, b in pairs)
+    if not pairs or total == 0:
+        return {"n": len(pairs), "mean": None, "lo": None, "hi": None, "den_total": total}
+    a = np.array([p[0] for p in pairs])
+    b = np.array([p[1] for p in pairs])
+    mean = float(a.sum() / b.sum())
+    if len(pairs) == 1:
+        return {"n": 1, "mean": mean, "lo": mean, "hi": mean, "den_total": total}
+    idx = _rng(seed).integers(0, len(pairs), size=(n_boot, len(pairs)))
+    den_s = b[idx].sum(axis=1)
+    ok = den_s > 0  # a resample that drew only scenarios without blocks has no ratio
+    lo, hi = _percentile_ci(a[idx].sum(axis=1)[ok] / den_s[ok], alpha)
+    return {"n": len(pairs), "mean": mean, "lo": lo, "hi": hi, "den_total": total}
+
+
 def paired_bootstrap(
     a: Sequence[Optional[float]], b: Sequence[Optional[float]], n_boot: int = N_BOOT, seed: int = SEED,
     alpha: float = ALPHA, clusters: Optional[Sequence[object]] = None,

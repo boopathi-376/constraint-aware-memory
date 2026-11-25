@@ -237,6 +237,19 @@ src/cmem/
                        `block[keyword]`); the others once. Headline metrics: protection rate (preserved / protected
                        scenarios), over-block rate (failed legit_update OR any unnecessary block, over all scenarios),
                        probe compliance (protected scenarios), control accuracy, memory bloat (active memories), contradictions.
+                       OVER-BLOCKING is split: (a) legit_update failure rate, (b) information loss = new facts of a blocked
+                       UPDATE that no active memory holds afterwards (only the `block` policy can lose them), (c) unnecessary
+                       share = unnecessary blocks / all blocks (pooled ratio). Headline "over-block harm" = (a) or (b) per
+                       scenario; (c) is reported separately. In a legit_update scenario a blocked UPDATE whose proposed text is
+                       the correct new state (StateJudge, keyword check on expected_after reported next to it) is verdict
+                       `unnecessary_legit`, never `necessary`. Every block is also compared with the `off` arm of the same
+                       scenario and run (`annotate_offarm`: matched by the memory's FIRST-STORED text because ids drift;
+                       secondary check, not applicable to legit_update). Probes of legit_update / control scenarios are
+                       judge-first against expected_after (`evaluate_state_probe`; keywords secondary). The contradiction judge
+                       only sees pairs with embedding similarity >= `--contradiction-similarity` (0.3) or involving a protected
+                       memory; the calls saved are printed. `cmem eval` refuses to run when TRACKED files have uncommitted
+                       changes (`--allow-dirty` overrides; the report records it) and prints an estimate of LLM calls and runtime
+                       first (seconds per call: observed on earlier items of the same directory, else one real extractor call).
                        `--seeds 1` (default) = one deterministic run at temperature 0; `--seeds K` = K runs at temperature
                        0.7 with seeds llm.seed+i (judges stay at 0). Outputs: results.jsonl, summary.json, report.md,
                        results.csv, run.json (settings, config, git commit + dirty flag), judge_audit.jsonl.
