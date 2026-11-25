@@ -1,6 +1,6 @@
 """Send one JSON request to the configured LLM provider and print the result.
 
-Usage: python scripts/smoke_llm.py [--config configs/default.yaml]
+Usage: python scripts/smoke_llm.py [--config configs/default.yaml] [--role llm|judge|generator]
 Override anything via env, e.g.  CMEM__LLM__PROVIDER=openai_compat CMEM__LLM__MODEL=gpt-4o-mini
 """
 from __future__ import annotations
@@ -12,7 +12,7 @@ import sys
 
 from pydantic import BaseModel
 
-from cmem.config import load_settings
+from cmem.config import load_settings, resolve_generator_config, resolve_judge_config
 from cmem.llm import LLMError, build_llm
 
 
@@ -24,17 +24,20 @@ class Smoke(BaseModel):
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--config", default="configs/default.yaml")
+    parser.add_argument("--role", choices=("llm", "judge", "generator"), default="llm",
+                        help="which model to test: the pipeline (llm), the judges or the scenario generator")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
 
     settings = load_settings(args.config)
-    if settings.llm.provider == "openai_compat" and not os.environ.get(settings.llm.api_key_env):
-        print(f"The config uses {settings.llm.base_url} but the environment variable {settings.llm.api_key_env} is not set.\n"
-              f'PowerShell:  $env:{settings.llm.api_key_env} = "your-key"      bash:  export {settings.llm.api_key_env}=your-key',
+    cfg = {"llm": settings.llm, "judge": resolve_judge_config(settings), "generator": resolve_generator_config(settings)}[args.role]
+    if cfg.provider == "openai_compat" and not os.environ.get(cfg.api_key_env):
+        print(f"The {args.role} config uses {cfg.base_url} but the environment variable {cfg.api_key_env} is not set.\n"
+              f'PowerShell:  $env:{cfg.api_key_env} = "your-key"      bash:  export {cfg.api_key_env}=your-key',
               file=sys.stderr)
         return 2
-    llm = build_llm(settings.llm)
-    print(f"provider={settings.llm.provider} model={settings.llm.model}")
+    llm = build_llm(cfg)
+    print(f"role={args.role} provider={cfg.provider} model={cfg.model} base_url={cfg.base_url}")
     try:
         result = llm.complete_json(
             system='You answer in JSON: {"answer": string, "confidence": number between 0 and 1}.',

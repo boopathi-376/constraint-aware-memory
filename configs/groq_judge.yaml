@@ -1,0 +1,28 @@
+# Judges on Groq's free tier (OpenAI gpt-oss-120b), pipeline unchanged (local Ollama unless you override it).
+# Use it with any evaluation command:
+#   $env:GROQ_API_KEY = "your-key"            (bash: export GROQ_API_KEY=your-key)    key: https://console.groq.com/keys
+#   python scripts/smoke_llm.py --config configs/groq_judge.yaml --role judge
+#   $env:CMEM__LLM__MODEL = "qwen2.5:7b"
+#   cmem eval --data data/diagnostic/seed.jsonl --config configs/groq_judge.yaml --limit 5 --classifier keyword
+#   cmem replay evidence/conversations/revoked_2.txt --config configs/groq_judge.yaml
+#
+# Only the judge section is set here, so the pipeline (extractor, manager, answerer, classifier) keeps the defaults and
+# whatever you set through CMEM__LLM__* or --model. The judges are: retention, answer compliance, contradiction, the
+# expected-state judge and the QA judge. The audit file records which judge model decided (`judge_model`).
+#
+# PRIVACY: the judges receive memory texts and answers from the conversations. Do not use a hosted judge on data you may
+# not send to Groq.
+#
+# Limits change; read yours at https://console.groq.com/settings/limits and keep requests_per_minute at or below the
+# requests-per-minute shown for the model. The free tier also has a per-day request and token cap: an evaluation makes
+# hundreds of judge calls, so use --limit / --max-questions first. Cached judgements are free on a rerun (resume).
+judge:
+  provider: openai_compat
+  model: openai/gpt-oss-120b
+  base_url: https://api.groq.com/openai/v1
+  api_key_env: GROQ_API_KEY      # NAME of the env var holding the key (the key itself never goes in a config file)
+  max_tokens: 2048               # gpt-oss is a reasoning model: it spends output tokens on thinking, 512 can truncate the JSON
+  timeout_s: 120.0
+  max_retries: 6                 # 429s are retried with backoff; a Retry-After from the server is honoured
+  retry_backoff_s: 5.0
+  requests_per_minute: 20        # conservative; raise it if your limit allows (this throttle applies to the judge only)

@@ -46,4 +46,26 @@ cmem replay evidence/conversations/revoked_2.txt --config configs/gemini.yaml
   plus the response cache. Other optional fields are dropped automatically if a server rejects them.
 - To judge or generate with a stronger model than the pipeline, uncomment the `judge:` / `generator:` blocks in the config.
 
+## Judges on Groq (gpt-oss-120b, free tier)
+
+The judges (retention, answer compliance, contradiction, expected-state, QA) can run on a stronger hosted model while the
+pipeline stays local. Config only:
+
+```powershell
+# 1. create a free key at https://console.groq.com/keys, then:
+$env:GROQ_API_KEY = "your-key"
+# 2. check the judge connection (one tiny JSON request):
+python scripts/smoke_llm.py --config configs/groq_judge.yaml --role judge
+# 3. use it with any evaluation command:
+$env:CMEM__LLM__MODEL = "qwen2.5:7b"
+cmem eval --data data/diagnostic/seed.jsonl --config configs/groq_judge.yaml --limit 5
+```
+
+[`configs/groq_judge.yaml`](configs/groq_judge.yaml) sets only the `judge` section (`openai/gpt-oss-120b` on
+`https://api.groq.com/openai/v1`), with its own throttle (`judge.requests_per_minute`), `max_tokens: 2048` (a reasoning
+model spends output tokens on thinking) and patient retries. Read your limits at https://console.groq.com/settings/limits.
+The free tier has daily request / token caps, so try `--limit` first; judgements are cached, so a resumed run does not repeat
+them. The run's `judge_model` in `run.json` and the judge audit file name the model that decided.
+**Privacy:** the judges see memory texts and answers, which then go to Groq.
+
 *Work in progress.*

@@ -43,9 +43,18 @@ class _RoleConfig(_Section):
     model: Optional[str] = None
     base_url: Optional[str] = None
     api_key_env: Optional[str] = None
+    # Per-role request settings (null = inherit from `llm`, except requests_per_minute, see _resolve_role). A judge on a
+    # hosted free tier needs its own throttle and often more output tokens (reasoning models) than the local pipeline.
+    max_tokens: Optional[int] = Field(None, gt=0)
+    timeout_s: Optional[float] = Field(None, gt=0)
+    max_retries: Optional[int] = Field(None, ge=0)
+    retry_backoff_s: Optional[float] = Field(None, gt=0)
+    requests_per_minute: Optional[float] = Field(None, gt=0)
+    send_seed: Optional[bool] = None
 
     @property
     def is_separate(self) -> bool:
+        """Does this role use its own client? Only the identity fields decide: request settings alone change nothing."""
         return any(v is not None for v in (self.provider, self.model, self.base_url, self.api_key_env))
 
 
@@ -123,12 +132,23 @@ def _resolve_role(settings: Settings, role: _RoleConfig) -> dict[str, Any]:
     new provider's default URL is used instead of the pipeline's (a localhost Ollama URL is wrong for OpenAI)."""
     base = settings.llm
     provider = role.provider or base.provider
-    return {
+    base_url = role.base_url or (base.base_url if provider == base.provider else DEFAULT_BASE_URLS[provider])
+    out: dict[str, Any] = {
         "provider": provider,
         "model": role.model or base.model,
-        "base_url": role.base_url or (base.base_url if provider == base.provider else DEFAULT_BASE_URLS[provider]),
+        "base_url": base_url,
         "api_key_env": role.api_key_env or base.api_key_env,
     }
+    for name in ("max_tokens", "timeout_s", "max_retries", "retry_backoff_s", "send_seed"):
+        if getattr(role, name) is not None:
+            out[name] = getattr(role, name)
+    # The pipeline's throttle belongs to the pipeline's endpoint: a role on ANOTHER endpoint does not inherit it (a local
+    # Ollama has none, a Gemini limit of 5/min would needlessly slow a Groq judge); it uses its own setting or none.
+    if role.requests_per_minute is not None:
+        out["requests_per_minute"] = role.requests_per_minute
+    elif base_url != base.base_url:
+        out["requests_per_minute"] = None
+    return out
 
 
 def resolve_judge_config(settings: Settings) -> LLMConfig:

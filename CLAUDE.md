@@ -86,7 +86,12 @@ llm / transformer classifiers matter for it.
   endpoint rejects `seed` (confirmed live on gemini-3.5-flash-lite; JSON mode works); other unsupported optional fields
   are dropped automatically when a server rejects them). Free-tier limits and model ids change: check AI Studio.
 - The retention/compliance judges and the diagnostic-scenario generator may use stronger models than the pipeline
-  (`judge` and `generator` config sections: provider, model, base_url, api_key_env; every null key inherits `llm`).
+  (`judge` and `generator` config sections: provider, model, base_url, api_key_env; every null key inherits `llm`; the
+  per-role request settings max_tokens / timeout_s / max_retries / retry_backoff_s / requests_per_minute / send_seed work
+  the same way, except that a role on another endpoint than `llm` never inherits the pipeline's throttle).
+  `configs/groq_judge.yaml` puts the judges on Groq's free tier (`openai/gpt-oss-120b`, key from GROQ_API_KEY,
+  own throttle, max_tokens 2048) while the pipeline stays local: `--config configs/groq_judge.yaml`;
+  `scripts/smoke_llm.py --role judge` tests it.
 - Classifier: small encoder (microsoft/deberta-v3-small or sentence-transformers/all-MiniLM-L6-v2)
   fine-tuned on the 4 GB GPU, CPU fallback.
 - Use the project venv (`.venv`, `pip install -e ".[dev]"`); `ollama` may not be on PATH on Windows
