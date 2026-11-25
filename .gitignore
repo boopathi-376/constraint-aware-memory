@@ -38,3 +38,6 @@ outputs/*
 # IDE
 .vscode/
 .idea/
+
+# benchmark data (LoCoMo, LongMemEval): download it yourself, not committed
+data/external/

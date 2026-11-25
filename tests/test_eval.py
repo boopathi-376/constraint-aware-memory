@@ -99,7 +99,7 @@ def test_load_diagnostic_errors(tmp_path):
     with pytest.raises(ValueError, match="no usable scenarios"):
         load_diagnostic(path)
     with pytest.raises(ValueError, match="unknown dataset"):
-        load_dataset("locomo", path)
+        load_dataset("nope", path)
 
 
 def test_the_seed_file_is_a_usable_fixture():
@@ -496,7 +496,7 @@ def test_cli_eval_errors(tmp_path):
     assert bad_arm.exit_code != 0 and "unknown arm" in bad_arm.output
     bad_clf = runner.invoke(cli.app, ["eval", "--data", str(SEEDS), "--classifier", "bert", "--out", str(tmp_path / "o")])
     assert bad_clf.exit_code != 0 and "unknown classifier" in bad_clf.output
-    bad_ds = runner.invoke(cli.app, ["eval", "--dataset", "locomo", "--data", str(SEEDS), "--out", str(tmp_path / "o")])
+    bad_ds = runner.invoke(cli.app, ["eval", "--dataset", "nope", "--data", str(SEEDS), "--out", str(tmp_path / "o")])
     assert bad_ds.exit_code != 0 and "unknown dataset" in bad_ds.output
 
 

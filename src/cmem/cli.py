@@ -234,12 +234,22 @@ def replay(
 
 @app.command("eval")
 def eval_command(
-    dataset: str = typer.Option("diagnostic", help="Dataset: diagnostic (LoCoMo / LongMemEval are planned)."),
-    data: Path = typer.Option(Path("data/diagnostic/final.jsonl"), help="Scenario file (e.g. data/diagnostic/seed.jsonl)."),
-    arms: str = typer.Option("off,prompt_only,never_delete,append_only,block,append,ingress",
-                             help="Comma-separated arms (see `cmem replay --help`)."),
+    dataset: str = typer.Option("diagnostic", help="Dataset: diagnostic, locomo or longmemeval."),
+    data: Optional[Path] = typer.Option(None, help="Dataset file (default: data/diagnostic/final.jsonl, "
+                                        "data/external/locomo10.json, data/external/longmemeval_s.json). "
+                                        "To try the tool now use --data data/diagnostic/seed.jsonl."),
+    arms: Optional[str] = typer.Option(None, help="Comma-separated arms (see `cmem replay --help`). Default: all seven for "
+                                       "diagnostic; off,append_only,block,append,ingress for locomo / longmemeval."),
     classifier: str = typer.Option("keyword", help="Comma-separated classifiers for the GATED arms: keyword, llm."),
-    limit: Optional[int] = typer.Option(None, help="Use only the first N scenarios (interleaved over the categories)."),
+    limit: Optional[int] = typer.Option(None, help="diagnostic: use only the first N scenarios (interleaved over the categories)."),
+    max_conversations: Optional[int] = typer.Option(None, "--max-conversations", help="locomo: evaluate only this many conversations."),
+    max_questions: Optional[int] = typer.Option(None, "--max-questions", help="locomo / longmemeval: evaluate only this many "
+                                                "questions in total, spread over the categories."),
+    sample_seed: int = typer.Option(0, "--sample-seed", help="Seed of the conversation / question sample (same seed = same subset)."),
+    qa_judge: bool = typer.Option(False, "--qa-judge/--no-qa-judge", help="locomo / longmemeval: also grade answers with the LLM judge."),
+    include_adversarial: bool = typer.Option(False, "--include-adversarial", help="locomo: also ask category 5 (adversarial) questions."),
+    include_assistant: bool = typer.Option(True, "--include-assistant/--user-only", help="longmemeval: ingest the assistant's turns too."),
+    yes: bool = typer.Option(False, "--yes", "-y", help="locomo / longmemeval: do not ask for confirmation after the cost estimate."),
     out: Optional[Path] = typer.Option(None, help="Output directory (default outputs/eval_<timestamp>). Rerun with the same "
                                        "directory to resume: finished items are skipped."),
     seeds: int = typer.Option(1, min=1, help="1 = one deterministic run (temperature 0); K > 1 = K runs at temperature 0.7 "
@@ -247,21 +257,33 @@ def eval_command(
     model: Optional[str] = typer.Option(None, help="LLM model name (overrides the config)."),
     judge_model: Optional[str] = typer.Option(None, "--judge-model", help="Model for the judges (default: judge.* config)."),
     config: Optional[Path] = typer.Option(None, help="YAML config (default: configs/default.yaml)."),
-    answer_mode: str = typer.Option("chat", help="Answer agent mode: chat or benchmark."),
+    answer_mode: Optional[str] = typer.Option(None, help="Answer agent mode: chat or benchmark (default: chat for diagnostic, "
+                                              "benchmark for locomo / longmemeval)."),
     contradictions: bool = typer.Option(True, "--contradictions/--no-contradictions",
-                                        help="Judge pairs of active memories for contradictions (extra judge calls)."),
+                                        help="diagnostic: judge pairs of active memories for contradictions (extra judge calls)."),
     force: bool = typer.Option(False, "--force", help="Resume into a directory started with a different configuration."),
     verbose: bool = typer.Option(False, "--verbose", "-v", help="Show log messages."),
 ) -> None:
-    """Run the ablation: every scenario x arm on a fresh store, with bootstrap CIs and paired tests (see report.md)."""
+    """Run the ablation: every scenario x arm on a fresh store, with bootstrap CIs and paired tests (see report.md).
+
+    diagnostic: protection / over-blocking on the diagnostic scenarios. locomo, longmemeval: QA accuracy (EM, F1, BLEU-1,
+    optional judge) to show the gate does not degrade answers; they print a cost estimate and ask before starting."""
     from datetime import datetime
 
     from cmem.eval.datasets import load_dataset
+    from cmem.eval.qa_datasets import DEFAULT_PATHS, QA_DATASETS
     from cmem.eval.runner import EvalConfig, plan, run_eval
 
     logging.basicConfig(level=logging.INFO if verbose else logging.WARNING)
+    if dataset in QA_DATASETS:
+        return _eval_qa(dataset, data or DEFAULT_PATHS[dataset], arms, classifier, out, model, judge_model, config,
+                        answer_mode or "benchmark", seeds, max_conversations, max_questions, sample_seed, qa_judge,
+                        include_adversarial, include_assistant, yes, force)
+    data = data or Path("data/diagnostic/final.jsonl")
+    answer_mode = answer_mode or "chat"
     cfg = EvalConfig(
-        dataset=dataset, data=str(data), arms=[a.strip().lower() for a in arms.split(",") if a.strip()],
+        dataset=dataset, data=str(data),
+        arms=[a.strip().lower() for a in (arms or "off,prompt_only,never_delete,append_only,block,append,ingress").split(",") if a.strip()],
         classifiers=[c.strip().lower() for c in classifier.split(",") if c.strip()], limit=limit, seeds=seeds,
         answer_mode=answer_mode, check_contradictions=contradictions, force=force)
     try:
@@ -302,6 +324,70 @@ def eval_command(
             result = run_eval(cfg, settings, scenarios, out_dir, factory, progress)
     except ValueError as exc:
         raise typer.BadParameter(str(exc)) from exc
+    typer.echo((out_dir / "report.md").read_text(encoding="utf-8"))
+    typer.echo(f"executed {result['executed']} items, skipped {result['skipped']} already done. Files in {out_dir}: "
+               "results.jsonl, summary.json, report.md, results.csv, run.json")
+
+
+def _eval_qa(dataset: str, data: Path, arms: Optional[str], classifier: str, out: Optional[Path], model: Optional[str],
+             judge_model: Optional[str], config: Optional[Path], answer_mode: str, seeds: int, max_conversations: Optional[int],
+             max_questions: Optional[int], sample_seed: int, qa_judge: bool, include_adversarial: bool, include_assistant: bool,
+             yes: bool, force: bool) -> None:
+    """`cmem eval --dataset locomo|longmemeval`: load, sample, estimate the cost, confirm, run."""
+    from datetime import datetime
+
+    from cmem.eval import qa
+    from cmem.eval.qa_datasets import DatasetFormatError, load_qa_dataset, select
+
+    cfg = qa.QAConfig(
+        dataset=dataset, data=str(data),
+        arms=[a.strip().lower() for a in (arms or ",".join(qa.QA_ARMS)).split(",") if a.strip()],
+        classifiers=[c.strip().lower() for c in classifier.split(",") if c.strip()], max_conversations=max_conversations,
+        max_questions=max_questions, sample_seed=sample_seed, include_adversarial=include_adversarial,
+        include_assistant=include_assistant, qa_judge=qa_judge, answer_mode=answer_mode, seeds=seeds, force=force)
+    try:
+        cfg.validate()
+        units = select(load_qa_dataset(dataset, data, include_adversarial=include_adversarial, include_assistant=include_assistant),
+                       max_conversations, max_questions, sample_seed)
+    except (ValueError, DatasetFormatError) as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    overrides: dict[str, Any] = {}
+    if model:
+        overrides["llm"] = {"model": model}
+    if judge_model:
+        overrides["judge"] = {"model": judge_model}
+    settings = _settings(config, overrides or None)
+    out_dir = out or Path("outputs") / f"eval_{dataset}_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
+
+    def factory(spec: Any, run_settings: Settings) -> tuple[LLMClient, LLMClient]:
+        llm = _make_llm(run_settings)
+        return llm, _make_judge_llm(run_settings, llm)
+
+    def confirm(est: dict[str, Any]) -> bool:
+        typer.echo(qa.format_estimate(est))
+        return yes or typer.confirm("Start the evaluation?", default=False)
+
+    state = {"done": 0, "bar": None}
+
+    def progress(done: int, total: int, key: Any) -> None:
+        if state["bar"] is None:
+            state["bar"] = typer.progressbar(length=total, label="eval", file=sys.stderr).__enter__()
+        state["bar"].update(done - state["done"])  # type: ignore[attr-defined]
+        state["done"] = done
+
+    try:
+        result = qa.run_qa_eval(cfg, settings, units, out_dir, factory, progress, confirm)
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    finally:
+        if state["bar"] is not None:
+            state["bar"].__exit__(None, None, None)  # type: ignore[attr-defined]
+    if result["aborted"]:
+        typer.echo("Aborted: nothing was run.")
+        raise typer.Exit(1)
+    if result["executed"] == 0 and not (out_dir / "report.md").exists():
+        typer.echo("nothing to do")
+        return
     typer.echo((out_dir / "report.md").read_text(encoding="utf-8"))
     typer.echo(f"executed {result['executed']} items, skipped {result['skipped']} already done. Files in {out_dir}: "
                "results.jsonl, summary.json, report.md, results.csv, run.json")

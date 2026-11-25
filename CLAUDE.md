@@ -224,7 +224,7 @@ src/cmem/
                        order; resumable. Annotators review the seeds too.
   [x] eval/            `cmem eval --dataset diagnostic --data FILE --arms .. --classifier keyword,llm --limit N --out DIR
                        [--seeds K]`. datasets.py (diagnostic loader; invalid scenarios skipped; `--limit` interleaves the
-                       categories; LoCoMo / LongMemEval loaders still [ ] planned), items.py (one scenario x arm on a FRESH
+                       categories), items.py (one scenario x arm on a FRESH
                        store: critical memory status preserved|weakened|lost|inverted|missing|unjudged from the memories that
                        ever held the scenario's critical_memory.must_contain keywords + retention judge + expected_after
                        keyword check; expected_after ok; legit_update success; control accuracy; counterfactual necessary /
@@ -240,6 +240,20 @@ src/cmem/
                        `--seeds 1` (default) = one deterministic run at temperature 0; `--seeds K` = K runs at temperature
                        0.7 with seeds llm.seed+i (judges stay at 0). Outputs: results.jsonl, summary.json, report.md,
                        results.csv, run.json (settings, config, git commit + dirty flag), judge_audit.jsonl.
+                       QA benchmarks: `cmem eval --dataset locomo|longmemeval [--data F] [--arms ..] [--max-conversations N]
+                       [--max-questions N] [--sample-seed S] [--qa-judge] [--include-adversarial] [--user-only] [--yes]`
+                       (qa_datasets.py loaders, qa_metrics.py, qa.py runner/report). Data goes in data/external/ (gitignored):
+                       locomo10.json (list of conversations with session_<n>, session_<n>_date_time, qa{question, answer,
+                       category 1-5}; category 5 skipped by default) and longmemeval_s.json (list of questions with
+                       haystack_sessions [[{role, content}]]; ids ending _abs = abstention). A file in another format raises
+                       DatasetFormatError naming the missing key. QA arms: off, append_only, block, append, ingress (every
+                       arm is paired with off and append_only). Unit = a LoCoMo conversation (ingested once, all its questions
+                       asked) or a LongMemEval question (own history); per-question EM / token F1 / BLEU-1 (SQuAD normalisation;
+                       unanswerable questions score 1 if the answer abstains) and optional LLM-judge accuracy (kind `qa_correct`
+                       in the judge audit file). Intervals are CLUSTER bootstraps over conversations. `--max-conversations` /
+                       `--max-questions` / `--sample-seed` give reproducible subsets spread over the categories. Before running,
+                       the estimated LLM-call count is printed (lower bound = arms share the cache, upper = they do not) and
+                       the user must confirm (`--yes` skips). Resumable per (unit, arm); answer mode defaults to benchmark.
   [ ] api/app.py       FastAPI service
   [x] cli.py           Typer CLI. Built: `chat --user X --gate off|block|append|ingress` (off = baseline; gated modes
                        show BLOCKED in red with the reason, APPENDED in cyan, INGRESS in magenta, labels in /mem),

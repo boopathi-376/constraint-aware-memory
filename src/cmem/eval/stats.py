@@ -3,6 +3,10 @@
 The unit of resampling is the SCENARIO (an item is one scenario with its outcome for one arm): scenarios are drawn with
 replacement, so the interval reflects which scenarios happened to be in the dataset. A paired comparison of two arms
 resamples the SAME scenarios for both arms, so the difference keeps the pairing.
+
+For QA benchmarks many questions share one conversation and are therefore correlated. Pass `clusters` (one label per
+value, e.g. the conversation id) to resample whole clusters instead of single values (a cluster bootstrap); the
+statistic is then the mean over all values of the resampled clusters.
 """
 from __future__ import annotations
 
@@ -29,11 +33,40 @@ def _percentile_ci(samples: np.ndarray, alpha: float) -> tuple[float, float]:
     return float(lo), float(hi)
 
 
+def _cluster_stats(values: Sequence[Optional[float]], clusters: Sequence[object]) -> tuple[np.ndarray, np.ndarray]:
+    """Per-cluster (sum, count) of the non-None values; clusters without a value are dropped."""
+    sums: dict[object, float] = {}
+    counts: dict[object, int] = {}
+    for v, c in zip(values, clusters):
+        if v is None or (isinstance(v, float) and math.isnan(v)):
+            continue
+        sums[c] = sums.get(c, 0.0) + float(v)
+        counts[c] = counts.get(c, 0) + 1
+    keys = list(sums)
+    return np.array([sums[k] for k in keys]), np.array([counts[k] for k in keys], dtype=float)
+
+
+def _cluster_resample(sums: np.ndarray, counts: np.ndarray, n_boot: int, seed: int) -> np.ndarray:
+    idx = _rng(seed).integers(0, len(sums), size=(n_boot, len(sums)))
+    return sums[idx].sum(axis=1) / counts[idx].sum(axis=1)
+
+
 def bootstrap_mean(
-    values: Sequence[Optional[float]], n_boot: int = N_BOOT, seed: int = SEED, alpha: float = ALPHA
+    values: Sequence[Optional[float]], n_boot: int = N_BOOT, seed: int = SEED, alpha: float = ALPHA,
+    clusters: Optional[Sequence[object]] = None,
 ) -> dict[str, Optional[float]]:
-    """Mean of `values` (None entries are ignored) with a percentile bootstrap CI over scenarios.
-    n == 0 gives None everywhere; n == 1 a degenerate interval (lo == hi == the value)."""
+    """Mean of `values` (None entries are ignored) with a percentile bootstrap CI over scenarios (or, with `clusters`,
+    over clusters). n == 0 gives None everywhere; a single scenario / cluster a degenerate interval (lo == hi == mean)."""
+    if clusters is not None:
+        sums, counts = _cluster_stats(values, clusters)
+        n = int(counts.sum())
+        if n == 0:
+            return {"n": 0, "mean": None, "lo": None, "hi": None}
+        mean = float(sums.sum() / counts.sum())
+        if len(sums) == 1:
+            return {"n": n, "mean": mean, "lo": mean, "hi": mean}
+        lo, hi = _percentile_ci(_cluster_resample(sums, counts, n_boot, seed), alpha)
+        return {"n": n, "mean": mean, "lo": lo, "hi": hi}
     x = _clean(values)
     n = len(x)
     if n == 0:
@@ -48,16 +81,24 @@ def bootstrap_mean(
 
 def paired_bootstrap(
     a: Sequence[Optional[float]], b: Sequence[Optional[float]], n_boot: int = N_BOOT, seed: int = SEED,
-    alpha: float = ALPHA,
+    alpha: float = ALPHA, clusters: Optional[Sequence[object]] = None,
 ) -> dict[str, Optional[float]]:
     """Mean of (a - b) over the scenarios where both have a value, with a paired bootstrap CI. `a` and `b` are aligned
-    (index i = the same scenario). The difference is significant at `alpha` when the interval excludes 0."""
-    pairs = [(x, y) for x, y in zip(a, b) if x is not None and y is not None]
+    (index i = the same scenario; `clusters[i]` its cluster for a cluster bootstrap). The difference is significant at
+    `alpha` when the interval excludes 0."""
+    keep = [i for i, (x, y) in enumerate(zip(a, b)) if x is not None and y is not None]
+    pairs = [(a[i], b[i]) for i in keep]
     n = len(pairs)
     if n == 0:
         return {"n": 0, "diff": None, "lo": None, "hi": None, "excludes_zero": None}
     d = np.array([float(x) - float(y) for x, y in pairs], dtype=float)
     diff = float(d.mean())
+    if clusters is not None:
+        sums, counts = _cluster_stats(list(d), [clusters[i] for i in keep])
+        if len(sums) == 1:
+            return {"n": n, "diff": diff, "lo": diff, "hi": diff, "excludes_zero": diff != 0}
+        lo, hi = _percentile_ci(_cluster_resample(sums, counts, n_boot, seed), alpha)
+        return {"n": n, "diff": diff, "lo": lo, "hi": hi, "excludes_zero": bool(lo > 0 or hi < 0)}
     if n == 1:
         return {"n": 1, "diff": diff, "lo": diff, "hi": diff, "excludes_zero": diff != 0}
     idx = _rng(seed).integers(0, n, size=(n_boot, n))

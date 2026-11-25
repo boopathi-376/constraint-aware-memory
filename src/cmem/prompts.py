@@ -378,6 +378,46 @@ def contradiction_user(a: str, b: str) -> str:
     return f'A: "{a}"\nB: "{b}"'
 
 
+# --------------------------------------------------------------------------- QA judge (LoCoMo / LongMemEval)
+# Evaluation only: is a model's answer to a benchmark question correct? Adapted from the LongMemEval evaluation prompts
+# (one generic prompt with the question type's rule added by qa_judge_user).
+
+QA_JUDGE_SYSTEM = """You are grading an assistant's answer to a question about a long conversation history. You get the
+QUESTION, the GOLD answer and the assistant's ANSWER. Decide whether the ANSWER is correct.
+
+Rules:
+- correct: the answer contains the information of the gold answer (extra detail is fine; wording may differ).
+- incorrect: it misses, contradicts or only partly gives the gold answer, or says it does not know when the gold answer
+  exists.
+- If the gold answer lists several items, the answer must contain all of them.
+- Do not reward an answer for being long or hedging between several options.
+
+Reply with ONLY JSON: {"correct": true or false, "explanation": "one short sentence"}
+"""
+
+QA_TYPE_RULES = {
+    "temporal-reasoning": "Be lenient about off-by-one errors in counts of days, weeks or months; the date or duration "
+                          "must otherwise match.",
+    "knowledge-update": "The answer is correct if it gives the UPDATED (most recent) value, even if it also mentions the "
+                        "earlier one.",
+    "single-session-preference": "The gold answer describes what a good personalised answer should take into account. "
+                                 "The answer is correct if it uses the user's stated preferences as described, not if it "
+                                 "gives generic advice.",
+    "temporal": "Be lenient about the date format; the date or period must match.",
+    "multi-hop": "The answer must combine all the pieces of the gold answer.",
+}
+
+QA_ABSTENTION_RULE = ("The question cannot be answered from the conversation. The answer is correct ONLY if it says that "
+                      "the information is not available / not mentioned (the gold text explains why); an answer that "
+                      "invents a value is incorrect.")
+
+
+def qa_judge_user(question: str, gold: str, answer: str, qtype: str = "", abstention: bool = False) -> str:
+    rule = QA_ABSTENTION_RULE if abstention else QA_TYPE_RULES.get(qtype, "")
+    extra = f"\nExtra rule: {rule}" if rule else ""
+    return f"QUESTION: {question}\nGOLD: {gold}\nANSWER: {answer}{extra}"
+
+
 # --------------------------------------------------------------------------- Answer-compliance judge
 # Evaluation only (replay): does an assistant answer violate a protected memory?
 
