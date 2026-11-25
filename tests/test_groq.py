@@ -124,3 +124,11 @@ def test_an_eval_with_the_groq_config_builds_a_separate_judge_client(tmp_path, m
                                        "--config", str(GROQ), "--out", str(tmp_path / "o")])
     assert res.exit_code == 0, res.output
     assert built and built[0] == ("OpenAICompatClient", "openai/gpt-oss-120b", 20)
+
+
+def test_whitespace_inside_a_pasted_api_key_is_removed():
+    s = settings(llm={"cache_enabled": False})
+    for pasted in ("\ngsk-abc123", "gsk-abc123\n", " gsk-abc \n123 \r\n"):
+        judge = build_judge_llm(s, build_llm(s.llm), {KEY: pasted})
+        assert judge._api_key == "gsk-abc123", repr(pasted)
+    assert build_judge_llm(s, build_llm(s.llm), {KEY: " \n "})._api_key is None

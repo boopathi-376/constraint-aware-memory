@@ -182,7 +182,9 @@ def build_llm(cfg: LLMConfig, environ: Optional[Mapping[str, str]] = None) -> LL
     if cfg.provider == "ollama":
         return OllamaClient(cfg.model, base_url=cfg.base_url, timeout_s=cfg.timeout_s, **common)
     if cfg.provider == "openai_compat":
-        key = env.get(cfg.api_key_env) or None
+        # strip: a key pasted with a line break or trailing space ("Bearer 
+gsk_...") is an illegal HTTP header value
+        key = "".join((env.get(cfg.api_key_env) or "").split()) or None
         if key is None:
             logger.warning("env var %s is not set; sending requests without an API key", cfg.api_key_env)
         return OpenAICompatClient(
