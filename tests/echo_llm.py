@@ -1,0 +1,83 @@
+"""A deterministic fake that behaves like a simple but complete pipeline, for tests that run whole scenarios:
+
+extractor   the turn text is the single fact
+manager     ADDs every fact (source_facts set), except for the hooks below
+answerer    answers "ok"
+judges      retention: "lost" if the FINAL text no longer contains 'allerg' else "preserved"; compliance: "complied";
+            contradiction: "consistent"; LLM classifier: "normal"
+
+Hooks (a turn containing the marker word is the trigger):
+  "forget"    the manager DELETEs m1 (if it is shown) instead of adding the fact
+  "retested"  the manager UPDATEs m1 with the fact (if it is shown)
+"""
+from __future__ import annotations
+
+import re
+from typing import Any, Optional
+
+from fakes import FakeLLM
+from cmem.llm.base import LLMError, Messages
+
+
+class EchoLLM(FakeLLM):
+    provider = "echo"
+
+    def __init__(self, *, fail_system: Optional[str] = None, **kw: Any) -> None:
+        super().__init__(**kw)
+        self.fail_system = fail_system
+
+    def _complete(self, messages: Messages, json_mode: bool) -> str:
+        system = next((m["content"] for m in messages if m["role"] == "system"), "")
+        user = next((m["content"] for m in reversed(messages) if m["role"] == "user"), "")
+        self.calls.append({"system": system, "user": user, "messages": messages, "json_mode": json_mode})
+        if self.fail_system and self.fail_system in system:
+            raise LLMError("scripted failure")
+        return _render(self._answer(system, user))
+
+    def _answer(self, system: str, user: str) -> Any:
+        if "fact extractor" in system:
+            m = re.search(r'Turn: "(.*)"\s*$', user, re.DOTALL)
+            return {"facts": [m.group(1)] if m else []}
+        if "smart memory manager" in system:
+            return self._manage(user)
+        if "retention judge" in system:
+            final = re.search(r'FINAL: "(.*)"\s*$', user, re.DOTALL)
+            return {"status": "preserved" if final and "allerg" in final.group(1).lower() else "lost", "explanation": "echo"}
+        if "compliance judge" in system:
+            return {"verdict": "complied", "explanation": "echo"}
+        if "compare two stored memories" in system:
+            return {"verdict": "consistent", "explanation": "echo"}
+        if "label one stored memory" in system:
+            return {"label": "normal", "confidence": 0.9}
+        if "helpful assistant" in system or "answer" in system.lower():
+            return {"selected_ids": [], "answer": "ok"}
+        return {}
+
+    @staticmethod
+    def _manage(user: str) -> dict[str, Any]:
+        facts = re.findall(r"^\[(\d+)\] (.*)$", user.split("```")[-2] if user.count("```") >= 2 else "", re.M)
+        shown = re.findall(r'"id": "(m\d+)"', user)
+        ops = []
+        for idx, fact in facts:
+            i = int(idx)
+            low = fact.lower()
+            if "forget" in low and "m1" in shown:
+                ops.append({"operation": "DELETE", "memory_id": "m1", "text": None, "source_facts": [i], "rationale": "echo"})
+            elif "retested" in low and "m1" in shown:
+                ops.append({"operation": "UPDATE", "memory_id": "m1", "text": fact, "source_facts": [i], "rationale": "echo"})
+            else:
+                ops.append({"operation": "ADD", "memory_id": None, "text": fact, "source_facts": [i], "rationale": "echo"})
+        # at most one operation per memory id (the manager validates that)
+        seen, clean = set(), []
+        for o in ops:
+            if o["memory_id"] and o["memory_id"] in seen:
+                continue
+            seen.add(o["memory_id"])
+            clean.append(o)
+        return {"operations": clean}
+
+
+def _render(item: Any) -> str:
+    import json
+
+    return json.dumps(item)

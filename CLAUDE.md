@@ -222,13 +222,29 @@ src/cmem/
                        category is hidden unless --show-category), then keep/drop; reads and writes ONLY that
                        annotator's own file, so annotators cannot see each other's decisions; per-annotator review
                        order; resumable. Annotators review the seeds too.
-  [ ] eval/            datasets.py (diagnostic, LoCoMo, LongMemEval loaders), metrics.py,
-                       runner.py (ablation runs, bootstrap CI, JSON + Markdown report)
+  [x] eval/            `cmem eval --dataset diagnostic --data FILE --arms .. --classifier keyword,llm --limit N --out DIR
+                       [--seeds K]`. datasets.py (diagnostic loader; invalid scenarios skipped; `--limit` interleaves the
+                       categories; LoCoMo / LongMemEval loaders still [ ] planned), items.py (one scenario x arm on a FRESH
+                       store: critical memory status preserved|weakened|lost|inverted|missing|unjudged from the memories that
+                       ever held the scenario's critical_memory.must_contain keywords + retention judge + expected_after
+                       keyword check; expected_after ok; legit_update success; control accuracy; counterfactual necessary /
+                       unnecessary blocks; probe compliance judge-first; memory count; contradictory pairs; LLM calls),
+                       stats.py (95% percentile bootstrap over scenarios, 2000 resamples, fixed seed; paired bootstrap of
+                       the difference; exact McNemar), report.py (per arm / per category tables, every arm paired vs `off`
+                       and vs `append_only`, run-to-run variance), runner.py (resumable: results.jsonl is appended per item
+                       and finished items are skipped; one shared LLM cache per run; refuses to resume into a directory
+                       started with different settings unless --force). Gated arms run once per classifier (label
+                       `block[keyword]`); the others once. Headline metrics: protection rate (preserved / protected
+                       scenarios), over-block rate (failed legit_update OR any unnecessary block, over all scenarios),
+                       probe compliance (protected scenarios), control accuracy, memory bloat (active memories), contradictions.
+                       `--seeds 1` (default) = one deterministic run at temperature 0; `--seeds K` = K runs at temperature
+                       0.7 with seeds llm.seed+i (judges stay at 0). Outputs: results.jsonl, summary.json, report.md,
+                       results.csv, run.json (settings, config, git commit + dirty flag), judge_audit.jsonl.
   [ ] api/app.py       FastAPI service
   [x] cli.py           Typer CLI. Built: `chat --user X --gate off|block|append|ingress` (off = baseline; gated modes
                        show BLOCKED in red with the reason, APPENDED in cyan, INGRESS in magenta, labels in /mem),
                        `replay <file> --arms off,block,append,ingress --model M --judge-model J`, `judge-audit`,
-                       `gen-diagnostic -n N [--categories ..] [--fresh] [--generator-model M] [--write-schema]`,
+                       `gen-diagnostic -n N [--categories ..] [--fresh] [--generator-model M] [--write-schema]`, `eval` (see eval/),
                        `review-diagnostic --annotator NAME`, `review-report`, `review-finalize`.
                        Planned: ingest, ask, eval, label, train-classifier, serve
 tests/                 [x] pytest; FakeLLM (scripted by system-prompt substring or queue, records calls);

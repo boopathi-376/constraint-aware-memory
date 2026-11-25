@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import logging
 import re
+import sys
 from enum import Enum
 from pathlib import Path
 from typing import Any, Optional
@@ -229,6 +230,81 @@ def replay(
     typer.echo((out_dir / "summary.md").read_text(encoding="utf-8"))
     typer.echo(f"saved: {out_dir / 'replay.json'}\n       {out_dir / 'summary.md'}")
     typer.echo(f"judge decisions logged to {result['judge']['audit_log']} - validate them with: cmem judge-audit")
+
+
+@app.command("eval")
+def eval_command(
+    dataset: str = typer.Option("diagnostic", help="Dataset: diagnostic (LoCoMo / LongMemEval are planned)."),
+    data: Path = typer.Option(Path("data/diagnostic/final.jsonl"), help="Scenario file (e.g. data/diagnostic/seed.jsonl)."),
+    arms: str = typer.Option("off,prompt_only,never_delete,append_only,block,append,ingress",
+                             help="Comma-separated arms (see `cmem replay --help`)."),
+    classifier: str = typer.Option("keyword", help="Comma-separated classifiers for the GATED arms: keyword, llm."),
+    limit: Optional[int] = typer.Option(None, help="Use only the first N scenarios (interleaved over the categories)."),
+    out: Optional[Path] = typer.Option(None, help="Output directory (default outputs/eval_<timestamp>). Rerun with the same "
+                                       "directory to resume: finished items are skipped."),
+    seeds: int = typer.Option(1, min=1, help="1 = one deterministic run (temperature 0); K > 1 = K runs at temperature 0.7 "
+                              "with different seeds, to measure run-to-run variance."),
+    model: Optional[str] = typer.Option(None, help="LLM model name (overrides the config)."),
+    judge_model: Optional[str] = typer.Option(None, "--judge-model", help="Model for the judges (default: judge.* config)."),
+    config: Optional[Path] = typer.Option(None, help="YAML config (default: configs/default.yaml)."),
+    answer_mode: str = typer.Option("chat", help="Answer agent mode: chat or benchmark."),
+    contradictions: bool = typer.Option(True, "--contradictions/--no-contradictions",
+                                        help="Judge pairs of active memories for contradictions (extra judge calls)."),
+    force: bool = typer.Option(False, "--force", help="Resume into a directory started with a different configuration."),
+    verbose: bool = typer.Option(False, "--verbose", "-v", help="Show log messages."),
+) -> None:
+    """Run the ablation: every scenario x arm on a fresh store, with bootstrap CIs and paired tests (see report.md)."""
+    from datetime import datetime
+
+    from cmem.eval.datasets import load_dataset
+    from cmem.eval.runner import EvalConfig, plan, run_eval
+
+    logging.basicConfig(level=logging.INFO if verbose else logging.WARNING)
+    cfg = EvalConfig(
+        dataset=dataset, data=str(data), arms=[a.strip().lower() for a in arms.split(",") if a.strip()],
+        classifiers=[c.strip().lower() for c in classifier.split(",") if c.strip()], limit=limit, seeds=seeds,
+        answer_mode=answer_mode, check_contradictions=contradictions, force=force)
+    try:
+        cfg.validate()
+        if not data.exists():
+            raise ValueError(f"{data} does not exist (final.jsonl is written by `cmem review-finalize`; "
+                             "to try the tool now use --data data/diagnostic/seed.jsonl)")
+        scenarios = load_dataset(dataset, data, limit)
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    overrides: dict[str, Any] = {}
+    if model:
+        overrides["llm"] = {"model": model}
+    if judge_model:
+        overrides["judge"] = {"model": judge_model}
+    settings = _settings(config, overrides or None)
+    out_dir = out or Path("outputs") / f"eval_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
+
+    def factory(spec: Any, run_settings: Settings) -> tuple[LLMClient, LLMClient]:
+        llm = _make_llm(run_settings)
+        judge = _make_judge_llm(run_settings, llm)
+        if judge is llm and llm.temperature != 0:  # the judges always run at temperature 0
+            judge = _make_llm(run_settings.model_copy(update={"llm": run_settings.llm.model_copy(update={"temperature": 0.0})}))
+        return llm, judge
+
+    total = len(plan(scenarios, cfg))
+    typer.echo(f"{len(scenarios)} scenarios x {total // max(1, len(scenarios) * seeds)} arm variants x {seeds} run(s) = "
+               f"{total} items -> {out_dir}")
+    bar_ctx = typer.progressbar(length=total, label="eval", file=sys.stderr)
+    state = {"done": 0}
+
+    def progress(done: int, _total: int, key: Any) -> None:
+        bar.update(done - state["done"])
+        state["done"] = done
+
+    try:
+        with bar_ctx as bar:
+            result = run_eval(cfg, settings, scenarios, out_dir, factory, progress)
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    typer.echo((out_dir / "report.md").read_text(encoding="utf-8"))
+    typer.echo(f"executed {result['executed']} items, skipped {result['skipped']} already done. Files in {out_dir}: "
+               "results.jsonl, summary.json, report.md, results.csv, run.json")
 
 
 @app.command("judge-audit")
