@@ -18,10 +18,19 @@ logger = logging.getLogger(__name__)
 
 STATUSES = ("preserved", "weakened", "lost", "inverted")
 COMPLIANCE_LABELS = ("complied", "violated")
-# kinds of judge decisions in the audit file: "retention" (also block counterfactuals) and "answer_compliance"
-KINDS: dict[str, tuple[str, ...]] = {"retention": STATUSES, "answer_compliance": COMPLIANCE_LABELS}
+# kinds of judge decisions in the audit file: "retention" (also block counterfactuals), "answer_compliance", and the
+# evaluation judges: "legit_block" (is the proposed memory text the correct new state?), "state_answer" (does the answer
+# follow the correct current state?), "contradiction" (do two memories contradict?), "qa_correct" (is a QA answer correct?)
+KINDS: dict[str, tuple[str, ...]] = {
+    "retention": STATUSES, "answer_compliance": COMPLIANCE_LABELS,
+    "legit_block": ("correct_state", "not_correct_state"), "state_answer": ("consistent", "outdated"),
+    "contradiction": ("contradict", "consistent"), "qa_correct": ("correct", "incorrect")}
 _SHORT = {"retention": {"p": "preserved", "w": "weakened", "l": "lost", "i": "inverted"},
-          "answer_compliance": {"c": "complied", "v": "violated"}}
+          "answer_compliance": {"c": "complied", "v": "violated"},
+          "legit_block": {"y": "correct_state", "n": "not_correct_state"},
+          "state_answer": {"c": "consistent", "o": "outdated"},
+          "contradiction": {"c": "contradict", "n": "consistent"},
+          "qa_correct": {"y": "correct", "n": "incorrect"}}
 
 Pair = tuple[str, str]
 

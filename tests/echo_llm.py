@@ -84,14 +84,13 @@ class EchoLLM(FakeLLM):
 
 
 def _satisfies_state(user: str, text: str, need_contain: bool = True) -> bool:
-    """Mirror of the keyword check on the 'CORRECT ... STATE: must say: a or b; and c; must not say: "x"; or "y"' line."""
+    """Mirror of the keyword check on the state line: 'it must say "a"; and any of "b", "c" - it must not say "x"; or "y"'."""
     line = re.search(r"CORRECT (?:FINAL|CURRENT) STATE: (.*)", user).group(1)
-    say, _, forbid = line.partition("must not say:")
+    say, _, forbid = line.partition(" - it must not say")
     low = text.lower()
-    terms = [t.strip() for t in say.replace("must say:", "").split("; and ") if t.strip().strip(";")]
-    ok = all(any(a.strip().strip(";").lower() in low for a in t.split(" or ") if a.strip()) for t in terms) if need_contain else True
-    bad = [f.strip().strip('"').lower() for f in forbid.split('"; or "') if f.strip()]
-    return ok and not any(b and b.strip('";') in low for b in bad)
+    terms = [t for t in say.replace("it must say", "", 1).split("; and ") if t.strip()]
+    ok = all(any(q.lower() in low for q in re.findall(r'"([^"]+)"', t)) for t in terms) if need_contain else True
+    return ok and not any(q.lower() in low for q in re.findall(r'"([^"]+)"', forbid))
 
 
 def _render(item: Any) -> str:

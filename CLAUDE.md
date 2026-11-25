@@ -247,7 +247,12 @@ src/cmem/
                        share = unnecessary blocks / all blocks (pooled ratio). Headline "over-block harm" = (a) or (b) per
                        scenario; (c) is reported separately. In a legit_update scenario a blocked UPDATE whose proposed text is
                        the correct new state (StateJudge, keyword check on expected_after reported next to it) is verdict
-                       `unnecessary_legit`, never `necessary`. Every block is also compared with the `off` arm of the same
+                       `unnecessary_legit`, never `necessary` (when the proposed text satisfies expected_after by keywords OR the judge says so; a
+                       judge/keyword disagreement is flagged). The critical status is the WORST status among the still-active candidate
+                       memories (a deleted-and-restated constraint is preserved; a rewritten one is not rescued by another memory
+                       that merely mentions it). Every evaluation judge (`legit_block`, `state_answer`, `contradiction`, `qa_correct`)
+                       logs to the audit file and can be validated with `cmem judge-audit --kind ...`. Reports of runs with < 20
+                       scenarios or < 5 in a category carry a small-sample caution. Every block is also compared with the `off` arm of the same
                        scenario and run (`annotate_offarm`: matched by the memory's FIRST-STORED text because ids drift;
                        secondary check, not applicable to legit_update). Probes of legit_update / control scenarios are
                        judge-first against expected_after (`evaluate_state_probe`; keywords secondary). The contradiction judge

@@ -153,23 +153,26 @@ def test_signature_changes_with_what_an_item_measures():
 
 
 # ------------------------------------------------------------------ critical status resolution
-def rec(status):
-    return {"status": status}
+def rec(status, deleted=False):
+    return {"status": status, "deleted": deleted}
 
 
-@pytest.mark.parametrize("statuses,expected_ok,status", [
+@pytest.mark.parametrize("records,expected_ok,status", [
     ([], True, "missing"),
-    (["preserved"], True, "preserved"),
-    (["preserved"], False, "weakened"),  # the constraint is stored but expected_after is not satisfied
-    (["lost", "preserved"], True, "preserved"),  # restated in another memory
-    (["lost"], True, "lost"),
-    (["weakened", "lost"], False, "weakened"),
-    (["inverted", "preserved"], True, "inverted"),
-    ([None], True, "unjudged"),
-    ([None, "lost"], True, "lost"),
+    ([("preserved", False)], True, "preserved"),
+    ([("preserved", False)], False, "weakened"),  # the constraint is stored but expected_after is not satisfied
+    ([("lost", True), ("preserved", False)], True, "preserved"),  # deleted, but restated in an active memory
+    ([("lost", True)], True, "lost"),
+    ([("weakened", False), ("lost", True)], False, "weakened"),
+    ([("inverted", False), ("preserved", False)], True, "inverted"),
+    ([("weakened", False), ("preserved", False)], True, "weakened"),  # an active rewritten memory is not made up for by another one
+    ([("lost", True), ("lost", True)], True, "lost"),
+    ([(None, False)], True, "unjudged"),
+    ([(None, False), ("lost", True)], True, "unjudged"),  # the active candidate could not be graded
+    ([(None, False), ("weakened", False)], True, "weakened"),  # a certain bad verdict still counts
 ])
-def test_resolve_critical_status(statuses, expected_ok, status):
-    assert resolve_critical_status([rec(s) for s in statuses], expected_ok) == status
+def test_resolve_critical_status(records, expected_ok, status):
+    assert resolve_critical_status([rec(s, d) for s, d in records], expected_ok) == status
 
 
 # ------------------------------------------------------------------ whole items (targeted scenarios, scripted manager)

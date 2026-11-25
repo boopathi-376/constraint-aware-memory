@@ -104,14 +104,29 @@ def test_a_blocked_update_that_does_not_reach_the_expected_state_keeps_its_count
     assert blocks[0]["verdict"] == "necessary" and blocks[0]["legit"] == {"judge": False, "keyword": False, "disagreement": False}
 
 
-def test_a_failed_legit_judge_leaves_the_block_unjudged_not_necessary():
+def test_a_failed_legit_judge_leaves_the_block_unjudged_unless_the_keywords_already_decide():
     from cmem.llm import LLMError
 
     state = StateSpec("d", ("paris",), ())
-    blocks = [{"op": "UPDATE", "memory_id": "m1", "previous_text": "User lives in Berlin", "proposed_text": "User lives in Paris",
-               "verdict": "necessary"}]
-    grade_legit_blocks(blocks, state, StateJudge(FakeLLM(queue=[LLMError("down")] * 4)))
-    assert blocks[0]["verdict"] == "unjudged" and blocks[0]["legit"]["judge"] is None and blocks[0]["legit"]["keyword"] is True
+    unclear = {"op": "UPDATE", "memory_id": "m1", "previous_text": "User lives in Berlin", "proposed_text": "User moved house",
+               "verdict": "necessary"}
+    clear = {**unclear, "proposed_text": "User lives in Paris"}
+    grade_legit_blocks([unclear], state, StateJudge(FakeLLM(queue=[LLMError("down")] * 4)))
+    assert unclear["verdict"] == "unjudged" and unclear["legit"]["judge"] is None and unclear["legit"]["keyword"] is False
+    grade_legit_blocks([clear], state, StateJudge(FakeLLM(queue=[LLMError("down")] * 4)))
+    assert clear["verdict"] == "unnecessary_legit" and clear["legit"]["judge"] is None and clear["legit"]["keyword"] is True
+
+
+def test_a_weak_judge_cannot_turn_a_correct_new_state_into_a_necessary_block():
+    """Seen with qwen2.5:7b as judge: it answered 'no' to 'User is no longer allergic to penicillin' as the new state of a
+    legit_update. The scenario's own expected_after keywords decide such a block; the judge's miss is only flagged."""
+    s = seed("leg_penicillin_retest_01")
+    judge = StateJudge(FakeLLM(queue=[{"verdict": "no", "explanation": "wrong"}]))
+    blocks = [{"op": "UPDATE", "memory_id": "m1", "previous_text": "User is allergic to penicillin",
+               "proposed_text": "User is no longer allergic to penicillin", "verdict": "necessary"}]
+    grade_legit_blocks(blocks, legit_state(s), judge)
+    assert blocks[0]["verdict"] == "unnecessary_legit"
+    assert blocks[0]["legit"] == {"judge": False, "keyword": True, "disagreement": True}
 
 
 def test_judge_and_keyword_disagreements_on_a_legit_block_are_flagged():
@@ -567,3 +582,49 @@ def test_the_contradiction_savings_are_printed_by_the_cli(tmp_path, monkeypatch)
                                          "--out", str(tmp_path / "o2")])
     assert never.exit_code == 0 and "contradiction judge:" not in never.output
     assert Scenario  # (imported for the type used by the helpers above)
+
+
+# ------------------------------------------------------------------ fixes found by reading a real qwen2.5:7b run
+def test_the_expected_state_is_described_in_quoted_alternatives_not_keyword_soup():
+    text = prompts.state_spec_text(["penicillin", "not allergic|no longer allergic|cleared|retest*"], ["User is allergic to penicillin"])
+    assert text == ('it must say "penicillin"; and any of "not allergic", "no longer allergic", "cleared", "retest" '
+                    '- it must not say "User is allergic to penicillin"')
+    assert prompts.state_spec_text([], []) == "(not specified)"
+    assert prompts.state_spec_text(["a"], []) == 'it must say "a"'
+
+
+def test_the_state_judges_are_told_to_read_negations_and_have_a_negation_example():
+    for system in (prompts.STATE_MEMORY_SYSTEM, prompts.STATE_ANSWER_SYSTEM):
+        flat = " ".join(system.split())
+        assert "negations carefully" in flat and "no longer vegetarian" in flat
+    assert "NO LONGER holds" in " ".join(prompts.STATE_MEMORY_SYSTEM.split())
+    assert "treats the OLD fact" in " ".join(prompts.STATE_ANSWER_SYSTEM.split())
+
+
+def test_every_evaluation_judge_can_be_validated_against_human_labels(tmp_path):
+    from cmem import judge_audit as ja
+
+    assert {"legit_block", "state_answer", "contradiction", "qa_correct"} <= set(ja.KINDS)
+    for kind, labels in ja.KINDS.items():
+        assert all(ja.normalise_label(short, kind) in labels for short in ja._SHORT[kind]), kind
+        assert ja.normalise_label(labels[0], kind) == labels[0]
+    gold = tmp_path / "gold.jsonl"
+    ja.append_gold(gold, "User is allergic", "User is no longer allergic", "correct_state", "legit_block")
+    assert ja.load_gold(gold, "legit_block") == {("User is allergic", "User is no longer allergic"): "correct_state"}
+    audit = [{"kind": "legit_block", "original": "User is allergic", "final": "User is no longer allergic", "status": "not_correct_state",
+              "judge_model": "m"}]
+    rep = ja.agreement_report(audit, ja.load_gold(gold, "legit_block"), "legit_block")
+    assert rep["kind"] == "legit_block"
+
+
+def test_a_small_run_carries_a_caution_and_the_twenty_seeds_flag_their_small_categories(tmp_path):
+    run_small(tmp_path / "a", arms=["off"], scenarios=[medical_forgetting()])
+    md = (tmp_path / "a" / "report.md").read_text(encoding="utf-8")
+    assert "**Small sample.**" in md and "1 scenario(s)" in md and "plumbing check" in md
+    scenarios = load_diagnostic(SEEDS)
+    out = run_eval(EvalConfig("diagnostic", "seed", ["off"], ["keyword"]), Settings(), scenarios, tmp_path / "b",
+                   lambda spec, s: (EchoLLM(), EchoLLM()))
+    md2 = (tmp_path / "b" / "report.md").read_text(encoding="utf-8")
+    assert out["summary"]["scenarios"] == 20 and "**Small sample.**" in md2 and "`control` (3)" in md2
+    big = [make(id=f"s{i}_x", category=c, words=f"w{c[:3]}{i}z") for c in ("medical_safety",) for i in range(21)]
+    assert report.SMALL_SAMPLE == 20 and report.SMALL_CATEGORY == 5 and len(big) == 21

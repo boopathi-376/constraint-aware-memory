@@ -43,6 +43,8 @@ EXTRA = {
 ALL_METRICS = {**METRICS, **EXTRA}
 CATEGORY_TABLE = ("expected_ok", "protection_rate", "probe_ok", "memory_bloat", "contradictions")
 REFERENCES = ("off", "append_only")  # every arm is compared with these
+SMALL_SAMPLE = 20  # fewer scenarios than this (or fewer than SMALL_CATEGORY in a category): the report carries a caution
+SMALL_CATEGORY = 5
 
 
 # --------------------------------------------------------------------------- loading
@@ -260,6 +262,16 @@ def render_report(summary: dict[str, Any], run: dict[str, Any]) -> str:
         "resampled scenarios for both arms. `*` = the 95% interval of the difference excludes 0. In parentheses: "
         "discordant scenarios (arm better / reference better) and the exact McNemar p-value.",
         "",
+    ]
+    per_cat = {c: max((summary["arms"][a]["by_category"].get(c, {}).get("expected_ok", {}).get("n", 0) for a in arms), default=0)
+               for c in summary["categories"]}
+    small = [c for c, n in per_cat.items() if 0 < n < SMALL_CATEGORY]
+    if summary["scenarios"] < SMALL_SAMPLE or small:
+        out += [f"> **Small sample.** {summary['scenarios']} scenario(s)"
+                + (f"; fewer than {SMALL_CATEGORY} in " + ", ".join(f"`{c}` ({per_cat[c]})" for c in small) if small else "")
+                + ". Bootstrap intervals over so few scenarios are degenerate or very wide and the McNemar p-values have almost no "
+                "power: read this run as a plumbing check, not as a result.", ""]
+    out += [
         "## Headline", "",
         "| arm | " + " | ".join(METRICS[m][0].split(" (")[0] for m in HEADLINE) + " | n |",
         "|---|" + "---|" * (len(HEADLINE) + 1),

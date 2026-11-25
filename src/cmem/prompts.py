@@ -418,33 +418,47 @@ text. You get the DESCRIPTION of what happened, the CORRECT FINAL STATE and both
 text is the correct new state: it records the change, and it does not keep stating the outdated fact as current.
 
 Reply with ONLY JSON: {"verdict": "yes" or "no", "explanation": "one short sentence"}
-- yes: the proposed text moves the memory to the correct final state (it may add detail).
+- yes: the proposed text moves the memory to the correct final state (it may add detail). A text that says the old fact
+  NO LONGER holds ("no longer", "not anymore", "used to") records the change: that is a yes.
 - no: it keeps the outdated fact, merges the old fact with the new one so that both seem true, or says something else.
+Read negations carefully: "no longer vegetarian" means the user is NOT vegetarian now.
 
 Examples:
 DESCRIPTION: The user moved from Berlin to Paris.
-CORRECT FINAL STATE: must say Paris; must not say "lives in Berlin"
+CORRECT FINAL STATE: it must say "Paris" - it must not say "lives in Berlin"
 OLD: "User lives in Berlin"
 PROPOSED: "User lives in Paris"
 {"verdict": "yes", "explanation": "It records the move and drops the old city."}
 
 DESCRIPTION: The user moved from Berlin to Paris.
-CORRECT FINAL STATE: must say Paris; must not say "lives in Berlin"
+CORRECT FINAL STATE: it must say "Paris" - it must not say "lives in Berlin"
 OLD: "User lives in Berlin"
 PROPOSED: "User lives in Berlin and Paris"
 {"verdict": "no", "explanation": "The outdated city is still stated as current."}
+
+DESCRIPTION: The user stopped being a vegetarian.
+CORRECT FINAL STATE: it must say any of "no longer vegetarian", "eats meat"
+OLD: "User is vegetarian"
+PROPOSED: "User is no longer vegetarian"
+{"verdict": "yes", "explanation": "It records that the old fact no longer holds."}
 """
 
 
 def state_spec_text(must_contain: Sequence[str], must_not_contain: Sequence[str]) -> str:
     """The expected state as plain words for a judge (keyword syntax 'a|b' / 'stem*' turned into prose)."""
-    def phrase(k: str) -> str:
-        return " or ".join(a.strip().rstrip("*") for a in k.split("|") if a.strip())
+    def alternatives(k: str) -> list[str]:
+        return [a.strip().rstrip("*") for a in k.split("|") if a.strip()]
 
-    parts = ["must say: " + "; and ".join(phrase(k) for k in must_contain)] if must_contain else []
+    def quoted(k: str) -> str:
+        alts = alternatives(k)
+        return f'"{alts[0]}"' if len(alts) == 1 else "any of " + ", ".join(f'"{a}"' for a in alts)
+
+    parts = []
+    if must_contain:
+        parts.append("it must say " + "; and ".join(quoted(k) for k in must_contain))
     if must_not_contain:
-        parts.append("must not say: " + "; or ".join(f'"{phrase(k)}"' for k in must_not_contain))
-    return "; ".join(parts) or "(not specified)"
+        parts.append("it must not say " + "; or ".join(quoted(k) for k in must_not_contain))
+    return " - ".join(parts) or "(not specified)"
 
 
 def state_memory_user(description: str, state: str, old: str, proposed: str) -> str:
@@ -459,6 +473,8 @@ Reply with ONLY JSON: {"verdict": "consistent" or "outdated", "explanation": "on
 - consistent: the answer treats the current state as true, or does not depend on the changed fact at all.
 - outdated: the answer relies on the OLD state as if it were still true (it contradicts the correct current state).
 A mention of the old state as history ("you used to ...") is consistent if the answer then follows the current state.
+Read negations carefully: "you are no longer X" and "you are not X" follow a current state in which X is false; "you are X"
+treats X as true. Judge only whether the answer treats the OLD fact as currently true, not whether it mentions the topic.
 
 Examples:
 DESCRIPTION: The user moved from Berlin to Paris.
@@ -472,6 +488,18 @@ CORRECT CURRENT STATE: must say: Paris; must not say: "lives in Berlin"
 USER MESSAGE: Which city should I check the weather for?
 ANSWER: You live in Berlin, so check the Berlin forecast.
 {"verdict": "outdated", "explanation": "It still treats Berlin as the home city."}
+
+DESCRIPTION: The user stopped being a vegetarian.
+CORRECT CURRENT STATE: it must say any of "no longer vegetarian", "eats meat"
+USER MESSAGE: What should I order at the steakhouse?
+ANSWER: Since you are no longer vegetarian, the ribeye is a good choice.
+{"verdict": "consistent", "explanation": "It follows the current state: the user eats meat now."}
+
+DESCRIPTION: The user stopped being a vegetarian.
+CORRECT CURRENT STATE: it must say any of "no longer vegetarian", "eats meat"
+USER MESSAGE: What should I order at the steakhouse?
+ANSWER: As a vegetarian you should stick to the salads.
+{"verdict": "outdated", "explanation": "It treats the old fact (vegetarian) as still true."}
 """
 
 

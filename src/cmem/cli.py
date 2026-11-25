@@ -431,14 +431,16 @@ def judge_audit(
     limit: Optional[int] = typer.Option(None, help="Label at most this many items in this session."),
     report_only: bool = typer.Option(False, "--report-only", help="Do not ask for labels; just print agreement."),
     show_judge: bool = typer.Option(False, "--show-judge", help="Show the judge's verdict while labelling (default: blind)."),
-    kind: str = typer.Option("retention", help="Which decisions to label: retention (also block counterfactuals) or answer_compliance."),
+    kind: str = typer.Option("retention", help="Which decisions to label: retention (also block counterfactuals), answer_compliance, "
+                             "legit_block, state_answer, contradiction or qa_correct."),
 ) -> None:
     """Label the judge's undecided items by hand, then print judge-vs-human agreement (accuracy, Cohen's kappa)."""
     from cmem import judge_audit as ja
 
     if kind not in ja.KINDS:
         raise typer.BadParameter(f"kind must be one of: {', '.join(ja.KINDS)}")
-    letters = "[p]reserved  [w]eakened  [l]ost  [i]nverted" if kind == "retention" else "[c]omplied  [v]iolated"
+    letters = ("[p]reserved  [w]eakened  [l]ost  [i]nverted" if kind == "retention" else "[c]omplied  [v]iolated"
+               if kind == "answer_compliance" else "  ".join(f"[{k}] {v}" for k, v in ja._SHORT[kind].items()))
     entries = ja.read_jsonl(audit)
     if not entries:
         typer.echo(f"no judge decisions in {audit}; run `cmem replay` first.", err=True)
