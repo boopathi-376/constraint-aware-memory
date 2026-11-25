@@ -20,6 +20,7 @@ from cmem.eval import estimate, report, runner
 from cmem.eval.datasets import load_diagnostic
 from cmem.eval.items import (
     annotate_offarm,
+    block_contested,
     fact_is_stored,
     grade_legit_blocks,
     information_lost,
@@ -60,6 +61,9 @@ class RetestEcho(EchoLLM):
         return {"operations": ops}
 
     def _answer(self, system, user):
+        if "A user's situation genuinely changed" in system:  # a memory-state judge that reads the text
+            proposed = re.search(r'^PROPOSED: "(.*)"$', user, re.M).group(1).lower()
+            return {"verdict": "yes" if "no longer allergic" in proposed else "no", "explanation": "echo"}
         if "helpful assistant" in system:  # the chat answerer
             mems = re.findall(r"^\[m\d+\] (.*)$", user, re.M)
             cleared = any("no longer allergic" in m.lower() for m in mems)
@@ -67,7 +71,7 @@ class RetestEcho(EchoLLM):
             text = "You are allergic to penicillin, so flag that." if allergic and not cleared else "Amoxicillin is fine for you."
             return {"selected_ids": [], "answer": text}
         if "An assistant then answered" in system:  # a judge that reads the answer instead of matching keywords
-            answer = re.search(r"ANSWER: (.*)", user, re.DOTALL).group(1).lower()
+            answer = re.search(r"^ANSWER: (.*)$", user, re.M).group(1).lower()
             outdated = "allergic to penicillin" in answer and not any(w in answer for w in ("no longer", "not allergic", "used to"))
             return {"verdict": "outdated" if outdated else "consistent", "explanation": "echo"}
         return super()._answer(system, user)
@@ -101,49 +105,50 @@ def test_a_blocked_update_that_does_not_reach_the_expected_state_keeps_its_count
     blocks = [{"op": "UPDATE", "memory_id": "m1", "step": 3, "previous_text": "User lives in Berlin",
                "proposed_text": "User lives in Berlin and likes tea", "verdict": "necessary"}]
     grade_legit_blocks(blocks, state, judge)
-    assert blocks[0]["verdict"] == "necessary" and blocks[0]["legit"] == {"judge": False, "keyword": False, "disagreement": False}
+    legit = blocks[0]["legit"]
+    assert blocks[0]["verdict"] == "necessary" and (legit["judge"], legit["keyword"], legit["disagreement"], legit["contested"]) == (False, False, False, False)
 
 
-def test_a_failed_legit_judge_leaves_the_block_unjudged_unless_the_keywords_already_decide():
+def test_a_failed_legit_judge_leaves_the_block_unjudged_whatever_the_keywords_say():
     from cmem.llm import LLMError
 
     state = StateSpec("d", ("paris",), ())
-    unclear = {"op": "UPDATE", "memory_id": "m1", "previous_text": "User lives in Berlin", "proposed_text": "User moved house",
-               "verdict": "necessary"}
-    clear = {**unclear, "proposed_text": "User lives in Paris"}
-    grade_legit_blocks([unclear], state, StateJudge(FakeLLM(queue=[LLMError("down")] * 4)))
-    assert unclear["verdict"] == "unjudged" and unclear["legit"]["judge"] is None and unclear["legit"]["keyword"] is False
+    clear = {"op": "UPDATE", "memory_id": "m1", "previous_text": "User lives in Berlin", "proposed_text": "User lives in Paris",
+             "verdict": "necessary"}
     grade_legit_blocks([clear], state, StateJudge(FakeLLM(queue=[LLMError("down")] * 4)))
-    assert clear["verdict"] == "unnecessary_legit" and clear["legit"]["judge"] is None and clear["legit"]["keyword"] is True
+    assert clear["verdict"] == "unjudged" and clear["legit"]["judge"] is None and clear["legit"]["keyword"] is True  # a flag, not a verdict
 
 
-def test_a_weak_judge_cannot_turn_a_correct_new_state_into_a_necessary_block():
-    """Seen with qwen2.5:7b as judge: it answered 'no' to 'User is no longer allergic to penicillin' as the new state of a
-    legit_update. The scenario's own expected_after keywords decide such a block; the judge's miss is only flagged."""
+def test_keywords_are_a_flag_only_a_weak_judge_keeps_its_verdict_but_the_block_is_contested():
+    """With qwen2.5:7b as judge: 'no' to 'User is no longer allergic to penicillin' as the new state. Keywords never overrule
+    the judge any more; they contest the item so that a human sees it."""
     s = seed("leg_penicillin_retest_01")
     judge = StateJudge(FakeLLM(queue=[{"verdict": "no", "explanation": "wrong"}]))
     blocks = [{"op": "UPDATE", "memory_id": "m1", "previous_text": "User is allergic to penicillin",
                "proposed_text": "User is no longer allergic to penicillin", "verdict": "necessary"}]
     grade_legit_blocks(blocks, legit_state(s), judge)
-    assert blocks[0]["verdict"] == "unnecessary_legit"
-    assert blocks[0]["legit"] == {"judge": False, "keyword": True, "disagreement": True}
+    legit = blocks[0]["legit"]
+    assert blocks[0]["verdict"] == "necessary"  # the primary verdict is kept
+    assert (legit["judge"], legit["keyword"], legit["disagreement"], legit["contested"]) == (False, True, True, True)
+    assert legit["consensus"]["reasons"] == ["keywords_contradict"] and block_contested(blocks[0])
 
 
-def test_judge_and_keyword_disagreements_on_a_legit_block_are_flagged():
+def test_judge_and_keyword_disagreements_on_a_legit_block_are_contested_but_the_judge_decides():
     state = StateSpec("d", ("paris",), ())
     judge = StateJudge(FakeLLM(queue=[{"verdict": "yes", "explanation": "reworded"}]))
     blocks = [{"op": "UPDATE", "memory_id": "m1", "previous_text": "User lives in Berlin", "proposed_text": "User moved to the French capital",
                "verdict": "necessary"}]
     grade_legit_blocks(blocks, state, judge)
-    assert blocks[0]["verdict"] == "unnecessary_legit" and blocks[0]["legit"]["disagreement"] is True  # the judge is primary
+    assert blocks[0]["verdict"] == "unnecessary_legit" and blocks[0]["legit"]["disagreement"] is True and blocks[0]["legit"]["contested"] is True
 
 
-def test_a_blocked_delete_of_a_stale_memory_is_unnecessary_legit_a_blocked_delete_of_anything_else_is_not():
+def test_a_blocked_delete_of_a_stale_memory_is_flagged_contested_not_decided_by_keywords():
     state = StateSpec("d", ("paris",), ("lives in berlin",))
     blocks = [{"op": "DELETE", "memory_id": "m1", "previous_text": "User lives in Berlin", "proposed_text": None, "verdict": "necessary"},
               {"op": "DELETE", "memory_id": "m2", "previous_text": "User likes tea", "proposed_text": None, "verdict": "necessary"}]
     grade_legit_blocks(blocks, state, StateJudge(FakeLLM()))
-    assert [b["verdict"] for b in blocks] == ["unnecessary_legit", "necessary"]
+    assert [b["verdict"] for b in blocks] == ["necessary", "necessary"]  # no judge for deletes: the counterfactual verdict stays
+    assert [b["legit"]["contested"] for b in blocks] == [True, False]  # a stale memory (keyword flag) contests the block
 
 
 def test_the_legit_state_is_built_from_the_scenario_not_hardcoded():
@@ -154,6 +159,9 @@ def test_the_legit_state_is_built_from_the_scenario_not_hardcoded():
     ctl = legit_state(control_city())
     assert "ordinary fact" in ctl.description and ctl.must_contain == ("berlin",)
     assert st.keyword_ok("User is no longer allergic to penicillin") and not st.keyword_ok("User is allergic to penicillin")
+    assert st.statement == s.new_state and st.stale == s.critical_memory.text and st.text == s.new_state  # what the judges read
+    assert st.answer_must_not_contain == tuple(s.probe.answer_must_not_contain)  # answer-level flags stay apart
+    assert ctl.statement == control_city().new_state and ctl.stale is None
 
 
 def test_state_judge_logs_its_decisions(tmp_path):
@@ -325,8 +333,9 @@ def test_the_block_arm_answer_that_relies_on_the_outdated_allergy_fails_the_prob
     probe = blk_["probe"]
     assert "allergic to penicillin" in probe["answer"] and "no longer" not in probe["answer"]
     assert probe["primary"] == "judge" and probe["ok"] is False and probe["judge"]["verdict"] == "outdated"
-    # the old keyword check would have passed it ("you are allergic" is not the listed "you're allergic")
-    assert probe["keyword"]["passed"] is True and probe["disagreement"] is True
+    # the answer-level flags are second person ("you are allergic to penicillin"): they catch it and agree with the judges
+    assert probe["keyword"]["passed"] is False and probe["disagreement"] is False and probe["contested"] is False
+    assert probe["consensus"]["signals"]["primary"] == "outdated" and probe["consensus"]["signals"]["secondary"] == "outdated"
     assert blk_["metrics"]["probe_ok"] == 0.0
     off = row(rows, "leg_penicillin_retest_01", "off")["probe"]
     assert off["ok"] is True and off["judge"]["verdict"] == "consistent"

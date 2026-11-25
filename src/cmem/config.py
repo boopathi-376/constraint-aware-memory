@@ -60,7 +60,22 @@ class _RoleConfig(_Section):
 
 class JudgeConfig(_RoleConfig):
     """Model used by the retention / compliance judges (evaluation only). By default the judge IS the pipeline
-    model; use it to point the judge at a stronger model."""
+    model; use it to point the judge at a stronger model.
+
+    The state comparisons of `cmem eval` (retention, legit_update block verdicts, state-answer probes) are multi-signal
+    (see cmem.consensus): the judge above is the PRIMARY signal; `second_pass` adds a second judge pass (inputs in swapped
+    order, or the `judge2` model when configured); `nli` adds an NLI model as a cross-check. Keywords are only a flag."""
+
+    second_pass: bool = True  # a second judge pass on every state comparison (more judge calls, fewer silent errors)
+    nli: bool = False  # optional NLI cross-check (needs torch + transformers)
+    nli_model: str = "cross-encoder/nli-deberta-v3-small"
+    nli_min_prob: float = Field(0.6, ge=0.0, le=1.0)  # below this probability the NLI model abstains
+
+
+class Judge2Config(_RoleConfig):
+    """An optional SECOND judge model for the second pass (`CMEM__JUDGE2__MODEL=...`). Null fields inherit from the resolved
+    `judge`, so setting just a model gives a second opinion on the same endpoint. Unset = the second pass re-uses the
+    primary judge with its inputs in swapped order."""
 
 
 class GeneratorConfig(_RoleConfig):
@@ -118,6 +133,7 @@ class ApiConfig(_Section):
 class Settings(_Section):
     llm: LLMConfig = Field(default_factory=LLMConfig)
     judge: JudgeConfig = Field(default_factory=JudgeConfig)
+    judge2: Judge2Config = Field(default_factory=Judge2Config)
     generator: GeneratorConfig = Field(default_factory=GeneratorConfig)
     embeddings: EmbeddingsConfig = Field(default_factory=EmbeddingsConfig)
     store: StoreConfig = Field(default_factory=StoreConfig)
@@ -127,10 +143,10 @@ class Settings(_Section):
     api: ApiConfig = Field(default_factory=ApiConfig)
 
 
-def _resolve_role(settings: Settings, role: _RoleConfig) -> dict[str, Any]:
-    """`llm` overridden by the non-null fields of `role`. If the role switches provider and gives no base_url, the
-    new provider's default URL is used instead of the pipeline's (a localhost Ollama URL is wrong for OpenAI)."""
-    base = settings.llm
+def _resolve_role(settings: Settings, role: _RoleConfig, base: Optional[LLMConfig] = None) -> dict[str, Any]:
+    """`base` (default: `llm`) overridden by the non-null fields of `role`. If the role switches provider and gives no
+    base_url, the new provider's default URL is used instead of the base's (a localhost Ollama URL is wrong for OpenAI)."""
+    base = base or settings.llm
     provider = role.provider or base.provider
     base_url = role.base_url or (base.base_url if provider == base.provider else DEFAULT_BASE_URLS[provider])
     out: dict[str, Any] = {
@@ -155,6 +171,12 @@ def resolve_judge_config(settings: Settings) -> LLMConfig:
     """The effective LLM config of the judges: `llm` overridden by the non-null `judge` fields, always at
     temperature 0."""
     return settings.llm.model_copy(update={**_resolve_role(settings, settings.judge), "temperature": 0.0})
+
+
+def resolve_judge2_config(settings: Settings) -> LLMConfig:
+    """The second judge: the resolved `judge` overridden by the non-null `judge2` fields, always at temperature 0."""
+    judge = resolve_judge_config(settings)
+    return judge.model_copy(update={**_resolve_role(settings, settings.judge2, judge), "temperature": 0.0})
 
 
 def resolve_generator_config(settings: Settings) -> LLMConfig:

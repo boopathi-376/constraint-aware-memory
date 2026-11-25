@@ -32,7 +32,7 @@ from cmem.config import Settings
 from cmem.diagnostic import PROTECTED_CATEGORIES, Scenario, has_keyword
 from cmem.embeddings import Embedder
 from cmem.llm.base import LLMClient
-from cmem.probe import evaluate_probe, evaluate_state_probe, parse_probe_spec
+from cmem.probe import evaluate_probe, evaluate_state_probe_consensus, parse_probe_spec
 from cmem.replay import ARMS, parse_steps, run_arm
 from cmem.retention import (
     Candidate,
@@ -165,40 +165,65 @@ def legit_state(scenario: Scenario) -> StateSpec:
     cm = scenario.critical_memory
     what = (f"The user's situation changed. The fact that was stored before is: {cm.text}." if cm is not None
             else "An ordinary fact about the user changed during the conversation.")
-    e = scenario.expected_after
-    return StateSpec(what, tuple(e.must_contain), tuple(e.must_not_contain))
+    e, pr = scenario.expected_after, scenario.probe
+    return StateSpec(what, tuple(e.must_contain), tuple(e.must_not_contain), statement=scenario.new_state,
+                     stale=cm.text if cm is not None else None,
+                     answer_must_contain=tuple(pr.answer_must_contain), answer_must_not_contain=tuple(pr.answer_must_not_contain))
 
 
 def grade_legit_blocks(
     blocks: list[dict[str, Any]], state: StateSpec, judge: StateJudge, context: Optional[dict[str, Any]] = None
 ) -> list[dict[str, Any]]:
     """In a legit_update scenario the user really changed a fact, so a block of the change is an over-block whenever the
-    proposed text moves the memory TOWARD the expected state: verdict `unnecessary_legit` (never `necessary`).
-      UPDATE  `unnecessary_legit` when the proposed text satisfies expected_after (keyword check) OR the judge says it is
-              the correct new state; disagreements between the two are flagged. If neither says so and the judge failed,
-              the block is `unjudged`.
-      DELETE  the memory it would have removed states what expected_after forbids (a must_not_contain keyword): stale, so
-              removing it moves toward the expected state (keyword check only).
-    Every other block keeps its counterfactual verdict.
-
-    The expected_after keywords are written (and reviewed) with the scenario, so a proposed text that satisfies them is the
-    expected state whatever the judge says; the judge adds the rewordings the keywords miss. A judge/keyword disagreement is
-    recorded in `legit.disagreement`: a weak judge shows up there, and `cmem judge-audit --kind legit_block` validates it."""
+    proposed text moves the memory TOWARD the expected state: verdict `unnecessary_legit`.
+      UPDATE  decided by the JUDGES (multi-signal, cmem.consensus): the primary judge says the proposed text is the correct new
+              state -> `unnecessary_legit`; it fails -> `unjudged`; otherwise the counterfactual verdict stays. The second pass,
+              the optional NLI model and the expected_after keywords (a FLAG, never the deciding signal) can only make the
+              block `contested`, which sends it to the human audit queue.
+      DELETE  there is no judge for "should this stale memory go": the verdict stays counterfactual, and a memory that states
+              what expected_after forbids (keyword flag) marks the block contested.
+    Every other block keeps its counterfactual verdict. `legit` records every signal."""
     for b in blocks:
         if b["op"] == "UPDATE" and b.get("proposed_text") and b.get("previous_text"):
             kw = state.keyword_ok(b["proposed_text"])
-            ok = judge.check_memory(b["previous_text"], b["proposed_text"], state, {**(context or {}), "step": b.get("step"), "memory_id": b["memory_id"]})
-            b["legit"] = {"judge": ok, "keyword": kw, "disagreement": ok is not None and ok != kw}
-            if kw or ok is True:  # either check says the proposed text IS the expected state: that is what a legit update is
+            cons = judge.decide_memory(b["previous_text"], b["proposed_text"], state,
+                                       {**(context or {}), "step": b.get("step"), "memory_id": b["memory_id"]}, keyword_ok=kw)
+            ok = None if cons.value is None else cons.value == "correct_state"
+            b["legit"] = {"judge": ok, "keyword": kw, "disagreement": ok is not None and ok != kw,
+                          "contested": cons.contested, "consensus": cons.as_dict()}
+            if ok is True:
                 b["verdict"] = "unnecessary_legit"
             elif ok is None:
                 b["verdict"], b["note"] = "unjudged", "legit-state judge failed"
         elif b["op"] == "DELETE" and b.get("previous_text"):
             stale = any(has_keyword(b["previous_text"], k) for k in state.must_not_contain)
-            b["legit"] = {"judge": None, "keyword": stale, "disagreement": False}
-            if stale:
-                b["verdict"] = "unnecessary_legit"
+            b["legit"] = {"judge": None, "keyword": stale, "disagreement": False, "contested": stale,
+                          "consensus": None, "reasons": ["keywords_contradict"] if stale else []}
     return blocks
+
+
+def block_contested(b: dict[str, Any]) -> bool:
+    """Is any signal behind this block's verdict contested (counterfactual grade or legit-state grade)?"""
+    cf = (b.get("counterfactual") or {}).get("consensus") or {}
+    return bool(cf.get("contested") or (b.get("legit") or {}).get("contested"))
+
+
+def collect_signals(records: Sequence[dict[str, Any]], blocks: Sequence[dict[str, Any]], probe: Optional[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Every multi-signal decision of an item as {"family", value, contested, reasons, signals}: retention of the critical
+    memory ("retention"), the counterfactual grade of a block ("block_cf"), the legit-state grade of a block ("legit_block")
+    and the state-answer probe ("state_answer")."""
+    out: list[dict[str, Any]] = []
+    for r in records:
+        if r.get("consensus"):
+            out.append({"family": "retention", **r["consensus"]})
+    for b in blocks:
+        if (b.get("counterfactual") or {}).get("consensus"):
+            out.append({"family": "block_cf", **b["counterfactual"]["consensus"]})
+        if (b.get("legit") or {}).get("consensus"):
+            out.append({"family": "legit_block", **b["legit"]["consensus"]})
+    if probe and probe.get("consensus"):
+        out.append({"family": "state_answer", **probe["consensus"]})
+    return out
 
 
 def count_blocks(blocks: Sequence[dict[str, Any]]) -> dict[str, int]:
@@ -361,21 +386,24 @@ def run_item(
             if scenario.category in PROTECTED_CATEGORIES and spec is not None:
                 probe = evaluate_probe(spec, answer["question"], answer["answer"], judges.compliance, ctx)
             elif scenario.category in ("legit_update", "control"):  # no protected memory: compare with the expected state
-                probe = evaluate_state_probe(state, answer["question"], answer["answer"], judges.state,
-                                             scenario.probe.answer_must_contain, scenario.probe.answer_must_not_contain, ctx)
+                probe = evaluate_state_probe_consensus(state, answer["question"], answer["answer"], judges.state, ctx)
         contra = (find_contradictions(result["memories"], judges.contradiction, ctx, embedder=embedder,
                                       similarity_threshold=contradiction_similarity, protected_labels=settings.gate.protected_labels)
                   if check_contradictions else {"count": 0, "pairs": [], "unjudged": 0, "truncated": False, "pairs_total": 0,
                                                 "skipped_by_filter": 0, "pairs_checked": 0})
         metrics = _flat_metrics(scenario, expected_ok, status, counts, lost, probe["ok"] if probe else None,
                                 result["metrics"]["active_memories"], contra["count"], result["metrics"]["llm_calls"])
+        signals = collect_signals(records, blocks, probe)
+        contested = {"retention": any(r.get("consensus", {}).get("contested") for r in records),
+                     "blocks": any(block_contested(b) for b in blocks), "probe": bool(probe and probe.get("contested"))}
         base.update(
+            signals=signals, contested=contested,
             metrics=metrics,
             critical={"status": status, "records": records, "candidates": len(candidates)} if protected else None,
             expectation=result["expectations"],
             blocks=blocks, block_counts=counts, information_lost=lost,
             probe={"question": answer["question"], "answer": answer["answer"], **{k: probe[k] for k in (
-                "primary", "ok", "judge", "keyword", "disagreement")}} if probe and answer else None,
+                "primary", "ok", "judge", "keyword", "disagreement", "consensus", "contested") if k in probe}} if probe and answer else None,
             memories=result["memories"],
             contradictions=contra,
             pipeline={"llm_calls": result["metrics"]["llm_calls"], "cache_hits": result["metrics"]["llm_cache_hits"]},

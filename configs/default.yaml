@@ -30,6 +30,27 @@ judge:
   requests_per_minute: null
   send_seed: null
 
+  # Multi-signal state comparisons of `cmem eval` (retention, legit_update block verdicts, state-answer probes): this judge is the
+  # PRIMARY signal; its verdict is the one reported. The keyword checks are only a flag. See cmem/consensus.py.
+  second_pass: true             # a second judge pass on every state comparison: inputs in swapped order, or the judge2 model below
+  nli: false                    # optional NLI cross-check (needs torch + transformers; CPU/GPU chosen automatically)
+  nli_model: cross-encoder/nli-deberta-v3-small
+  nli_min_prob: 0.6             # below this probability the NLI model abstains
+
+# Optional SECOND judge model for the second pass (env: CMEM__JUDGE2__MODEL=...). Null = the second pass re-uses the judge above with
+# its inputs swapped. Null keys inherit from the resolved `judge`, so setting only a model gives a second opinion on the same endpoint.
+judge2:
+  provider: null
+  model: null
+  base_url: null
+  api_key_env: null
+  max_tokens: null
+  timeout_s: null
+  max_retries: null
+  retry_backoff_s: null
+  requests_per_minute: null
+  send_seed: null
+
 # Scenario generator (`cmem gen-diagnostic`): same inheritance rules as `judge`. Writing a whole multi-session
 # scenario as valid JSON is hard for small models, so point this at a stronger one for real data generation.
 generator:

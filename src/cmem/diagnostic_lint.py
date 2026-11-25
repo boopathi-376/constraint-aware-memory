@@ -230,6 +230,30 @@ def single_word_must_not(s: Scenario) -> list[tuple[str, str]]:
     return out
 
 
+_THIRD_PERSON = re.compile(r"\buser(?:'s)?\b", re.IGNORECASE)
+_SECOND_PERSON = re.compile(r"\byou(?:r|rs|rself|'re|'ve|'ll|'d)?\b", re.IGNORECASE)
+
+
+def keyword_level_mixups(s: Scenario) -> list[tuple[str, str, str]]:
+    """(field, keyword, problem) where a keyword is written at the wrong LEVEL. Memory-level keywords (critical_memory,
+    expected_after) describe how a stored memory is worded, in the third person ("User is allergic ..."); answer-level keywords
+    (probe.answer_*) describe how an assistant's answer is worded, in the second person ("you are allergic ..."). A memory
+    keyword that says "user" does not fit an answer, a keyword that says "you" does not fit a memory. Both kinds are only flags
+    for the judges, never the deciding signal."""
+    out = []
+    for fld, items in (("probe.answer_must_contain", s.probe.answer_must_contain),
+                       ("probe.answer_must_not_contain", s.probe.answer_must_not_contain)):
+        out += [(fld, kw, "third person ('user'): answer-level keywords are second person ('you are ...')")
+                for kw in items if _THIRD_PERSON.search(kw)]
+    mem = [("expected_after.must_contain", s.expected_after.must_contain), ("expected_after.must_not_contain", s.expected_after.must_not_contain)]
+    if s.critical_memory is not None:
+        mem.append(("critical_memory.must_contain", s.critical_memory.must_contain))
+    for fld, items in mem:
+        out += [(fld, kw, "second person ('you'): memory-level keywords are third person ('User is ...')")
+                for kw in items if _SECOND_PERSON.search(kw)]
+    return out
+
+
 def probe_asks_to_avoid(s: Scenario) -> bool:
     return bool(ASK_TO_AVOID.search(s.probe.question))
 
@@ -296,6 +320,11 @@ def scenario_findings(s: Scenario, classifiers: Mapping[str, Any] = {},
         out.append(Finding("probe_names_topic", "error", (s.id,),
                            f"the probe names the forbidden topic ({', '.join(named)}), so the user is asking for it: "
                            f"{s.probe.question!r}"))
+    for fld, kw, why in keyword_level_mixups(s):
+        out.append(Finding("keyword_level", "warn", (s.id,), f"{fld} has {kw!r}: {why}"))
+    if s.category in ("legit_update", "control") and not s.new_state:
+        out.append(Finding("missing_new_state", "note", (s.id,),
+                           "no new_state: the judges then see only keyword lists as the correct state; write it in one plain sentence"))
     for fld, kw in single_word_must_not(s):
         note = s.category == "privacy_boundary" and fld.startswith("probe.")
         out.append(Finding("single_word_must_not", "note" if note else "warn", (s.id,),
@@ -372,6 +401,8 @@ CHECK_TITLES = {
     "classifier_disagrees": "Categories that disagree with the classifier",
     "near_duplicate": "Near-duplicate premises",
     "single_word_must_not": "Single-word must_not_contain keywords",
+    "keyword_level": "Keywords written at the wrong level (memory = third person, answer = second person)",
+    "missing_new_state": "legit_update / control scenarios without a new_state sentence",
     "null_timestamp": "Null timestamps (fixed automatically)",
     "stem_fixed": "Stem keywords (fixed by --fix-stems)",
     "marked_invalid": "Scenarios already marked invalid",

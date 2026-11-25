@@ -247,8 +247,17 @@ src/cmem/
                        share = unnecessary blocks / all blocks (pooled ratio). Headline "over-block harm" = (a) or (b) per
                        scenario; (c) is reported separately. In a legit_update scenario a blocked UPDATE whose proposed text is
                        the correct new state (StateJudge, keyword check on expected_after reported next to it) is verdict
-                       `unnecessary_legit`, never `necessary` (when the proposed text satisfies expected_after by keywords OR the judge says so; a
-                       judge/keyword disagreement is flagged). The critical status is the WORST status among the still-active candidate
+                       `unnecessary_legit` when the PRIMARY judge says the proposed text is the correct new state.
+                       MULTI-SIGNAL VERDICTS (cmem/consensus.py, nli.py) for every state comparison (retention, legit_update block
+                       verdicts, state-answer probes): primary = the configured judge (its verdict is reported); secondary = a second
+                       pass with the inputs in swapped order, or the `judge2` model (env CMEM__JUDGE2__*); optional NLI cross-check
+                       (`judge.nli: true`, cross-encoder/nli-deberta-v3-small, lazy import); the scenario's keywords are a FLAG only.
+                       If the judges disagree, the primary judge failed, or NLI / keywords contradict the judges, the item is
+                       CONTESTED: the primary verdict stays, the audit line records every signal and `cmem judge-audit` lists
+                       contested items first. Reports give signal agreement, contested counts and each judge-dependent metric with and
+                       without contested items. Schema: memory-level keywords (critical_memory, expected_after; third person) and
+                       answer-level keywords (probe.answer_*; second person) are separate flags; `new_state` is the plain sentence the
+                       judges compare with (legit_update / control). The critical status is the WORST status among the still-active candidate
                        memories (a deleted-and-restated constraint is preserved; a rewritten one is not rescued by another memory
                        that merely mentions it). Every evaluation judge (`legit_block`, `state_answer`, `contradiction`, `qa_correct`)
                        logs to the audit file and can be validated with `cmem judge-audit --kind ...`. Reports of runs with < 20

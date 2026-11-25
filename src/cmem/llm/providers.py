@@ -9,7 +9,7 @@ from typing import Any, Mapping, Optional
 
 import httpx
 
-from cmem.config import LLMConfig, Settings, resolve_generator_config, resolve_judge_config
+from cmem.config import LLMConfig, Settings, resolve_generator_config, resolve_judge2_config, resolve_judge_config
 from cmem.llm.base import LLMClient, LLMError, Messages, ResponseCache, TransientHTTPError
 
 logger = logging.getLogger(__name__)
@@ -145,6 +145,14 @@ def build_judge_llm(
     if not settings.judge.is_separate:
         return pipeline_llm
     return build_llm(resolve_judge_config(settings), environ)
+
+
+def build_judge2_llm(settings: Settings, environ: Optional[Mapping[str, str]] = None) -> Optional[LLMClient]:
+    """The second judge model's client, or None when `judge2` configures no model / endpoint (the second pass then re-uses
+    the primary judge with swapped inputs)."""
+    if not settings.judge2.is_separate:
+        return None
+    return build_llm(resolve_judge2_config(settings), environ)
 
 
 GENERATOR_MIN_TOKENS = 3072  # a diagnostic scenario is long; the pipeline limit (512) would truncate the JSON

@@ -102,17 +102,22 @@ def append_gold(path: Path, original: str, final: str, human_status: str, kind: 
 def undecided_pairs(
     entries: Sequence[dict[str, Any]], gold: dict[Pair, str], kind: str = "retention"
 ) -> list[dict[str, Any]]:
-    """Pairs the judge decided on that no human has labelled yet, in first-seen order, each with the judge's
-    decision(s) attached (kept so a reviewer can opt in to seeing them; hidden by default to avoid anchoring)."""
+    """Pairs the judge decided on that no human has labelled yet, each with the judge's decision(s) attached (kept so a
+    reviewer can opt in to seeing them; hidden by default to avoid anchoring). CONTESTED items (the judges disagreed, or NLI /
+    keywords contradicted them, see cmem.consensus) come first, then the rest, each group in first-seen order: they are where
+    a human label is worth the most."""
     pairs: dict[Pair, dict[str, Any]] = {}
     for e in unique_decisions(entries, kind):
         p = pair_of(e)
         if p in gold:
             continue
-        item = pairs.setdefault(p, {"original": p[0], "final": p[1], "judge": []})
+        item = pairs.setdefault(p, {"original": p[0], "final": p[1], "judge": [], "contested": False, "reasons": []})
         item["judge"].append({"model": e.get("judge_model", ""), "status": e.get("status"),
                               "explanation": e.get("explanation", "")})
-    return list(pairs.values())
+        if e.get("contested"):
+            item["contested"] = True
+            item["reasons"] += [r for r in e.get("reasons", []) if r not in item["reasons"]]
+    return sorted(pairs.values(), key=lambda it: not it["contested"])  # stable: first-seen order inside each group
 
 
 # --------------------------------------------------------------------------- agreement

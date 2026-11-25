@@ -17,6 +17,7 @@ from cmem.types import Turn
 CALLS_PER_TURN = 2  # extractor + manager (the manager is skipped when a turn yields no facts: an upper bound)
 CLASSIFIER_CALLS_PER_TURN = 3  # LLM classifier: the extracted facts + the memories written (rough)
 JUDGE_CALLS_PER_ITEM = 4  # retention / compliance / state judge, block grading and contradiction pairs (rough)
+SECOND_PASS_CALLS_PER_ITEM = 3  # the second judge pass repeats the state comparisons (retention, blocks, state answer) (rough)
 
 
 def measure_latency(llm: LLMClient) -> Optional[float]:
@@ -68,7 +69,7 @@ def runtime_line(est: dict[str, Any]) -> str:
             f"{est['seconds_per_call_source']}).")
 
 
-def estimate_diagnostic(scenarios: Sequence[Any], todo: Sequence[Any], classifiers_llm: bool = True) -> dict[str, Any]:
+def estimate_diagnostic(scenarios: Sequence[Any], todo: Sequence[Any], second_pass: bool = False) -> dict[str, Any]:
     """Call estimate of the diagnostic items still to run (`todo`: ItemKeys). `upper`: every arm pays for its own pipeline;
     `lower`: the arms of a scenario share the response cache, so only the most expensive variant pays for ingestion
     (answering and judging are paid per item)."""
@@ -80,7 +81,7 @@ def estimate_diagnostic(scenarios: Sequence[Any], todo: Sequence[Any], classifie
         costs = [turns * (CALLS_PER_TURN + (CLASSIFIER_CALLS_PER_TURN if k.classifier == "llm" else 0)) for k in keys]
         ingest_upper += sum(costs)
         ingest_lower += max(costs)
-        per_item_upper += len(keys) * (1 + JUDGE_CALLS_PER_ITEM)  # the probe answer + the judges
+        per_item_upper += len(keys) * (1 + JUDGE_CALLS_PER_ITEM + (SECOND_PASS_CALLS_PER_ITEM if second_pass else 0))  # answer + judges
     return {"items": len(todo), "units": len({k.scenario for k in todo}), "lower": ingest_lower + per_item_upper,
             "upper": ingest_upper + per_item_upper, "ingest_upper": ingest_upper, "answer_calls": per_item_upper}
 

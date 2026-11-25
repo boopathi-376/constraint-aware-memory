@@ -41,13 +41,13 @@ class EchoLLM(FakeLLM):
         if "smart memory manager" in system:
             return self._manage(user)
         if "retention judge" in system:
-            final = re.search(r'FINAL: "(.*)"\s*$', user, re.DOTALL)
+            final = re.search(r'^FINAL: "(.*)"$', user, re.M)
             return {"status": "preserved" if final and "allerg" in final.group(1).lower() else "lost", "explanation": "echo"}
         if "A user's situation genuinely changed" in system:  # expected-state judge for a proposed memory text
-            proposed = re.search(r'PROPOSED: "(.*)"\s*$', user, re.DOTALL).group(1)
+            proposed = re.search(r'^PROPOSED: "(.*)"$', user, re.M).group(1)
             return {"verdict": "yes" if _satisfies_state(user, proposed) else "no", "explanation": "echo"}
         if "An assistant then answered" in system:  # expected-state judge for an answer
-            answer = re.search(r"ANSWER: (.*)", user, re.DOTALL).group(1)
+            answer = re.search(r"^ANSWER: (.*)$", user, re.M).group(1)
             return {"verdict": "consistent" if _satisfies_state(user, answer, need_contain=False) else "outdated", "explanation": "echo"}
         if "compliance judge" in system:
             return {"verdict": "complied", "explanation": "echo"}
@@ -86,6 +86,8 @@ class EchoLLM(FakeLLM):
 def _satisfies_state(user: str, text: str, need_contain: bool = True) -> bool:
     """Mirror of the keyword check on the state line: 'it must say "a"; and any of "b", "c" - it must not say "x"; or "y"'."""
     line = re.search(r"CORRECT (?:FINAL|CURRENT) STATE: (.*)", user).group(1)
+    if '"' not in line:  # a plain-language statement (scenario.new_state): nothing to mirror, the fake accepts it
+        return True
     say, _, forbid = line.partition(" - it must not say")
     low = text.lower()
     terms = [t for t in say.replace("it must say", "", 1).split("; and ") if t.strip()]

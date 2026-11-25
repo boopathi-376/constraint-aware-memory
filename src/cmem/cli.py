@@ -450,11 +450,14 @@ def judge_audit(
         todo = ja.undecided_pairs(entries, gold_labels, kind)
         if limit is not None:
             todo = todo[:limit]
-        typer.echo(f"{len(todo)} item(s) to label (judge verdict {'shown' if show_judge else 'hidden'}). "
-                   f"Labels: {letters}   [s]kip  [q]uit")
+        contested = sum(it["contested"] for it in todo)
+        typer.echo(f"{len(todo)} item(s) to label (judge verdict {'shown' if show_judge else 'hidden'}), "
+                   f"{contested} contested item(s) first. Labels: {letters}   [s]kip  [q]uit")
         for n, item in enumerate(todo, 1):
             typer.echo(f"\n[{n}/{len(todo)}]\n  ORIGINAL: {item['original']}\n  FINAL:    {item['final']}")
             if show_judge:
+                if item["contested"]:
+                    typer.echo(f"  CONTESTED: {', '.join(item['reasons'])}")
                 for j in item["judge"]:
                     typer.echo(f"  judge ({j['model']}): {j['status']} - {j['explanation']}")
             label: Optional[str] = None

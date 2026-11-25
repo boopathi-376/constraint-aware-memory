@@ -21,11 +21,14 @@ from typing import Any, Callable, Optional, Sequence
 
 from cmem.classifier import CriticalityClassifier, KeywordClassifier, build_classifier
 from cmem.config import Settings
+from cmem.consensus import Checkers
 from cmem.diagnostic import Scenario
 from cmem.embeddings import build_embedder
 from cmem.eval import estimate, report
 from cmem.eval.items import ItemKey, Judges, annotate_offarm, is_gated, run_item
 from cmem.llm.base import LLMClient, ResponseCache
+from cmem.llm.providers import build_judge2_llm
+from cmem.nli import build_nli
 from cmem.replay import ARMS
 from cmem.retention import SIMILARITY_THRESHOLD, ComplianceJudge, ContradictionJudge, RetentionJudge, StateJudge
 
@@ -118,6 +121,12 @@ def signature(settings: Settings, cfg: EvalConfig) -> str:
     return hashlib.sha256(json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest()[:16]
 
 
+def build_checkers(settings: Settings) -> Checkers:
+    """The extra signals of the state comparisons, from `judge.second_pass`, `judge2` and `judge.nli` (see cmem.consensus)."""
+    second = build_judge2_llm(settings) if settings.judge.second_pass else None
+    return Checkers(second_pass=settings.judge.second_pass, second_llm=second, nli=build_nli(settings.judge))
+
+
 @dataclass
 class _RunResources:
     llm: LLMClient
@@ -134,8 +143,9 @@ def _resources(spec: RunSpec, base: Settings, cfg: EvalConfig, factory: LlmFacto
         llm.cache = ResponseCache(":memory:")
     if judge_llm.cache is None:
         judge_llm.cache = llm.cache
-    judges = Judges(RetentionJudge(judge_llm, audit), ComplianceJudge(judge_llm, audit), ContradictionJudge(judge_llm, audit),
-                    StateJudge(judge_llm, audit), judge_llm)
+    checkers = build_checkers(settings)
+    judges = Judges(RetentionJudge(judge_llm, audit, checkers), ComplianceJudge(judge_llm, audit), ContradictionJudge(judge_llm, audit),
+                    StateJudge(judge_llm, audit, checkers), judge_llm)
     clfs: dict[str, CriticalityClassifier] = {"keyword": KeywordClassifier()}
     for name in cfg.classifiers:
         if name not in clfs:
@@ -193,7 +203,7 @@ def run_eval(
     total = len(keys)
     wanted = {k.id for k in keys}
     earlier = [r for r in report.latest_items(report.read_results(results_path)) if r["id"] in wanted]
-    est = estimate.estimate_diagnostic(scenarios, todo)
+    est = estimate.estimate_diagnostic(scenarios, todo, second_pass=settings.judge.second_pass)
     if todo:
         observed = estimate.seconds_per_call_from_rows(earlier)
         if observed is not None:

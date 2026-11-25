@@ -285,7 +285,7 @@ def test_lint_report_covers_every_check_and_changes_nothing_but_timestamps(tmp_p
     for f in report.findings:
         checks.setdefault(f.check, []).append(f)
     assert set(checks) == {"null_timestamp", "invalid", "near_duplicate", "probe_asks_to_avoid", "legit_update_unprotected",
-                           "single_word_must_not", "classifier_disagrees"}
+                           "single_word_must_not", "classifier_disagrees", "missing_new_state"}
     assert checks["null_timestamp"][0].ids == ("nulled_1",)
     stem_f = [f for f in checks["invalid"] if f.ids == ("stem_1",)]
     assert stem_f and "'peanut' -> 'peanut*'" in stem_f[0].message  # stem hint

@@ -26,3 +26,9 @@ judge:
   max_retries: 6                 # 429s are retried with backoff; a Retry-After from the server is honoured
   retry_backoff_s: 5.0
   requests_per_minute: 20        # conservative; raise it if your limit allows (this throttle applies to the judge only)
+  second_pass: true              # state comparisons get a second pass by the same model with the inputs swapped (2x judge calls there)
+
+# A truly independent second opinion: a second judge MODEL on the same endpoint (inherits everything from `judge`). Uncomment it
+# (or set CMEM__JUDGE2__MODEL=openai/gpt-oss-20b), and optionally judge.nli: true for the NLI cross-check.
+# judge2:
+#   model: openai/gpt-oss-20b

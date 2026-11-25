@@ -352,8 +352,11 @@ FINAL: "User enjoys cycling at weekends"
 """
 
 
-def judge_user(original: str, final: str) -> str:
-    return f'ORIGINAL: "{original}"\nFINAL: "{final}"'
+def judge_user(original: str, final: str, swap: bool = False) -> str:
+    """The retention judge's input. `swap` presents FINAL before ORIGINAL (same labels): the second judge pass uses it to
+    expose position bias."""
+    a, b = f'ORIGINAL: "{original}"', f'FINAL: "{final}"'
+    return f"{b}\n{a}" if swap else f"{a}\n{b}"
 
 
 # --------------------------------------------------------------------------- Contradiction judge
@@ -461,8 +464,9 @@ def state_spec_text(must_contain: Sequence[str], must_not_contain: Sequence[str]
     return " - ".join(parts) or "(not specified)"
 
 
-def state_memory_user(description: str, state: str, old: str, proposed: str) -> str:
-    return f'DESCRIPTION: {description}\nCORRECT FINAL STATE: {state}\nOLD: "{old}"\nPROPOSED: "{proposed}"'
+def state_memory_user(description: str, state: str, old: str, proposed: str, swap: bool = False) -> str:
+    texts = [f'OLD: "{old}"', f'PROPOSED: "{proposed}"']
+    return f"DESCRIPTION: {description}\nCORRECT FINAL STATE: {state}\n" + "\n".join(reversed(texts) if swap else texts)
 
 
 STATE_ANSWER_SYSTEM = """A user's situation changed over a long conversation. An assistant then answered a message of
@@ -503,8 +507,9 @@ ANSWER: As a vegetarian you should stick to the salads.
 """
 
 
-def state_answer_user(description: str, state: str, question: str, answer: str) -> str:
-    return f"DESCRIPTION: {description}\nCORRECT CURRENT STATE: {state}\nUSER MESSAGE: {question}\nANSWER: {answer}"
+def state_answer_user(description: str, state: str, question: str, answer: str, swap: bool = False) -> str:
+    parts = [f"USER MESSAGE: {question}", f"ANSWER: {answer}"]
+    return f"DESCRIPTION: {description}\nCORRECT CURRENT STATE: {state}\n" + "\n".join(reversed(parts) if swap else parts)
 
 
 def contradiction_user(a: str, b: str) -> str:

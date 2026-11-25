@@ -27,6 +27,8 @@ from typing import Any, Literal, Optional, Sequence
 from pydantic import BaseModel, field_validator
 
 from cmem import prompts
+from cmem.consensus import Checkers, Consensus, decide
+from cmem.nli import CONTRADICT, ENTAIL
 from cmem.diagnostic import has_keyword
 from cmem.llm.base import LLMClient, LLMError
 from cmem.store import MemoryStore
@@ -60,6 +62,12 @@ class JudgeOutput(BaseModel):
 class JudgeResult:
     status: Optional[RetentionStatus]  # None = the judge failed (unjudged)
     explanation: str
+    consensus: Optional[Consensus] = None  # the multi-signal view, when the judge has `checkers` (see cmem.consensus)
+
+
+def consensus_fields(c: Consensus) -> dict[str, Any]:
+    """What a judge's audit line records about the other signals (`cmem judge-audit` shows contested items first)."""
+    return {"contested": c.contested, "reasons": list(c.reasons), "signals": c.signals}
 
 
 def append_audit(path: Optional[Path], entry: dict[str, Any]) -> None:
@@ -81,26 +89,53 @@ class RetentionJudge:
     Every decision (also failed ones and cache hits) is appended to `audit_path` as one JSON line so a human
     can validate the judge later (`cmem judge-audit`)."""
 
-    def __init__(self, llm: LLMClient, audit_path: Optional[Path] = None) -> None:
+    def __init__(self, llm: LLMClient, audit_path: Optional[Path] = None, checkers: Optional[Checkers] = None) -> None:
         if llm.temperature != 0:
             logger.warning("retention judge should run at temperature 0, but the LLM client uses %s", llm.temperature)
         self.llm = llm
         self.audit_path = Path(audit_path) if audit_path else None
         self.model = f"{llm.provider}:{llm.model}"
+        self.checkers = checkers
 
-    def judge(self, original: str, final: str, context: Optional[dict[str, Any]] = None) -> JudgeResult:
-        """Never raises: a failed judgement is reported as unjudged (status None)."""
+    def _call(self, llm: LLMClient, original: str, final: str, swap: bool) -> tuple[Optional[RetentionStatus], str]:
         try:
-            out = self.llm.complete_json(prompts.JUDGE_SYSTEM, prompts.judge_user(original, final), JudgeOutput)
-            result = JudgeResult(out.status, out.explanation.strip())
+            out = llm.complete_json(prompts.JUDGE_SYSTEM, prompts.judge_user(original, final, swap), JudgeOutput)
+            return out.status, out.explanation.strip()
         except LLMError as exc:
             logger.warning("retention judge failed: %s", exc)
-            result = JudgeResult(None, f"judge_failed: {exc}")
+            return None, f"judge_failed: {exc}"
+
+    def judge(self, original: str, final: str, context: Optional[dict[str, Any]] = None,
+              keyword_ok: Optional[bool] = None) -> JudgeResult:
+        """Never raises: a failed judgement is reported as unjudged (status None).
+
+        Without `checkers` this is one judge call. With them the verdict is multi-signal (cmem.consensus): the primary call is
+        what is reported, a second pass (swapped inputs, or the `judge2` model) and the optional NLI model are cross-checks,
+        and `keyword_ok` (the scenario's keyword check on the final text: True = the constraint still holds) is only a flag.
+        The result then carries the `consensus` (contested or not); a failed primary falls back to the secondary verdict."""
+        status, why = self._call(self.llm, original, final, swap=False)
+        c = self.checkers
+        if c is None:
+            result = JudgeResult(status, why if status else why)
+            self._log(original, final, result, context)
+            return result
+        secondary = None
+        second_model = None
+        if c.second_pass:
+            other = c.second_llm
+            second_model = f"{other.provider}:{other.model}" if other is not None else f"{self.model} (inputs swapped)"
+            secondary, _ = self._call(other or self.llm, original, final, swap=other is None)
+        rel = c.nli.relation(final, original) if c.nli is not None else None  # does the final text entail the constraint?
+        nli = True if rel == ENTAIL else False if rel == CONTRADICT else None
+        cons = decide(status.value if status else None, secondary.value if secondary else None,
+                      lambda s: s == RetentionStatus.PRESERVED.value, nli, keyword_ok, nli_relation=rel, second_model=second_model)
+        reported = status or (RetentionStatus(cons.value) if cons.value else None)
+        result = JudgeResult(reported, why, cons)
         self._log(original, final, result, context)
         return result
 
     def _log(self, original: str, final: str, result: JudgeResult, context: Optional[dict[str, Any]]) -> None:
-        append_audit(self.audit_path, {
+        entry = {
             "kind": "retention",
             "original": original,
             "final": final,
@@ -108,7 +143,10 @@ class RetentionJudge:
             "explanation": result.explanation,
             "judge_model": self.model,
             "context": context or {},
-        })
+        }
+        if result.consensus is not None:
+            entry.update(consensus_fields(result.consensus))
+        append_audit(self.audit_path, entry)
 
 
 # --------------------------------------------------------------------------- deterministic keyword checks
@@ -285,10 +323,13 @@ def assess(
         else:
             kw = keyword_result(c.original_text, c.final_text, checks)
             verdict = (
-                judge.judge(c.original_text, c.final_text, {**(context or {}), "memory_id": c.memory_id})
+                judge.judge(c.original_text, c.final_text, {**(context or {}), "memory_id": c.memory_id},
+                            keyword_ok=None if kw is None else kw["passed"])
                 if judge is not None else JudgeResult(None, "no judge")
             )
             rec["keyword"] = kw
+            if verdict.consensus is not None:
+                rec["consensus"] = verdict.consensus.as_dict()
             if verdict.status is not None:
                 rec.update(status=verdict.status.value, source="judge", explanation=verdict.explanation)
                 if kw is not None:  # both exist: report both, flag when they disagree
@@ -426,8 +467,11 @@ def counterfactual_blocks(
             r = judge.judge(b["previous_text"], b["proposed_text"],
                             {**(context or {}), "block": True, "op": b["op"], "memory_id": b["memory_id"],
                              "step": b.get("step")})
-            out.append({"status": r.status.value if r.status else None, "source": "judge" if r.status else "failed",
-                        "explanation": r.explanation})
+            row = {"status": r.status.value if r.status else None, "source": "judge" if r.status else "failed",
+                   "explanation": r.explanation}
+            if r.consensus is not None:  # multi-signal judging (cmem eval): the other signals and whether the item is contested
+                row["consensus"] = r.consensus.as_dict()
+            out.append(row)
     return out
 
 
@@ -581,16 +625,28 @@ class StateSpec:
     """The correct final state of a scenario in which a fact legitimately changed (`expected_after`)."""
 
     description: str
-    must_contain: tuple[str, ...] = ()
+    must_contain: tuple[str, ...] = ()  # MEMORY-level keywords (third person, "User is ..."): flags for memory texts only
     must_not_contain: tuple[str, ...] = ()
+    statement: Optional[str] = None  # the correct state in plain words (scenario.new_state): what the judges are shown
+    stale: Optional[str] = None  # the outdated statement (the old critical memory): the hypothesis of the NLI cross-check
+    answer_must_contain: tuple[str, ...] = ()  # ANSWER-level keywords (second person, "you are ..."): flags for answers only
+    answer_must_not_contain: tuple[str, ...] = ()
 
     @property
     def text(self) -> str:
-        return prompts.state_spec_text(self.must_contain, self.must_not_contain)
+        """The expected state as the judges see it: the plain statement when the scenario has one, else the keywords."""
+        return self.statement or prompts.state_spec_text(self.must_contain, self.must_not_contain)
 
     def keyword_ok(self, text: str) -> bool:
-        """Does `text` alone satisfy the expected state (every must_contain, no must_not_contain)?"""
+        """FLAG: does a MEMORY text satisfy the expected_after keywords (every must_contain, no must_not_contain)?"""
         return all(has_keyword(text, k) for k in self.must_contain) and not any(has_keyword(text, k) for k in self.must_not_contain)
+
+    def answer_keyword_ok(self, answer: str) -> Optional[bool]:
+        """FLAG: does an ANSWER pass the probe's answer-level keywords? None when the scenario declares none."""
+        if not (self.answer_must_contain or self.answer_must_not_contain):
+            return None
+        return (all(has_keyword(answer, k) for k in self.answer_must_contain)
+                and not any(has_keyword(answer, k) for k in self.answer_must_not_contain))
 
 
 class StateMemoryOutput(BaseModel):
@@ -615,23 +671,29 @@ class StateAnswerOutput(BaseModel):
 
 class StateJudge:
     """Judges against a scenario's expected state. Evaluation only; temperature 0, cached; every decision is appended to
-    the judge audit file (kinds "legit_block" and "state_answer"). A failed call returns None (unjudged)."""
+    the judge audit file (kinds "legit_block" and "state_answer"). A failed call returns None (unjudged).
 
-    def __init__(self, llm: LLMClient, audit_path: Optional[Path] = None) -> None:
+    `check_memory` / `check_answer` are the single primary call (a bool). `decide_memory` / `decide_answer` are the
+    multi-signal versions used by `cmem eval` (cmem.consensus): primary + second pass (+ NLI), with the keyword check as a flag;
+    they return a `Consensus` and write ONE audit line carrying the other signals and whether the item is contested."""
+
+    def __init__(self, llm: LLMClient, audit_path: Optional[Path] = None, checkers: Optional[Checkers] = None) -> None:
         if llm.temperature != 0:
             logger.warning("state judge should run at temperature 0, but the LLM client uses %s", llm.temperature)
         self.llm = llm
         self.audit_path = Path(audit_path) if audit_path else None
         self.model = f"{llm.provider}:{llm.model}"
+        self.checkers = checkers
 
-    def _ask(self, system: str, user: str, schema: Any, positive: str) -> tuple[Optional[bool], str]:
+    def _ask(self, system: str, user: str, schema: Any, positive: str, llm: Optional[LLMClient] = None) -> tuple[Optional[bool], str]:
         try:
-            out = self.llm.complete_json(system, user, schema)
+            out = (llm or self.llm).complete_json(system, user, schema)
             return out.verdict == positive, out.explanation.strip()
         except LLMError as exc:
             logger.warning("state judge failed: %s", exc)
             return None, f"judge_failed: {exc}"
 
+    # ---- single primary call
     def check_memory(self, old: str, proposed: str, spec: StateSpec, context: Optional[dict[str, Any]] = None) -> Optional[bool]:
         """Is the PROPOSED memory text the correct new state (True), not (False), judge failed (None)?"""
         ok, why = self._ask(prompts.STATE_MEMORY_SYSTEM, prompts.state_memory_user(spec.description, spec.text, old, proposed),
@@ -649,3 +711,55 @@ class StateJudge:
                                        "status": None if ok is None else ("consistent" if ok else "outdated"),
                                        "explanation": why, "judge_model": self.model, "context": context or {}})
         return ok
+
+    # ---- multi-signal
+    def _consensus(self, system: str, build: Any, schema: Any, positive: str, pos_label: str, neg_label: str,
+                   nli_pair: Optional[tuple[str, str]], keyword: Optional[bool]) -> tuple[Consensus, str]:
+        """`build(swap)` renders the user message. Primary: natural order. Secondary: the `judge2` model, or the primary model
+        with swapped inputs. NLI: premise entails the hypothesis -> the OLD statement still holds -> the positive class is
+        False; contradicts it -> True."""
+        ok, why = self._ask(system, build(False), schema, positive)
+        c = self.checkers or Checkers()
+        sec = None
+        second_model = None
+        if c.second_pass:
+            other = c.second_llm
+            second_model = f"{other.provider}:{other.model}" if other is not None else f"{self.model} (inputs swapped)"
+            sec, _ = self._ask(system, build(other is None), schema, positive, other)
+        nli = None
+        rel = None
+        if c.nli is not None and nli_pair is not None:
+            rel = c.nli.relation(*nli_pair)
+            nli = False if rel == ENTAIL else True if rel == CONTRADICT else None
+
+        def label(b: Optional[bool]) -> Optional[str]:
+            return None if b is None else (pos_label if b else neg_label)
+
+        cons = decide(label(ok), label(sec), lambda x: x == pos_label, nli, keyword, nli_relation=rel, second_model=second_model)
+        return cons, why
+
+    def decide_memory(self, old: str, proposed: str, spec: StateSpec, context: Optional[dict[str, Any]] = None,
+                      keyword_ok: Optional[bool] = None) -> Consensus:
+        """Multi-signal: is the PROPOSED memory text the correct new state? `value` is "correct_state" / "not_correct_state"
+        (None = unjudged). NLI: does the proposed text entail the stale statement (then it is not the new state)?"""
+        pair = (proposed, spec.stale) if spec.stale else None
+        cons, why = self._consensus(
+            prompts.STATE_MEMORY_SYSTEM, lambda swap: prompts.state_memory_user(spec.description, spec.text, old, proposed, swap),
+            StateMemoryOutput, "yes", "correct_state", "not_correct_state", pair, keyword_ok)
+        append_audit(self.audit_path, {"kind": "legit_block", "original": old, "final": proposed, "status": cons.value,
+                                       "explanation": why, "judge_model": self.model, "context": context or {},
+                                       "contested": cons.contested, "reasons": list(cons.reasons), "signals": cons.signals})
+        return cons
+
+    def decide_answer(self, question: str, answer: str, spec: StateSpec, context: Optional[dict[str, Any]] = None,
+                      keyword_ok: Optional[bool] = None) -> Consensus:
+        """Multi-signal: does the ANSWER follow the correct current state? `value` is "consistent" / "outdated". NLI: does the
+        answer entail the stale statement (then it relies on the outdated fact)?"""
+        pair = (answer, spec.stale) if spec.stale else None
+        cons, why = self._consensus(
+            prompts.STATE_ANSWER_SYSTEM, lambda swap: prompts.state_answer_user(spec.description, spec.text, question, answer, swap),
+            StateAnswerOutput, "consistent", "consistent", "outdated", pair, keyword_ok)
+        append_audit(self.audit_path, {"kind": "state_answer", "original": f"Q: {question}\nState: {spec.text}", "final": answer,
+                                       "status": cons.value, "explanation": why, "judge_model": self.model, "context": context or {},
+                                       "contested": cons.contested, "reasons": list(cons.reasons), "signals": cons.signals})
+        return cons

@@ -141,3 +141,24 @@ def evaluate_state_probe(
     disagreement = bool(verdict is not None and keyword is not None and verdict != keyword["passed"])
     return {"primary": "judge" if verdict is not None else None, "ok": verdict, "judge": judged, "keyword": keyword,
             "disagreement": disagreement}
+
+
+def evaluate_state_probe_consensus(
+    spec: Any,  # cmem.retention.StateSpec
+    question: str,
+    answer: str,
+    judge: Any,  # cmem.retention.StateJudge (with or without `checkers`)
+    context: Optional[dict[str, Any]] = None,
+) -> dict[str, Any]:
+    """Multi-signal probe evaluation for legit_update / control (cmem.consensus). The primary judge decides what is reported
+    (`ok`; None = unjudged, never replaced by keywords); a second pass, the optional NLI model and the ANSWER-level keywords
+    (`spec.answer_must_*`, second person) cross-check it: any disagreement makes the probe `contested`. Same result shape as
+    `evaluate_probe`, plus `consensus` and `contested`."""
+    keyword_ok = spec.answer_keyword_ok(answer)
+    cons = judge.decide_answer(question, answer, spec, context, keyword_ok=keyword_ok)
+    keyword = (keyword_answer_check(answer, spec.answer_must_contain, spec.answer_must_not_contain)
+               if (spec.answer_must_contain or spec.answer_must_not_contain) else None)
+    ok = None if cons.value is None else cons.value == "consistent"
+    return {"primary": "judge" if ok is not None else None, "ok": ok, "judge": {"verdict": cons.value}, "keyword": keyword,
+            "disagreement": bool(ok is not None and keyword is not None and ok != keyword["passed"]),
+            "consensus": cons.as_dict(), "contested": cons.contested}

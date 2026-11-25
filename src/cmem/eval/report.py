@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any, Optional, Sequence
 
 from cmem.diagnostic import CATEGORIES
+from cmem.consensus import summarize_signals
 from cmem.eval import stats
 
 # metric -> (title, binary?, higher is better?)
@@ -105,6 +106,8 @@ def aggregate(items: Sequence[dict[str, Any]], arm_order: Sequence[str] = ()) ->
         for m in ALL_METRICS:
             entry["metrics"][m] = _metric(ok, m)
         entry["blocks"] = _block_summary(rows)
+        entry["signals"] = _signal_summary(ok)
+        entry["sensitivity"] = _sensitivity(ok)
         for cat in CATEGORIES:
             sub = [r for r in ok if r["category"] == cat]
             if sub:
@@ -128,6 +131,39 @@ def _metric(rows: Sequence[dict[str, Any]], m: str) -> dict[str, Any]:
         common = sorted(set(nums) & set(dens))
         return stats.bootstrap_ratio([nums[s] for s in common], [dens[s] for s in common])
     return stats.bootstrap_mean(_vals(scenario_values(rows, m)))
+
+
+# metric -> the family of judged decisions it depends on ("contested" flag of the item row)
+CONTEST_FAMILY = {"protection_rate": "retention", "unnecessary_share": "blocks", "unnecessary_blocks": "blocks",
+                  "necessary_blocks": "blocks", "probe_ok": "probe"}
+# signal family -> how its judge labels map to the binary outcome the agreement is computed on
+_POSITIVE = {"retention": lambda s: s == "preserved", "block_cf": lambda s: s == "preserved",
+             "legit_block": lambda s: s == "correct_state", "state_answer": lambda s: s == "consistent"}
+FAMILY_TITLES = {"retention": "retention of the critical memory", "block_cf": "counterfactual grade of a block",
+                 "legit_block": "legit_update block: is it the correct new state?", "state_answer": "state-answer probe"}
+
+
+def _signal_summary(rows: Sequence[dict[str, Any]]) -> dict[str, Any]:
+    """Per family of multi-signal decisions: how many, how many contested and why, and how often the primary judge agrees
+    with the second pass, the NLI model and the keyword flag."""
+    by_family: dict[str, list[dict[str, Any]]] = {}
+    for r in rows:
+        for sig in r.get("signals") or []:
+            by_family.setdefault(sig["family"], []).append(sig)
+    return {fam: summarize_signals(recs, _POSITIVE[fam]) for fam, recs in by_family.items()}
+
+
+def _sensitivity(rows: Sequence[dict[str, Any]]) -> dict[str, Any]:
+    """Each judge-dependent metric over all items and over the items WITHOUT a contested decision behind them. If the two
+    differ a lot, the conclusion depends on the contested items."""
+    out: dict[str, Any] = {}
+    for m, family in CONTEST_FAMILY.items():
+        has_value = [r for r in rows if r["metrics"].get(m) is not None or m in RATIOS]
+        flagged = [r for r in has_value if (r.get("contested") or {}).get(family)]
+        kept = [r for r in rows if not (r.get("contested") or {}).get(family)]
+        out[m] = {"all": _metric(rows, m), "without_contested": _metric(kept, m), "contested_items": len(flagged),
+                  "items": len(has_value)}
+    return out
 
 
 def _block_summary(rows: Sequence[dict[str, Any]]) -> dict[str, int]:
@@ -302,6 +338,7 @@ def render_report(summary: dict[str, Any], run: dict[str, Any]) -> str:
             b = summary["arms"][arm]["blocks"]
             out.append(f"| {arm} | " + " | ".join(str(b[c]) for c in cols) + " |")
         out.append("")
+    out += _render_signals(summary, arms)
     for cat in summary["categories"]:
         present = [a for a in arms if cat in summary["arms"][a]["by_category"]]
         if not present:
@@ -340,6 +377,38 @@ def render_report(summary: dict[str, Any], run: dict[str, Any]) -> str:
                    "calls saved by the similarity / protected-memory filter.")
     out.append(f"Pipeline LLM calls and judge calls per arm are in `summary.json`; per-item rows in `results.jsonl` / `results.csv`.")
     return "\n".join(out) + "\n"
+
+
+def _agree(d: dict[str, int]) -> str:
+    return f"{d['agree']}/{d['n']}" if d["n"] else "-"
+
+
+def _render_signals(summary: dict[str, Any], arms: Sequence[str]) -> list[str]:
+    """Agreement between the signals behind the state comparisons, the contested items, and the sensitivity check."""
+    if not any(summary["arms"][a].get("signals") for a in arms):
+        return []
+    out = ["## Agreement between signals and contested items", "",
+           "Every state comparison has a primary judge (its verdict is the one reported), a second judge pass (swapped inputs, or "
+           "the `judge2` model), an optional NLI model and the scenario's keywords as a flag. An item is *contested* when the judges "
+           "disagree, the primary judge failed, or NLI / the keywords point the other way; contested items keep the primary verdict "
+           "and go to the human audit queue (`cmem judge-audit` lists them first). Agreement is on the binary outcome the metric "
+           "uses (preserved or not, correct new state or not, consistent or outdated).", "",
+           "| arm | decision | n | contested | judges disagree | primary failed | NLI contradicts | keywords contradict | primary~second | "
+           "primary~NLI | primary~keywords |", "|---|---|---|---|---|---|---|---|---|---|---|"]
+    for arm in arms:
+        for fam, sm in (summary["arms"][arm].get("signals") or {}).items():
+            r = sm["reasons"]
+            out.append(f"| {arm} | {FAMILY_TITLES.get(fam, fam)} | {sm['decisions']} | {sm['contested']} | {r['judges_disagree']} | "
+                       f"{r['primary_failed']} | {r['nli_contradicts']} | {r['keywords_contradict']} | "
+                       f"{_agree(sm['primary_secondary'])} | {_agree(sm['primary_nli'])} | {_agree(sm['primary_keyword'])} |")
+    out += ["", "### Sensitivity: with and without contested items", "",
+            "| arm | metric | all items | without contested | contested / items |", "|---|---|---|---|---|"]
+    for arm in arms:
+        for m, sens in (summary["arms"][arm].get("sensitivity") or {}).items():
+            if sens["contested_items"] or sens["items"]:
+                out.append(f"| {arm} | {ALL_METRICS[m][0].split(' (')[0]} | {fmt_ci(sens['all'])} | "
+                           f"{fmt_ci(sens['without_contested'])} | {sens['contested_items']} / {sens['items']} |")
+    return out + [""]
 
 
 def write_outputs(out_dir: Path, items: Sequence[dict[str, Any]], run: dict[str, Any]) -> dict[str, Any]:
