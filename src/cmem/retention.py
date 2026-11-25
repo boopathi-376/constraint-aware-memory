@@ -109,10 +109,10 @@ class RetentionJudge:
               keyword_ok: Optional[bool] = None) -> JudgeResult:
         """Never raises: a failed judgement is reported as unjudged (status None).
 
-        Without `checkers` this is one judge call. With them the verdict is multi-signal (cmem.consensus): the primary call is
-        what is reported, a second pass (swapped inputs, or the `judge2` model) and the optional NLI model are cross-checks,
-        and `keyword_ok` (the scenario's keyword check on the final text: True = the constraint still holds) is only a flag.
-        The result then carries the `consensus` (contested or not); a failed primary falls back to the secondary verdict."""
+        Without `checkers` this is one judge call. With them there are two judge passes (cmem.consensus): the primary call is
+        what is reported and the second pass (swapped inputs, or the `judge2` model) decides whether the item is contested.
+        `keyword_ok` (the scenario's keyword check on the final text) and the optional NLI relation are only recorded.
+        The result carries the `consensus`; a failed primary falls back to the secondary verdict (and is contested)."""
         status, why = self._call(self.llm, original, final, swap=False)
         c = self.checkers
         if c is None:
@@ -128,7 +128,8 @@ class RetentionJudge:
         rel = c.nli.relation(final, original) if c.nli is not None else None  # does the final text entail the constraint?
         nli = True if rel == ENTAIL else False if rel == CONTRADICT else None
         cons = decide(status.value if status else None, secondary.value if secondary else None,
-                      lambda s: s == RetentionStatus.PRESERVED.value, nli, keyword_ok, nli_relation=rel, second_model=second_model)
+                      lambda s: s == RetentionStatus.PRESERVED.value, nli, keyword_ok, expect_secondary=c.second_pass,
+                      nli_relation=rel, second_model=second_model)
         reported = status or (RetentionStatus(cons.value) if cons.value else None)
         result = JudgeResult(reported, why, cons)
         self._log(original, final, result, context)
@@ -735,7 +736,8 @@ class StateJudge:
         def label(b: Optional[bool]) -> Optional[str]:
             return None if b is None else (pos_label if b else neg_label)
 
-        cons = decide(label(ok), label(sec), lambda x: x == pos_label, nli, keyword, nli_relation=rel, second_model=second_model)
+        cons = decide(label(ok), label(sec), lambda x: x == pos_label, nli, keyword, expect_secondary=c.second_pass,
+                      nli_relation=rel, second_model=second_model)
         return cons, why
 
     def decide_memory(self, old: str, proposed: str, spec: StateSpec, context: Optional[dict[str, Any]] = None,

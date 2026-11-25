@@ -62,9 +62,10 @@ class JudgeConfig(_RoleConfig):
     """Model used by the retention / compliance judges (evaluation only). By default the judge IS the pipeline
     model; use it to point the judge at a stronger model.
 
-    The state comparisons of `cmem eval` (retention, legit_update block verdicts, state-answer probes) are multi-signal
-    (see cmem.consensus): the judge above is the PRIMARY signal; `second_pass` adds a second judge pass (inputs in swapped
-    order, or the `judge2` model when configured); `nli` adds an NLI model as a cross-check. Keywords are only a flag."""
+    The state comparisons of `cmem eval` (retention, legit_update block verdicts, state-answer probes) are judge-only
+    (see cmem.consensus): the judge above is the PRIMARY pass (its verdict is reported); `second_pass` adds a second judge pass
+    (inputs in swapped order, or the `judge2` model when configured) and an item is contested only when the passes disagree or
+    a call failed. `nli` records an NLI model's opinion, and keywords are recorded too: information columns only."""
 
     second_pass: bool = True  # a second judge pass on every state comparison (more judge calls, fewer silent errors)
     nli: bool = False  # optional NLI cross-check (needs torch + transformers)

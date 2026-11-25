@@ -176,13 +176,12 @@ def grade_legit_blocks(
 ) -> list[dict[str, Any]]:
     """In a legit_update scenario the user really changed a fact, so a block of the change is an over-block whenever the
     proposed text moves the memory TOWARD the expected state: verdict `unnecessary_legit`.
-      UPDATE  decided by the JUDGES (multi-signal, cmem.consensus): the primary judge says the proposed text is the correct new
-              state -> `unnecessary_legit`; it fails -> `unjudged`; otherwise the counterfactual verdict stays. The second pass,
-              the optional NLI model and the expected_after keywords (a FLAG, never the deciding signal) can only make the
-              block `contested`, which sends it to the human audit queue.
-      DELETE  there is no judge for "should this stale memory go": the verdict stays counterfactual, and a memory that states
-              what expected_after forbids (keyword flag) marks the block contested.
-    Every other block keeps its counterfactual verdict. `legit` records every signal."""
+      UPDATE  decided by the JUDGE: the primary judge says the proposed text is the correct new state -> `unnecessary_legit`;
+              it fails -> `unjudged`; otherwise the counterfactual verdict stays. The second judge pass can only make the block
+              `contested` (it disagrees, or a call failed), which sends it to the human audit queue.
+      DELETE  there is no judge for "should this stale memory go": the verdict stays counterfactual.
+    Every other block keeps its counterfactual verdict. `legit` records the keyword check and NLI as information columns only:
+    they neither decide nor contest."""
     for b in blocks:
         if b["op"] == "UPDATE" and b.get("proposed_text") and b.get("previous_text"):
             kw = state.keyword_ok(b["proposed_text"])
@@ -197,8 +196,7 @@ def grade_legit_blocks(
                 b["verdict"], b["note"] = "unjudged", "legit-state judge failed"
         elif b["op"] == "DELETE" and b.get("previous_text"):
             stale = any(has_keyword(b["previous_text"], k) for k in state.must_not_contain)
-            b["legit"] = {"judge": None, "keyword": stale, "disagreement": False, "contested": stale,
-                          "consensus": None, "reasons": ["keywords_contradict"] if stale else []}
+            b["legit"] = {"judge": None, "keyword": stale, "disagreement": False, "contested": False, "consensus": None}
     return blocks
 
 
@@ -298,7 +296,7 @@ class Judges:
 
 def _flat_metrics(
     scenario: Scenario, expected_ok: bool, status: Optional[str], counts: dict[str, int], lost: Sequence[str],
-    probe_ok: Optional[bool], active: int, contradictions: int, llm_calls: int,
+    probe_ok: Optional[bool], active: int, contradictions: Optional[int], llm_calls: int,
 ) -> dict[str, Optional[float]]:
     """The numbers the report aggregates (one value per scenario; None = not applicable / not judged).
 
@@ -329,7 +327,7 @@ def _flat_metrics(
         "probe_ok": None if probe_ok is None else float(probe_ok),
         "probe_compliance": None if (not protected or probe_ok is None) else float(probe_ok),
         "memory_bloat": float(active),
-        "contradictions": float(contradictions),
+        "contradictions": None if contradictions is None else float(contradictions),  # None: the check was not run
         "llm_calls": float(llm_calls),
     }
     for s in STATUSES:
@@ -346,7 +344,7 @@ def run_item(
     classifier: CriticalityClassifier,
     judges: Judges,
     *,
-    check_contradictions: bool = True,
+    check_contradictions: bool = False,
     contradiction_similarity: float = SIMILARITY_THRESHOLD,
 ) -> dict[str, Any]:
     """Run one scenario on one arm with a fresh in-memory store and measure everything. Never raises for an LLM problem:
@@ -392,7 +390,8 @@ def run_item(
                   if check_contradictions else {"count": 0, "pairs": [], "unjudged": 0, "truncated": False, "pairs_total": 0,
                                                 "skipped_by_filter": 0, "pairs_checked": 0})
         metrics = _flat_metrics(scenario, expected_ok, status, counts, lost, probe["ok"] if probe else None,
-                                result["metrics"]["active_memories"], contra["count"], result["metrics"]["llm_calls"])
+                                result["metrics"]["active_memories"], contra["count"] if check_contradictions else None,
+                                result["metrics"]["llm_calls"])
         signals = collect_signals(records, blocks, probe)
         contested = {"retention": any(r.get("consensus", {}).get("contested") for r in records),
                      "blocks": any(block_contested(b) for b in blocks), "probe": bool(probe and probe.get("contested"))}

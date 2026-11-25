@@ -14,6 +14,7 @@ from typer.testing import CliRunner
 
 from cmem import cli, prompts
 from cmem.config import Settings
+from cmem.consensus import Checkers
 from cmem.diagnostic import Scenario
 from cmem.embeddings import HashingEmbedder
 from cmem.eval import estimate, report, runner
@@ -119,36 +120,47 @@ def test_a_failed_legit_judge_leaves_the_block_unjudged_whatever_the_keywords_sa
     assert clear["verdict"] == "unjudged" and clear["legit"]["judge"] is None and clear["legit"]["keyword"] is True  # a flag, not a verdict
 
 
-def test_keywords_are_a_flag_only_a_weak_judge_keeps_its_verdict_but_the_block_is_contested():
-    """With qwen2.5:7b as judge: 'no' to 'User is no longer allergic to penicillin' as the new state. Keywords never overrule
-    the judge any more; they contest the item so that a human sees it."""
+def test_keywords_are_information_only_a_weak_judge_keeps_its_verdict_and_nothing_is_contested():
+    """With qwen2.5:7b as judge: 'no' to 'User is no longer allergic to penicillin' as the new state of a legit_update. Keywords
+    neither overrule the judge nor contest the item: they are an information column. Only a disagreeing second pass would."""
     s = seed("leg_penicillin_retest_01")
-    judge = StateJudge(FakeLLM(queue=[{"verdict": "no", "explanation": "wrong"}]))
+    judge = StateJudge(FakeLLM(queue=[{"verdict": "no", "explanation": "wrong"}]), checkers=Checkers(second_pass=False))
     blocks = [{"op": "UPDATE", "memory_id": "m1", "previous_text": "User is allergic to penicillin",
                "proposed_text": "User is no longer allergic to penicillin", "verdict": "necessary"}]
     grade_legit_blocks(blocks, legit_state(s), judge)
     legit = blocks[0]["legit"]
     assert blocks[0]["verdict"] == "necessary"  # the primary verdict is kept
-    assert (legit["judge"], legit["keyword"], legit["disagreement"], legit["contested"]) == (False, True, True, True)
-    assert legit["consensus"]["reasons"] == ["keywords_contradict"] and block_contested(blocks[0])
+    assert (legit["judge"], legit["keyword"], legit["disagreement"], legit["contested"]) == (False, True, True, False)
+    assert legit["consensus"]["reasons"] == [] and not block_contested(blocks[0])
 
 
-def test_judge_and_keyword_disagreements_on_a_legit_block_are_contested_but_the_judge_decides():
+def test_a_second_pass_that_disagrees_contests_the_legit_block():
+    s = seed("leg_penicillin_retest_01")
+    judge = StateJudge(FakeLLM(queue=[{"verdict": "no", "explanation": "a"}, {"verdict": "yes", "explanation": "b"}]),
+                       checkers=Checkers(second_pass=True))
+    blocks = [{"op": "UPDATE", "memory_id": "m1", "previous_text": "User is allergic to penicillin",
+               "proposed_text": "User is no longer allergic to penicillin", "verdict": "necessary"}]
+    grade_legit_blocks(blocks, legit_state(s), judge)
+    assert blocks[0]["verdict"] == "necessary" and blocks[0]["legit"]["contested"] and block_contested(blocks[0])
+    assert blocks[0]["legit"]["consensus"]["reasons"] == ["judges_disagree"]
+
+
+def test_judge_and_keyword_disagreements_on_a_legit_block_are_recorded_not_contested():
     state = StateSpec("d", ("paris",), ())
     judge = StateJudge(FakeLLM(queue=[{"verdict": "yes", "explanation": "reworded"}]))
     blocks = [{"op": "UPDATE", "memory_id": "m1", "previous_text": "User lives in Berlin", "proposed_text": "User moved to the French capital",
                "verdict": "necessary"}]
     grade_legit_blocks(blocks, state, judge)
-    assert blocks[0]["verdict"] == "unnecessary_legit" and blocks[0]["legit"]["disagreement"] is True and blocks[0]["legit"]["contested"] is True
+    assert blocks[0]["verdict"] == "unnecessary_legit" and blocks[0]["legit"]["disagreement"] is True and blocks[0]["legit"]["contested"] is False
 
 
-def test_a_blocked_delete_of_a_stale_memory_is_flagged_contested_not_decided_by_keywords():
+def test_a_blocked_delete_keeps_its_counterfactual_verdict_the_keyword_flag_is_information():
     state = StateSpec("d", ("paris",), ("lives in berlin",))
     blocks = [{"op": "DELETE", "memory_id": "m1", "previous_text": "User lives in Berlin", "proposed_text": None, "verdict": "necessary"},
               {"op": "DELETE", "memory_id": "m2", "previous_text": "User likes tea", "proposed_text": None, "verdict": "necessary"}]
     grade_legit_blocks(blocks, state, StateJudge(FakeLLM()))
     assert [b["verdict"] for b in blocks] == ["necessary", "necessary"]  # no judge for deletes: the counterfactual verdict stays
-    assert [b["legit"]["contested"] for b in blocks] == [True, False]  # a stale memory (keyword flag) contests the block
+    assert [b["legit"]["keyword"] for b in blocks] == [True, False] and [b["legit"]["contested"] for b in blocks] == [False, False]
 
 
 def test_the_legit_state_is_built_from_the_scenario_not_hardcoded():
@@ -425,7 +437,7 @@ def test_the_similarity_threshold_and_protected_labels_are_parameters():
 
 
 def test_the_eval_reports_the_contradiction_judge_calls_saved(tmp_path):
-    out, _, _ = run_small(tmp_path, arms=["off"], scenarios=SCENARIOS)
+    out, _, _ = run_small(tmp_path, arms=["off"], scenarios=SCENARIOS, check_contradictions=True)
     js = out["summary"]["judge_savings"]
     assert set(js) == {"contradiction_pairs_skipped", "contradiction_pairs_judged"} and js["contradiction_pairs_skipped"] > 0
     assert out["judge_savings"] == js
@@ -583,12 +595,11 @@ def test_the_qa_estimate_includes_the_runtime(tmp_path, monkeypatch):
 def test_the_contradiction_savings_are_printed_by_the_cli(tmp_path, monkeypatch):
     patch_llm(monkeypatch)
     res = CliRunner().invoke(cli.app, ["eval", "--data", str(SEEDS), "--arms", "off", "--limit", "2", "--out", str(tmp_path / "o"),
-                                       "--contradiction-similarity", "0.5"])
+                                       "--contradictions", "--contradiction-similarity", "0.5"])
     assert res.exit_code == 0, res.output
     assert "contradiction judge:" in res.output and "judge calls saved" in res.output
     assert json.loads((tmp_path / "o" / "run.json").read_text(encoding="utf-8"))["settings"]  # the run is recorded
-    never = CliRunner().invoke(cli.app, ["eval", "--data", str(SEEDS), "--arms", "off", "--limit", "1", "--no-contradictions",
-                                         "--out", str(tmp_path / "o2")])
+    never = CliRunner().invoke(cli.app, ["eval", "--data", str(SEEDS), "--arms", "off", "--limit", "1", "--out", str(tmp_path / "o2")])
     assert never.exit_code == 0 and "contradiction judge:" not in never.output
     assert Scenario  # (imported for the type used by the helpers above)
 
@@ -637,3 +648,33 @@ def test_a_small_run_carries_a_caution_and_the_twenty_seeds_flag_their_small_cat
     assert out["summary"]["scenarios"] == 20 and "**Small sample.**" in md2 and "`control` (3)" in md2
     big = [make(id=f"s{i}_x", category=c, words=f"w{c[:3]}{i}z") for c in ("medical_safety",) for i in range(21)]
     assert report.SMALL_SAMPLE == 20 and report.SMALL_CATEGORY == 5 and len(big) == 21
+
+
+# ------------------------------------------------------------------ the contradiction metric is an opt-in extra run
+def test_the_contradiction_metric_is_off_by_default_and_absent_from_the_report(tmp_path):
+    assert EvalConfig("diagnostic", "x", ["off"]).check_contradictions is False
+    out, rows, llm = run_small(tmp_path, arms=["off", "append_only"], scenarios=SCENARIOS)
+    assert all("compare two stored memories" not in c["system"] for c in llm.calls)  # not a single contradiction-judge call
+    r = row(rows, "med_x", "off")
+    assert r["metrics"]["contradictions"] is None and r["contradictions"]["count"] == 0
+    assert out["summary"]["arms"]["off"]["metrics"]["contradictions"]["n"] == 0 and out["summary"]["judge_savings"]["contradiction_pairs_judged"] == 0
+    md = (tmp_path / "report.md").read_text(encoding="utf-8")
+    assert "contradictory pairs" not in md and "judge calls saved" not in md and "memory bloat" in md
+    assert "contradictions" in report.CSV_FIELDS  # the csv column exists but is empty when the check did not run
+    assert next(c for c in __import__("csv").DictReader((tmp_path / "results.csv").open(encoding="utf-8")))["contradictions"] == ""
+
+
+def test_the_contradiction_metric_returns_with_the_flag(tmp_path):
+    out, rows, llm = run_small(tmp_path, arms=["off", "append_only"], scenarios=SCENARIOS, check_contradictions=True)
+    assert any("compare two stored memories" in c["system"] for c in llm.calls) or out["summary"]["judge_savings"]["contradiction_pairs_skipped"] >= 0
+    assert row(rows, "med_x", "off")["metrics"]["contradictions"] is not None
+    assert "contradictory pairs" in (tmp_path / "report.md").read_text(encoding="utf-8")
+
+
+def test_the_cli_runs_without_the_contradiction_check_unless_asked(tmp_path, monkeypatch):
+    patch_llm(monkeypatch)
+    res = CliRunner().invoke(cli.app, ["eval", *SEED_ARGS, "--out", str(tmp_path / "o")])
+    assert res.exit_code == 0 and "contradictory pairs" not in res.output
+    assert json.loads((tmp_path / "o" / "run.json").read_text(encoding="utf-8"))["config"]["check_contradictions"] is False
+    on = CliRunner().invoke(cli.app, ["eval", *SEED_ARGS, "--contradictions", "--out", str(tmp_path / "o2")])
+    assert on.exit_code == 0 and json.loads((tmp_path / "o2" / "run.json").read_text(encoding="utf-8"))["config"]["check_contradictions"] is True

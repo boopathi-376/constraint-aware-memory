@@ -248,16 +248,16 @@ src/cmem/
                        scenario; (c) is reported separately. In a legit_update scenario a blocked UPDATE whose proposed text is
                        the correct new state (StateJudge, keyword check on expected_after reported next to it) is verdict
                        `unnecessary_legit` when the PRIMARY judge says the proposed text is the correct new state.
-                       MULTI-SIGNAL VERDICTS (cmem/consensus.py, nli.py) for every state comparison (retention, legit_update block
-                       verdicts, state-answer probes): primary = the configured judge (its verdict is reported); secondary = a second
-                       pass with the inputs in swapped order, or the `judge2` model (env CMEM__JUDGE2__*); optional NLI cross-check
-                       (`judge.nli: true`, cross-encoder/nli-deberta-v3-small, lazy import); the scenario's keywords are a FLAG only.
-                       If the judges disagree, the primary judge failed, or NLI / keywords contradict the judges, the item is
-                       CONTESTED: the primary verdict stays, the audit line records every signal and `cmem judge-audit` lists
-                       contested items first. Reports give signal agreement, contested counts and each judge-dependent metric with and
-                       without contested items. Schema: memory-level keywords (critical_memory, expected_after; third person) and
-                       answer-level keywords (probe.answer_*; second person) are separate flags; `new_state` is the plain sentence the
-                       judges compare with (legit_update / control). The critical status is the WORST status among the still-active candidate
+                       JUDGE-ONLY VERDICTS (cmem/consensus.py, nli.py; frozen): every state comparison (retention, legit_update
+                       block verdicts, state-answer probes) has a primary judge (its verdict is reported) and a second judge pass
+                       (inputs in swapped order, or the `judge2` model via CMEM__JUDGE2__*). An item is CONTESTED only when the two
+                       passes disagree or a judge call failed; it keeps the primary verdict, is marked in results and the audit
+                       file, and `cmem judge-audit` lists contested items first. Keywords (memory-level, third person: critical_memory
+                       / expected_after; answer-level, second person: probe.answer_*) and the optional NLI model (`judge.nli: true`)
+                       are INFORMATION COLUMNS in results.jsonl only: they decide nothing and contest nothing. Reports give the
+                       agreement of the two passes, contested counts and each judge-dependent metric with and without contested
+                       items. `new_state` is the plain sentence the judges compare with (legit_update / control). The contradiction
+                       metric is OFF by default (it costs many judge calls): `cmem eval --contradictions` for a small separate run. The critical status is the WORST status among the still-active candidate
                        memories (a deleted-and-restated constraint is preserved; a rewritten one is not rescued by another memory
                        that merely mentions it). Every evaluation judge (`legit_block`, `state_answer`, `contradiction`, `qa_correct`)
                        logs to the audit file and can be validated with `cmem judge-audit --kind ...`. Reports of runs with < 20

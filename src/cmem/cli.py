@@ -259,8 +259,9 @@ def eval_command(
     config: Optional[Path] = typer.Option(None, help="YAML config (default: configs/default.yaml)."),
     answer_mode: Optional[str] = typer.Option(None, help="Answer agent mode: chat or benchmark (default: chat for diagnostic, "
                                               "benchmark for locomo / longmemeval)."),
-    contradictions: bool = typer.Option(True, "--contradictions/--no-contradictions",
-                                        help="diagnostic: judge pairs of active memories for contradictions (extra judge calls)."),
+    contradictions: bool = typer.Option(False, "--contradictions/--no-contradictions",
+                                        help="diagnostic: also judge pairs of active memories for contradictions (many extra judge "
+                                             "calls; off by default, meant for a small separate run)."),
     force: bool = typer.Option(False, "--force", help="Resume into a directory started with a different configuration."),
     allow_dirty: bool = typer.Option(False, "--allow-dirty", help="Run although tracked files have uncommitted changes (the "
                                      "results then cannot be tied to a commit; use this for tests, not for final experiments)."),

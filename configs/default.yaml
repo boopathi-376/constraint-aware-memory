@@ -30,10 +30,11 @@ judge:
   requests_per_minute: null
   send_seed: null
 
-  # Multi-signal state comparisons of `cmem eval` (retention, legit_update block verdicts, state-answer probes): this judge is the
-  # PRIMARY signal; its verdict is the one reported. The keyword checks are only a flag. See cmem/consensus.py.
+  # State comparisons of `cmem eval` (retention, legit_update block verdicts, state-answer probes): this judge is the PRIMARY pass;
+  # its verdict is the one reported. An item is contested only when the second pass disagrees or a judge call failed. Keywords and
+  # NLI are information columns only. See cmem/consensus.py.
   second_pass: true             # a second judge pass on every state comparison: inputs in swapped order, or the judge2 model below
-  nli: false                    # optional NLI cross-check (needs torch + transformers; CPU/GPU chosen automatically)
+  nli: false                    # optional NLI model, recorded as an information column (needs torch + transformers; CPU/GPU auto)
   nli_model: cross-encoder/nli-deberta-v3-small
   nli_min_prob: 0.6             # below this probability the NLI model abstains
 

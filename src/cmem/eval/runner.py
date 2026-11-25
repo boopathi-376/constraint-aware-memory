@@ -54,7 +54,7 @@ class EvalConfig:
     limit: Optional[int] = None
     seeds: int = 1
     answer_mode: str = "chat"
-    check_contradictions: bool = True
+    check_contradictions: bool = False  # a separate, small run: `cmem eval --contradictions`
     contradiction_similarity: float = SIMILARITY_THRESHOLD  # pairs below this embedding similarity are not compared (unless protected)
     force: bool = False  # allow resuming into a directory that was started with a different configuration
 

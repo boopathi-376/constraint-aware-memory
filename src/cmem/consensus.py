@@ -1,20 +1,19 @@
-"""Multi-signal verdicts for state comparisons (evaluation only).
+"""Judge-only verdicts for state comparisons (evaluation only).
 
-A comparison "is this memory text / answer / rewrite in the expected state?" is answered by several SIGNALS:
+A comparison "is this memory text / answer / rewrite in the expected state?" is answered by TWO judge passes:
 
   primary    the configured judge, inputs in their natural order. Its verdict is the one REPORTED.
-  secondary  a second judge pass: the same model with the inputs presented in swapped order (this catches position bias),
+  secondary  a second judge pass: the same model with the inputs presented in swapped order (this exposes position bias),
              or a second judge model when `judge2` is configured (an independent opinion).
-  nli        optional NLI model (`judge.nli: true`): does the text entail / contradict the old or expected statement?
-  keyword    the scenario's keyword check. A FLAG only: it can never decide a verdict, it can only contest one.
 
-An item is CONTESTED when
-  - the two judges disagree (on the binary question the metric depends on, e.g. preserved vs not preserved), or
-  - the primary judge failed and only the secondary one answered, or
-  - NLI or the keywords point the other way than the judges.
-A contested item keeps the primary verdict for reporting, is marked, and goes to the human audit queue (`cmem judge-audit`
-lists contested items first). Reports give the agreement between signals, the number of contested items, and each metric
-with and without them, so a reader can see how much a conclusion depends on the contested ones.
+An item is CONTESTED only when the judge side is unreliable: the two passes disagree (on the binary question the metric
+depends on, e.g. preserved vs not preserved), or a judge call failed. A contested item keeps the primary verdict for
+reporting, is marked, and goes to the human audit queue (`cmem judge-audit` lists contested items first). Reports give the
+agreement of the two passes, the number of contested items, and each metric with and without them.
+
+Two more signals are RECORDED but decide nothing and never contest an item; they are informational columns of results.jsonl:
+  nli      optional NLI model (`judge.nli: true`): does the text entail / contradict the old statement?
+  keyword  the scenario's keyword check on the text (memory-level or answer-level keywords).
 """
 from __future__ import annotations
 
@@ -26,9 +25,8 @@ from cmem.nli import NLIChecker
 
 JUDGES_DISAGREE = "judges_disagree"
 PRIMARY_FAILED = "primary_failed"
-NLI_CONTRADICTS = "nli_contradicts"
-KEYWORDS_CONTRADICT = "keywords_contradict"
-REASONS = (JUDGES_DISAGREE, PRIMARY_FAILED, NLI_CONTRADICTS, KEYWORDS_CONTRADICT)
+SECONDARY_FAILED = "secondary_failed"
+REASONS = (JUDGES_DISAGREE, PRIMARY_FAILED, SECONDARY_FAILED)
 
 
 @dataclass(frozen=True)
@@ -57,24 +55,21 @@ def decide(
     positive: Callable[[str], bool],
     nli: Optional[bool] = None,
     keyword: Optional[bool] = None,
+    expect_secondary: bool = False,
     **extra: Any,
 ) -> Consensus:
-    """Combine the signals. `positive(label)` maps a judge label to the binary outcome the metric depends on (e.g.
-    status == "preserved"); `nli` / `keyword` are already that binary outcome (True = supports the positive class) or None
-    when the signal is absent or abstains. Keywords and NLI never change the value."""
+    """Combine the judge passes. `positive(label)` maps a judge label to the binary outcome the metric depends on (e.g.
+    status == "preserved"). `expect_secondary` says a second pass was attempted (so a missing secondary is a failure).
+    `nli` / `keyword` are recorded in `signals` for information only: they never change the value or contest the item."""
     p = None if primary is None else positive(primary)
     s = None if secondary is None else positive(secondary)
     reasons: list[str] = []
-    if primary is None and secondary is not None:
+    if primary is None:
         reasons.append(PRIMARY_FAILED)
+    if expect_secondary and secondary is None:
+        reasons.append(SECONDARY_FAILED)
     if p is not None and s is not None and p != s:
         reasons.append(JUDGES_DISAGREE)
-    judged = p if p is not None else s
-    if judged is not None:
-        if nli is not None and nli != judged:
-            reasons.append(NLI_CONTRADICTS)
-        if keyword is not None and keyword != judged:
-            reasons.append(KEYWORDS_CONTRADICT)
     value = primary if primary is not None else secondary
     signals = {"primary": primary, "secondary": secondary, "nli": nli, "keyword": keyword, **extra}
     return Consensus(value, bool(reasons), tuple(reasons), signals)

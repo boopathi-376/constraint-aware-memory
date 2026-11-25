@@ -1,10 +1,10 @@
 """Optional natural-language-inference checker (evaluation only; off by default: `judge.nli: true`).
 
 Given a premise and a hypothesis an NLI model says whether the premise ENTAILS the hypothesis, CONTRADICTS it, or is
-NEUTRAL. The evaluation uses it as one more, independent signal next to the LLM judges: it never decides a verdict, it can
-only make an item "contested" (see cmem.consensus). It is a different kind of model (a small cross-encoder, trained on
-NLI data) with different failure modes than a prompted LLM, which is why it is useful as a cross-check, for example on
-negation ("You are not allergic" must not entail "The user is allergic").
+NEUTRAL. The evaluation RECORDS it as one more, independent signal next to the LLM judges: it decides nothing and contests nothing, it
+is an information column of results.jsonl (see cmem.consensus). It is a different kind of model (a small cross-encoder, trained
+on NLI data) with different failure modes than a prompted LLM, which makes the column useful when you audit the judges, for
+example on negation ("You are not allergic" must not entail "The user is allergic").
 
 torch / transformers are imported lazily, only when the checker is built: they are not core dependencies (`pip install
 -e ".[train]"`). The device is chosen automatically (CUDA if available, else CPU).

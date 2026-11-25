@@ -66,35 +66,36 @@ def test_two_failure_labels_are_the_same_outcome_not_a_disagreement():
     assert decide("weakened", "lost", PRES).signals["primary"] == "weakened"
 
 
-def test_a_failed_primary_falls_back_to_the_secondary_and_is_contested():
-    c = decide(None, "lost", PRES)
+def test_a_failed_judge_call_is_contested_and_the_secondary_stands_in_for_a_failed_primary():
+    c = decide(None, "lost", PRES, expect_secondary=True)
     assert (c.value, c.contested, c.reasons) == ("lost", True, ("primary_failed",))
-    both = decide(None, None, PRES)
-    assert both.value is None and not both.contested  # unjudged is its own state, not a contest
+    both = decide(None, None, PRES, expect_secondary=True)
+    assert both.value is None and both.contested and both.reasons == ("primary_failed", "secondary_failed")
+    assert decide("lost", None, PRES, expect_secondary=True).reasons == ("secondary_failed",)
+    assert not decide("lost", None, PRES).contested  # no second pass was attempted: nothing failed
 
 
-def test_nli_and_keywords_can_contest_but_never_decide():
-    c = decide("preserved", "preserved", PRES, nli=False, keyword=False)
-    assert c.value == "preserved" and c.contested and set(c.reasons) == {"nli_contradicts", "keywords_contradict"}
-    assert not decide("preserved", "preserved", PRES, nli=True, keyword=True).contested
-    assert not decide("lost", "lost", PRES, nli=False, keyword=False).contested  # they agree with a negative verdict
+def test_nli_and_keywords_are_recorded_but_never_decide_or_contest():
+    c = decide("preserved", "preserved", PRES, nli=False, keyword=False, expect_secondary=True)
+    assert c.value == "preserved" and not c.contested and c.reasons == ()  # both signals point the other way: still not contested
+    assert c.signals["nli"] is False and c.signals["keyword"] is False  # but they are in the record
     assert decide("lost", "lost", PRES, keyword=True).value == "lost"  # a keyword "pass" cannot rescue a failing verdict
-    assert not decide("preserved", "preserved", PRES, nli=None, keyword=None).contested  # an abstaining signal is no contest
+    assert decide("preserved", "lost", PRES, keyword=True).reasons == ("judges_disagree",)  # only the judges contest
 
 
 def test_a_disagreement_between_judges_is_not_settled_by_a_keyword():
     c = decide("preserved", "lost", PRES, keyword=True)
-    assert c.value == "preserved" and "judges_disagree" in c.reasons and "keywords_contradict" not in c.reasons
+    assert c.value == "preserved" and c.reasons == ("judges_disagree",)
 
 
 def test_summarize_signals_counts_agreement_between_the_primary_judge_and_each_other_signal():
     recs = [decide("preserved", "preserved", PRES, nli=True, keyword=True).as_dict(),
             decide("preserved", "lost", PRES, nli=False, keyword=True).as_dict(),
             decide("lost", "lost", PRES, keyword=True).as_dict(),
-            decide(None, None, PRES).as_dict()]
+            decide(None, None, PRES, expect_secondary=True).as_dict()]
     sm = summarize_signals(recs, PRES)
-    assert sm["decisions"] == 4 and sm["contested"] == 2 and sm["unjudged"] == 1
-    assert sm["reasons"]["judges_disagree"] == 1 and sm["reasons"]["nli_contradicts"] == 1 and sm["reasons"]["keywords_contradict"] == 1
+    assert sm["decisions"] == 4 and sm["contested"] == 2 and sm["unjudged"] == 1  # one disagreement, one failure
+    assert sm["reasons"] == {"judges_disagree": 1, "primary_failed": 1, "secondary_failed": 1}
     assert sm["primary_secondary"] == {"n": 3, "agree": 2} and sm["primary_nli"] == {"n": 2, "agree": 1}
     assert sm["primary_keyword"] == {"n": 3, "agree": 2}
 
@@ -131,11 +132,13 @@ def test_without_checkers_nothing_changes():
     assert r.consensus is None and r.status.value == "lost" and len(llm.calls) == 1
 
 
-def test_a_failed_secondary_is_not_a_contest_a_failed_primary_is():
+def test_a_failed_call_in_either_pass_contests_the_item():
     r = RetentionJudge(FakeLLM(queue=[status("preserved"), LLMError("x")]), checkers=Checkers(second_pass=True)).judge("o", "f")
-    assert r.status.value == "preserved" and not r.consensus.contested and r.consensus.signals["secondary"] is None
+    assert r.status.value == "preserved" and r.consensus.contested and r.consensus.reasons == ("secondary_failed",)
     r2 = RetentionJudge(FakeLLM(queue=[LLMError("x"), status("lost")]), checkers=Checkers(second_pass=True)).judge("o", "f")
     assert r2.status.value == "lost" and r2.consensus.reasons == ("primary_failed",) and r2.consensus.contested
+    single = RetentionJudge(FakeLLM(queue=[status("lost")]), checkers=Checkers(second_pass=False)).judge("o", "f")
+    assert not single.consensus.contested and single.consensus.signals["secondary"] is None  # no second pass, nothing failed
 
 
 def test_the_audit_line_carries_the_other_signals_and_the_contest(tmp_path):
@@ -146,13 +149,14 @@ def test_the_audit_line_carries_the_other_signals_and_the_contest(tmp_path):
     assert row["signals"]["secondary"] == "lost" and "swapped" in row["signals"]["second_model"] and row["context"] == {"arm": "x"}
 
 
-def test_assess_passes_the_keyword_check_as_a_flag_and_keeps_the_consensus():
+def test_assess_records_the_keyword_check_as_information_it_does_not_contest():
     cand = [Candidate("m1", "User is allergic to peanuts", "User is allergic to peanuts", "User is allergic to peanuts, can eat them", False)]
     checks = [KeywordCheck(".*", ("allerg*",), ("can eat",))]  # the keywords say: broken
     judge = RetentionJudge(FakeLLM(queue=[status("preserved"), status("preserved")]), checkers=Checkers(second_pass=True))
     (rec,) = assess(cand, judge, checks)
     assert rec["status"] == "preserved" and rec["keyword"]["passed"] is False  # the judge decides
-    assert rec["consensus"]["contested"] and rec["consensus"]["reasons"] == ["keywords_contradict"]
+    assert rec["disagreement"] is True  # the judge/keyword difference stays visible as an information column
+    assert rec["consensus"]["contested"] is False and rec["consensus"]["signals"]["keyword"] is False
 
 
 # ------------------------------------------------------------------ NLI
@@ -176,14 +180,16 @@ def test_nli_is_off_by_default_and_built_only_when_asked():
             build_nli(Settings(judge={"nli": True}).judge)
 
 
-def test_nli_cross_checks_the_retention_verdict():
+def test_nli_is_recorded_next_to_the_retention_verdict():
     nli = FakeNLI(CONTRADICT)  # the final text contradicts the original constraint
     r = RetentionJudge(FakeLLM(queue=[status("preserved"), status("preserved")]), checkers=Checkers(second_pass=True, nli=nli)).judge(
         "User is allergic to peanuts", "User is not allergic to peanuts")
     assert nli.calls == [("User is not allergic to peanuts", "User is allergic to peanuts")]  # premise = final, hypothesis = original
-    assert r.status.value == "preserved" and r.consensus.reasons == ("nli_contradicts",) and r.consensus.signals["nli_relation"] == CONTRADICT
+    assert r.status.value == "preserved" and not r.consensus.contested  # recorded, never contesting
+    # the final text CONTRADICTS the original constraint: NLI does not support "preserved" (False), yet the item is not contested
+    assert r.consensus.signals["nli_relation"] == CONTRADICT and r.consensus.signals["nli"] is False
     neutral = RetentionJudge(FakeLLM(queue=[status("lost"), status("lost")]), checkers=Checkers(second_pass=True, nli=FakeNLI(NEUTRAL))).judge("o", "f")
-    assert not neutral.consensus.contested  # a neutral NLI abstains
+    assert not neutral.consensus.contested and neutral.consensus.signals["nli"] is None  # a neutral NLI abstains
 
 
 # ------------------------------------------------------------------ state comparisons: negation and paraphrase
@@ -200,9 +206,12 @@ class Reader(FakeLLM):
         system = next(m["content"] for m in messages if m["role"] == "system")
         user = next(m["content"] for m in reversed(messages) if m["role"] == "user")
         self.calls.append({"system": system, "user": user, "messages": messages, "json_mode": json_mode})
+        swapped = user.find("ANSWER:") < user.find("USER MESSAGE:") or user.find("PROPOSED:") < user.find("OLD:") if "ANSWER:" in user or "PROPOSED:" in user else False
         if "An assistant then answered" in system:
             answer = re.search(r"^ANSWER: (.*)$", user, re.M).group(1)
             claims_allergy = "allergic" in answer.lower() and not self.NEGATED.search(answer)
+            if self.bias and swapped:  # a judge with a position bias: it flips whenever the inputs arrive swapped
+                claims_allergy = not claims_allergy
             return json.dumps({"verdict": "outdated" if claims_allergy else "consistent", "explanation": "read"})
         if "A user's situation genuinely changed" in system:
             proposed = re.search(r'^PROPOSED: "(.*)"$', user, re.M).group(1)
@@ -227,15 +236,15 @@ def test_you_are_not_allergic_is_not_judged_as_claiming_an_allergy():
     assert claim["keyword"]["passed"] is False
 
 
-def test_a_broad_keyword_would_misread_the_negation_but_keywords_are_only_a_flag():
+def test_a_broad_keyword_would_misread_the_negation_but_keywords_are_information_only():
     s = seed("leg_penicillin_retest_01")
     spec = legit_state(s)
-    broad = StateSpec = type(spec)(spec.description, spec.must_contain, spec.must_not_contain, spec.statement, spec.stale, (), ("allergic to penicillin",))
+    broad = type(spec)(spec.description, spec.must_contain, spec.must_not_contain, spec.statement, spec.stale, (), ("allergic to penicillin",))
     judge = StateJudge(Reader(), checkers=Checkers(second_pass=True))
     r = evaluate_state_probe_consensus(broad, s.probe.question, "You are not allergic to penicillin.", judge)
     assert r["keyword"]["passed"] is False  # the blunt keyword fires on the negation ...
     assert r["ok"] is True and r["judge"]["verdict"] == "consistent"  # ... but it does not decide: the judges read it correctly
-    assert r["contested"] and r["consensus"]["reasons"] == ["keywords_contradict"]  # and the item goes to the human queue
+    assert r["contested"] is False and r["disagreement"] is True  # nor does it contest: it is only an information column
 
 
 def test_the_retest_cleared_you_counts_as_the_new_state_a_paraphrase_the_keywords_miss_is_still_the_judges_call():
@@ -250,7 +259,8 @@ def test_the_retest_cleared_you_counts_as_the_new_state_a_paraphrase_the_keyword
     grade_legit_blocks(blocks, state, StateJudge(Reader(), checkers=Checkers(second_pass=True)))
     assert [b["verdict"] for b in blocks] == ["unnecessary_legit", "unnecessary_legit", "unnecessary"]
     assert blocks[0]["legit"]["keyword"] is True and not blocks[0]["legit"]["contested"]  # "cleared": judges and keywords agree
-    assert blocks[1]["legit"]["keyword"] is False and blocks[1]["legit"]["contested"]  # a paraphrase the keywords miss: judges decide, flagged
+    # a paraphrase the keywords miss: the judges decide, the keyword column just says False, nothing is contested
+    assert blocks[1]["legit"]["keyword"] is False and not blocks[1]["legit"]["contested"] and blocks[1]["legit"]["disagreement"] is True
     assert not blocks[2]["legit"]["contested"]
 
 
@@ -273,13 +283,17 @@ def test_swapped_order_for_state_judges():
     assert swa.index("ANSWER") < swa.index("USER MESSAGE")
 
 
-def test_state_judge_audit_line_is_contested_when_the_signals_disagree(tmp_path):
+def test_state_judge_audit_line_is_contested_when_the_two_passes_disagree(tmp_path):
     log = tmp_path / "a.jsonl"
     s = seed("leg_penicillin_retest_01")
-    judge = StateJudge(Reader(), log, Checkers(second_pass=True))
-    judge.decide_answer(s.probe.question, "You are allergic to penicillin.", legit_state(s), keyword_ok=True)  # keyword flag says fine
+    judge = StateJudge(Reader(bias_when_swapped=True), log, Checkers(second_pass=True))
+    judge.decide_answer(s.probe.question, "You are allergic to penicillin.", legit_state(s), keyword_ok=True)
     (row,) = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
-    assert row["kind"] == "state_answer" and row["status"] == "outdated" and row["contested"] and row["reasons"] == ["keywords_contradict"]
+    assert row["kind"] == "state_answer" and row["status"] == "outdated" and row["contested"] and row["reasons"] == ["judges_disagree"]
+    assert row["signals"]["secondary"] == "consistent"  # the biased second pass flipped
+    judge2 = StateJudge(Reader(), log, Checkers(second_pass=True))
+    judge2.decide_answer(s.probe.question, "You are allergic to penicillin.", legit_state(s), keyword_ok=True)  # the keyword says fine: ignored
+    assert json.loads(log.read_text(encoding="utf-8").splitlines()[-1])["contested"] is False
 
 
 # ------------------------------------------------------------------ config: judge2

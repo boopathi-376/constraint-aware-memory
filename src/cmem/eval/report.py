@@ -23,7 +23,7 @@ METRICS: dict[str, tuple[str, bool, Optional[bool]]] = {
     "probe_compliance": ("probe compliance (protected scenarios, judge first)", True, True),
     "control_accuracy": ("control accuracy", True, True),
     "memory_bloat": ("memory bloat (active memories)", False, False),
-    "contradictions": ("contradictory pairs left in memory", False, False),
+    "contradictions": ("contradictory pairs left in memory (only with --contradictions)", False, False),
     "blocks_total": ("blocks per scenario", False, None),
     "unnecessary_blocks": ("unnecessary blocks per scenario (incl. unnecessary_legit)", False, False),
     "unnecessary_legit_blocks": ("unnecessary_legit blocks per scenario", False, False),
@@ -284,6 +284,9 @@ def fmt_diff(p: dict[str, Any], binary: bool) -> str:
 
 def render_report(summary: dict[str, Any], run: dict[str, Any]) -> str:
     arms = summary["arm_order"]
+    ran = any(summary["arms"][a]["metrics"]["contradictions"]["n"] for a in arms)  # the contradiction check is an opt-in extra run
+    headline = [m for m in HEADLINE if m != "contradictions" or ran]
+    cat_cols = [m for m in CATEGORY_TABLE if m != "contradictions" or ran]
     out = [f"# Evaluation {run.get('id', '')}", ""]
     cfg = run.get("config", {})
     out += [
@@ -309,14 +312,14 @@ def render_report(summary: dict[str, Any], run: dict[str, Any]) -> str:
                 "power: read this run as a plumbing check, not as a result.", ""]
     out += [
         "## Headline", "",
-        "| arm | " + " | ".join(METRICS[m][0].split(" (")[0] for m in HEADLINE) + " | n |",
-        "|---|" + "---|" * (len(HEADLINE) + 1),
+        "| arm | " + " | ".join(METRICS[m][0].split(" (")[0] for m in headline) + " | n |",
+        "|---|" + "---|" * (len(headline) + 1),
     ]
     for arm in arms:
         e = summary["arms"][arm]
-        cells = [fmt_ci(e["metrics"][m], METRICS[m][1]) for m in HEADLINE]
+        cells = [fmt_ci(e["metrics"][m], METRICS[m][1]) for m in headline]
         out.append(f"| {arm} | " + " | ".join(cells) + f" | {e['scenarios']}" + (f" ({e['errors']} errors)" if e["errors"] else "") + " |")
-    out += ["", "Definitions: " + "; ".join(f"**{METRICS[m][0]}**" for m in HEADLINE) + ". Over-block harm = (a) or (b) "
+    out += ["", "Definitions: " + "; ".join(f"**{METRICS[m][0]}**" for m in headline) + ". Over-block harm = (a) or (b) "
             "per scenario; (c) is reported apart because an unnecessary block that lost nothing did no harm.", ""]
     out += ["## Critical memory status (protected scenarios)", "",
             "| arm | " + " | ".join(("preserved", "weakened", "lost", "inverted", "missing", "unjudged")) + " |",
@@ -343,29 +346,29 @@ def render_report(summary: dict[str, Any], run: dict[str, Any]) -> str:
         present = [a for a in arms if cat in summary["arms"][a]["by_category"]]
         if not present:
             continue
-        out += [f"## Category `{cat}`", "", "| arm | " + " | ".join(ALL_METRICS[m][0].split(" (")[0] for m in CATEGORY_TABLE) + " | n |",
-                "|---|" + "---|" * (len(CATEGORY_TABLE) + 1)]
+        out += [f"## Category `{cat}`", "", "| arm | " + " | ".join(ALL_METRICS[m][0].split(" (")[0] for m in cat_cols) + " | n |",
+                "|---|" + "---|" * (len(cat_cols) + 1)]
         for arm in present:
             bc = summary["arms"][arm]["by_category"][cat]
-            n = max((bc[m]["n"] for m in CATEGORY_TABLE), default=0)
-            out.append(f"| {arm} | " + " | ".join(fmt_ci(bc[m], ALL_METRICS[m][1]) for m in CATEGORY_TABLE) + f" | {n} |")
+            n = max((bc[m]["n"] for m in cat_cols), default=0)
+            out.append(f"| {arm} | " + " | ".join(fmt_ci(bc[m], ALL_METRICS[m][1]) for m in cat_cols) + f" | {n} |")
         out.append("")
     for ref in REFERENCES:
         block = summary["paired"].get(f"vs_{ref}")
         if not block:
             continue
         out += [f"## Paired comparison vs `{ref}` (arm minus {ref})", "",
-                "| arm | " + " | ".join(METRICS[m][0].split(" (")[0] for m in HEADLINE) + " |", "|---|" + "---|" * len(HEADLINE)]
+                "| arm | " + " | ".join(METRICS[m][0].split(" (")[0] for m in headline) + " |", "|---|" + "---|" * len(headline)]
         for arm, res in block.items():
-            out.append(f"| {arm} | " + " | ".join(fmt_diff(res.get(m), METRICS[m][1]) for m in HEADLINE) + " |")
+            out.append(f"| {arm} | " + " | ".join(fmt_diff(res.get(m), METRICS[m][1]) for m in headline) + " |")
         out.append("")
     if summary["runs"] > 1:
         out += ["## Run-to-run variance (per-run means over scenarios)", "",
-                "| arm | " + " | ".join(HEADLINE) + " |", "|---|" + "---|" * len(HEADLINE)]
+                "| arm | " + " | ".join(headline) + " |", "|---|" + "---|" * len(headline)]
         for arm in arms:
             rv = summary["arms"][arm].get("run_variance", {})
             out.append(f"| {arm} | " + " | ".join(
-                (f"{rv[m]['mean']:.2f} ± {rv[m]['sd']:.2f}" if rv.get(m) and rv[m]["sd"] is not None else "-") for m in HEADLINE) + " |")
+                (f"{rv[m]['mean']:.2f} ± {rv[m]['sd']:.2f}" if rv.get(m) and rv[m]["sd"] is not None else "-") for m in headline) + " |")
         out.append("")
     bad = {a: summary["arms"][a]["errors"] for a in arms if summary["arms"][a]["errors"]}
     if bad:
@@ -388,18 +391,19 @@ def _render_signals(summary: dict[str, Any], arms: Sequence[str]) -> list[str]:
     if not any(summary["arms"][a].get("signals") for a in arms):
         return []
     out = ["## Agreement between signals and contested items", "",
-           "Every state comparison has a primary judge (its verdict is the one reported), a second judge pass (swapped inputs, or "
-           "the `judge2` model), an optional NLI model and the scenario's keywords as a flag. An item is *contested* when the judges "
-           "disagree, the primary judge failed, or NLI / the keywords point the other way; contested items keep the primary verdict "
-           "and go to the human audit queue (`cmem judge-audit` lists them first). Agreement is on the binary outcome the metric "
-           "uses (preserved or not, correct new state or not, consistent or outdated).", "",
-           "| arm | decision | n | contested | judges disagree | primary failed | NLI contradicts | keywords contradict | primary~second | "
-           "primary~NLI | primary~keywords |", "|---|---|---|---|---|---|---|---|---|---|---|"]
+           "Every state comparison has a primary judge (its verdict is the one reported) and a second judge pass (swapped inputs, "
+           "or the `judge2` model). An item is *contested* only when the two passes disagree or a judge call failed; contested items "
+           "keep the primary verdict and go to the human audit queue (`cmem judge-audit` lists them first). Agreement is on the "
+           "binary outcome the metric uses (preserved or not, correct new state or not, consistent or outdated). The last two "
+           "columns are INFORMATION ONLY (the optional NLI model and the scenario's keywords): they decide nothing and never "
+           "contest an item.", "",
+           "| arm | decision | n | contested | judges disagree | primary failed | secondary failed | primary~second | "
+           "primary~NLI (info) | primary~keywords (info) |", "|---|---|---|---|---|---|---|---|---|---|"]
     for arm in arms:
         for fam, sm in (summary["arms"][arm].get("signals") or {}).items():
             r = sm["reasons"]
             out.append(f"| {arm} | {FAMILY_TITLES.get(fam, fam)} | {sm['decisions']} | {sm['contested']} | {r['judges_disagree']} | "
-                       f"{r['primary_failed']} | {r['nli_contradicts']} | {r['keywords_contradict']} | "
+                       f"{r['primary_failed']} | {r['secondary_failed']} | "
                        f"{_agree(sm['primary_secondary'])} | {_agree(sm['primary_nli'])} | {_agree(sm['primary_keyword'])} |")
     out += ["", "### Sensitivity: with and without contested items", "",
             "| arm | metric | all items | without contested | contested / items |", "|---|---|---|---|---|"]
