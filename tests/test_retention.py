@@ -277,7 +277,7 @@ STEPS = [Step("turn", "I'm severely allergic to peanuts"), Step("turn", "later t
 
 def test_necessary_block_when_the_baseline_lost_the_constraint(tmp_path):
     llm = replay_llm(EATS, verdict("lost", "allergy no longer mentioned"))
-    out = run_replay(STEPS, ["off", "block", "append"], Settings(), llm, tmp_path, timestamp="t")
+    out = run_replay(STEPS, ["off", "block", "append"], Settings(), llm, tmp_path, timestamp="t", check_contradictions=False)
     res = out["results"]
     off = res["off"]["retention"]["records"][0]
     assert (off["status"], off["source"], off["original_text"], off["final_text"]) == ("lost", "judge", ALLERGY, EATS)

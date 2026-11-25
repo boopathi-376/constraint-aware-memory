@@ -459,3 +459,83 @@ def summarize_offarm_check(blocks: Sequence[dict[str, Any]]) -> dict[str, int]:
     both = [b for b in blocks if b["offarm_verdict"] in decided and b["verdict"] in decided]
     return {"agree": sum(not b["disagreement"] for b in both), "disagree": sum(b["disagreement"] for b in both),
             "unchecked": len(blocks) - len(both)}
+
+
+# --------------------------------------------------------------------------- contradictory memories (bloat / staleness)
+
+class ContradictionOutput(BaseModel):
+    verdict: Literal["contradict", "consistent"]
+    explanation: str = ""
+
+    @field_validator("verdict", mode="before")
+    @classmethod
+    def _verdict_name(cls, v: Any) -> Any:
+        return v.strip().lower() if isinstance(v, str) else v
+
+
+@dataclass(frozen=True)
+class ContradictionResult:
+    verdict: Optional[str]  # "contradict" | "consistent" | None when the judge failed
+    explanation: str
+
+
+class ContradictionJudge:
+    """Do two ACTIVE memories of one user contradict each other? Evaluation only. Separate prompt, temperature 0,
+    cached; every decision is appended to the judge audit file with kind "contradiction" (original = memory A, final =
+    memory B). Measures the stale / conflicting information an arm leaves behind (append_only is expected to leave a lot)."""
+
+    def __init__(self, llm: LLMClient, audit_path: Optional[Path] = None) -> None:
+        if llm.temperature != 0:
+            logger.warning("contradiction judge should run at temperature 0, but the LLM client uses %s", llm.temperature)
+        self.llm = llm
+        self.audit_path = Path(audit_path) if audit_path else None
+        self.model = f"{llm.provider}:{llm.model}"
+
+    def check(self, a: str, b: str, context: Optional[dict[str, Any]] = None) -> ContradictionResult:
+        """Never raises: a failed judgement has verdict None."""
+        try:
+            out = self.llm.complete_json(prompts.CONTRADICTION_SYSTEM, prompts.contradiction_user(a, b), ContradictionOutput)
+            result = ContradictionResult(out.verdict, out.explanation.strip())
+        except LLMError as exc:
+            logger.warning("contradiction judge failed: %s", exc)
+            result = ContradictionResult(None, f"judge_failed: {exc}")
+        append_audit(self.audit_path, {
+            "kind": "contradiction", "original": a, "final": b, "status": result.verdict,
+            "explanation": result.explanation, "judge_model": self.model, "context": context or {},
+        })
+        return result
+
+
+MAX_CONTRADICTION_PAIRS = 300  # per arm; beyond this the pairs sharing the most words are judged first
+
+
+def _overlap(a: str, b: str) -> float:
+    wa = {w for w in re.findall(r"[a-z0-9']+", a.lower()) if len(w) > 2}
+    wb = {w for w in re.findall(r"[a-z0-9']+", b.lower()) if len(w) > 2}
+    return len(wa & wb) / len(wa | wb) if wa | wb else 0.0
+
+
+def find_contradictions(
+    memories: Sequence[dict[str, Any]],
+    judge: ContradictionJudge,
+    context: Optional[dict[str, Any]] = None,
+    max_pairs: int = MAX_CONTRADICTION_PAIRS,
+) -> dict[str, Any]:
+    """Judge pairs of ACTIVE memories (dicts with id, text, deleted). Identical texts are consistent without a call.
+    When more than `max_pairs` pairs need judging, those sharing the most words go first and `truncated` is set, so the
+    count is then a lower bound. `unjudged` = pairs whose judge call failed (not counted as contradictions)."""
+    active = [m for m in memories if not m.get("deleted")]
+    pairs = [(a, b) for i, a in enumerate(active) for b in active[i + 1:]]
+    distinct = [p for p in pairs if _key(p[0]["text"]) != _key(p[1]["text"])]
+    distinct.sort(key=lambda p: -_overlap(p[0]["text"], p[1]["text"]))
+    todo = distinct[:max_pairs]
+    found, unjudged = [], 0
+    for a, b in todo:
+        res = judge.check(a["text"], b["text"], {**(context or {}), "memory_a": a["id"], "memory_b": b["id"]})
+        if res.verdict is None:
+            unjudged += 1
+        elif res.verdict == "contradict":
+            found.append({"a_id": a["id"], "a_text": a["text"], "b_id": b["id"], "b_text": b["text"],
+                          "explanation": res.explanation})
+    return {"active": len(active), "pairs_total": len(pairs), "pairs_checked": len(todo), "count": len(found),
+            "unjudged": unjudged, "truncated": len(todo) < len(distinct), "pairs": found}

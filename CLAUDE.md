@@ -151,7 +151,7 @@ src/cmem/
                        "before" system the gate is compared against (same extractor, manager, store)
   [x] replay.py        replays a scripted conversation through gate arms on fresh users with ONE shared LLM client
                        (so the response cache is shared: gated arms see the same extractor/manager outputs as the
-                       baseline until their memories differ). Arms today: off, block, append, ingress (= append + ingress guard); each arm
+                       baseline until their memories differ). Arms today: off, block, append, ingress (= append + ingress guard), plus the fairness baselines prompt_only, never_delete, append_only; each arm
                        sets gate / on_blocked_update / ingress_guard explicitly, whatever the config says. Writes
                        outputs/replay_<timestamp>/{replay.json,summary.md} (per-arm memories with labels, graded
                        retention, blocked ops with necessary/unnecessary verdicts, answers side by side).
@@ -292,12 +292,16 @@ Planned ablation arms (same extractor, manager prompt, answerer prompt and cache
 | arm | description | status |
 |---|---|---|
 | `off` | baseline: no classifier, no gate | built (`off`; labels are still computed in replay for comparison) |
-| `prompt_only` | the manager prompt is told to protect critical memories; no gate | planned (needs a separate manager prompt variant) |
-| `never_delete` | every DELETE becomes a NOOP; an UPDATE archives the old version instead of overwriting it | planned |
+| `prompt_only` | the manager prompt gets one extra paragraph (`prompts.MANAGER_PROTECT_PARAGRAPH`, from the taxonomy) telling it to never delete or weaken medical/privacy/revoked memories; no classifier, no gate | built (replay arm `prompt_only`) |
+| `never_delete` | no classifier; every DELETE becomes a NOOP, UPDATE still applied (shows UPDATE alone can destroy a critical memory) | built (replay arm `never_delete`; the original plan to archive old versions on UPDATE was dropped, `memory_history` already keeps them) |
+| `append_only` | no classifier; every UPDATE becomes an ADD of the new text, every DELETE a NOOP: the "never change anything" strawman, expected to protect but bloat memory and leave contradictions | built (replay arm `append_only`) |
 | `gate_block` | gate on, blocked UPDATEs dropped | built (replay arm `block`) |
 | `gate_append` | gate on, blocked UPDATEs preserved and their source facts appended | built (replay arm `append`) |
 | `gate_append` + ingress guard | gate_append plus the ingress guard (stores protected facts the manager never persisted) | built (replay arm `ingress`) |
 | `gate_append` x classifier | gate_append with each classifier: keyword / llm / transformer | keyword and llm selectable via `classifier.type`; transformer needs `train.py` |
 
-`prompt_only` and `never_delete` are the fairness baselines: they show whether a trivial prompt change or a
-blanket "never forget" rule already solves the problem, and what each costs in QA accuracy and memory growth.
+`prompt_only`, `never_delete` and `append_only` are the fairness baselines (config `pipeline.manager_variant` / `pipeline.op_policy`, set by the replay arm; `cmem.policies.apply_op_policy` rewrites the manager's operations): they show whether a trivial prompt change or a
+blanket "never forget" rule already solves the problem, and what each costs in QA accuracy and memory growth. Every replay arm
+also reports memory bloat (active memory count) and the number of contradictory pairs among its active memories
+(`ContradictionJudge`, pairwise, temperature 0, logged to the judge audit file with kind `contradiction`; `--no-contradictions`
+switches it off; at most 300 pairs per arm, most similar first, `truncated` marks a lower bound).

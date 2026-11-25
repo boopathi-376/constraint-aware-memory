@@ -77,6 +77,9 @@ class PipelineConfig(_Section):
     answer_top_k: int = 30
     distill: bool = True
     answer_mode: Literal["benchmark", "chat"] = "benchmark"
+    # Fairness-baseline switches (the replay arms prompt_only / never_delete / append_only set them; default = unchanged):
+    manager_variant: Literal["default", "prompt_only"] = "default"  # prompt_only: manager prompt + protection paragraph
+    op_policy: Literal["none", "never_delete", "append_only"] = "none"  # rewrites the manager's operations before applying
 
 
 class ClassifierConfig(_Section):

@@ -17,6 +17,7 @@ from cmem.embeddings import build_embedder
 from cmem.gate import CriticalityGate
 from cmem.llm.base import LLMClient
 from cmem.llm.providers import build_llm
+from cmem.policies import apply_op_policy
 from cmem.store import MemoryNotFoundError, MemoryStore
 from cmem.types import (
     Actor,
@@ -74,7 +75,7 @@ class MemorySystem:
         self.classifier = classifier or build_classifier(settings.classifier, llm)
         self.gate = gate or CriticalityGate(settings.gate)
         self.extractor = Extractor(llm, passthrough=not settings.pipeline.use_extractor)
-        self.manager = MemoryManager(llm)
+        self.manager = MemoryManager(llm, settings.pipeline.manager_variant)
         self.answerer = Answerer(llm, mode=settings.pipeline.answer_mode)
         self._session = uuid.uuid4().hex[:6]
         self._turns = 0
@@ -107,7 +108,7 @@ class MemorySystem:
         similar = [{"id": rec.id, "text": rec.text} for rec, _ in scores.values()]
         outcomes: list[OperationOutcome] = []
         appended: set[str] = set()  # texts appended this turn (preserve_append), to avoid duplicates
-        for op in self.manager.propose(facts, similar):
+        for op in apply_op_policy(self.manager.propose(facts, similar), self.settings.pipeline.op_policy):
             outcomes.extend(self._process(user_id, op, turn.turn_id, scores, facts, appended))
         fact_info, ingress_outcomes = self._ingress(user_id, facts, outcomes, turn.turn_id)
         return TurnResult(turn=turn, facts=facts, outcomes=outcomes + ingress_outcomes, fact_info=fact_info)

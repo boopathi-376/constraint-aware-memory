@@ -61,8 +61,9 @@ class ManagerBatch(BaseModel):
 
 
 class MemoryManager:
-    def __init__(self, llm: LLMClient) -> None:
+    def __init__(self, llm: LLMClient, variant: str = "default") -> None:
         self.llm = llm
+        self.system = prompts.manager_system(variant)  # "default" or "prompt_only" (the fairness baseline)
 
     def propose(self, facts: Sequence[str], similar: Sequence[dict[str, str]]) -> list[ProposedOperation]:
         """Never raises. Returns the valid non-NOOP operations in order; invalid ones are skipped
@@ -72,7 +73,7 @@ class MemoryManager:
             return []
         try:
             batch = self.llm.complete_json(
-                prompts.MANAGER_SYSTEM, prompts.manager_user(facts, similar), ManagerBatch
+                self.system, prompts.manager_user(facts, similar), ManagerBatch
             )
         except LLMError as exc:
             logger.warning("manager failed, using NOOP: %s", exc)

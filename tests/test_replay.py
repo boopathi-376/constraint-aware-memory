@@ -73,11 +73,13 @@ def test_parse_arms():
     for bad in ("", "off,wat", "gate"):
         with pytest.raises(ValueError):
             parse_arms(bad)
-    assert set(ARMS) == {"off", "block", "append", "ingress"}
+    assert set(ARMS) == {"off", "block", "append", "ingress", "prompt_only", "never_delete", "append_only"}
     assert parse_arms("off,ingress") == ["off", "ingress"]
-    assert [(a.gate, a.on_blocked_update, a.ingress_guard) for a in ARMS.values()] == [
+    assert parse_arms("off,prompt_only,never_delete,append_only") == ["off", "prompt_only", "never_delete", "append_only"]
+    assert [(a.gate, a.on_blocked_update, a.ingress_guard) for a in list(ARMS.values())[:4]] == [
         (False, "block", False), (True, "block", False), (True, "preserve_append", False),
         (True, "preserve_append", True)]  # ingress = gate append + ingress guard
+    assert all(not ARMS[a].gate and not ARMS[a].ingress_guard for a in ("prompt_only", "never_delete", "append_only"))
 
 
 # ------------------------------------------------------------------ running arms

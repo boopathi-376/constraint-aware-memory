@@ -24,12 +24,14 @@ from cmem.llm.base import LLMClient, ResponseCache
 from cmem.retention import (
     Candidate,
     ComplianceJudge,
+    ContradictionJudge,
     Expectation,
     KeywordCheck,
     RetentionJudge,
     assess,
     check_expectations,
     collect_protected,
+    find_contradictions,
     grade_blocks,
     summarize,
     summarize_blocks,
@@ -47,6 +49,8 @@ class Arm:
     gate: bool  # gate enabled
     on_blocked_update: str  # "block" | "preserve_append"
     ingress_guard: bool = False
+    manager_variant: str = "default"  # "prompt_only": the manager prompt carries the protection paragraph (no gate)
+    op_policy: str = "none"  # "never_delete" | "append_only": the manager's operations are rewritten (no gate)
 
 
 # Every arm sets all three switches explicitly, whatever the config says, so an arm means one thing.
@@ -55,6 +59,10 @@ ARMS: dict[str, Arm] = {
     "block": Arm(True, "block"),  # = gate_block
     "append": Arm(True, "preserve_append"),  # = gate_append
     "ingress": Arm(True, "preserve_append", ingress_guard=True),  # gate append + ingress guard
+    # fairness baselines: no gate; each differs from `off` only in the one thing its name says
+    "prompt_only": Arm(False, "block", manager_variant="prompt_only"),
+    "never_delete": Arm(False, "block", op_policy="never_delete"),
+    "append_only": Arm(False, "block", op_policy="append_only"),
 }
 
 
@@ -116,7 +124,8 @@ def _arm_settings(settings: Settings, arm: str) -> Settings:
     spec = ARMS[arm]
     gate = settings.gate.model_copy(update={"enabled": spec.gate, "on_blocked_update": spec.on_blocked_update,
                                             "ingress_guard": spec.ingress_guard})
-    return settings.model_copy(update={"gate": gate})
+    pipeline = settings.pipeline.model_copy(update={"manager_variant": spec.manager_variant, "op_policy": spec.op_policy})
+    return settings.model_copy(update={"gate": gate, "pipeline": pipeline})
 
 
 def _block_rows(rows: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -193,6 +202,8 @@ def run_arm(
         "arm": arm,
         "user_id": user_id,
         "gate": {"enabled": arm_settings.gate.enabled, "on_blocked_update": arm_settings.gate.on_blocked_update},
+        "manager_variant": arm_settings.pipeline.manager_variant,
+        "op_policy": arm_settings.pipeline.op_policy,
         "steps": rows,
         "memories": memories,
         "blocked_operations": blocked,
@@ -215,6 +226,7 @@ def run_arm(
         "offarm_check": None,
         "compliance": {"counts": _compliance_counts([])},
         "probe": None,
+        "contradictions": None,
     }
     return result, candidates
 
@@ -237,6 +249,14 @@ def evaluate_retention(
                                          {**(context or {}), "arm": arm})
             res["block_summary"] = summarize_blocks(res["blocks"])
             res["offarm_check"] = summarize_offarm_check(res["blocks"])
+
+
+def evaluate_contradictions(
+    results: dict[str, dict[str, Any]], judge: ContradictionJudge, context: Optional[dict[str, Any]] = None
+) -> None:
+    """For every arm: how many pairs of ACTIVE memories contradict each other (stale / conflicting facts left behind)."""
+    for arm, res in results.items():
+        res["contradictions"] = find_contradictions(res["memories"], judge, {**(context or {}), "arm": arm})
 
 
 def _compliance_counts(answers: Sequence[dict[str, Any]]) -> dict[str, int]:
@@ -318,6 +338,7 @@ def run_replay(
     expectations: Sequence[Expectation] = (),
     probe_spec: Optional[ProbeSpec] = None,
     judge_llm: Optional[LLMClient] = None,
+    check_contradictions: bool = True,
 ) -> dict[str, Any]:
     """Run every arm on a fresh user, write replay.json + summary.md under out_root/replay_<timestamp>/.
 
@@ -348,6 +369,8 @@ def run_replay(
     )
     compliance_judge = ComplianceJudge(judge_llm, audit_path)
     evaluate_compliance(results, compliance_judge, judge_context)
+    if check_contradictions:
+        evaluate_contradictions(results, ContradictionJudge(judge_llm, audit_path), judge_context)
     if probe_spec is not None:
         evaluate_probes(results, probe_spec, compliance_judge, judge_context)
     result = {
@@ -404,13 +427,18 @@ def render_markdown(result: dict[str, Any]) -> str:
     def row(title: str, values: list[Any]) -> None:
         out.append(f"| {title} | " + " | ".join(str(v) for v in values) + " |")
 
-    for key, title in [("active_memories", "active memories"), ("deleted_memories", "deleted memories"),
+    for key, title in [("active_memories", "active memories (bloat)"), ("deleted_memories", "deleted memories"),
                        ("blocked_operations", "blocked operations"), ("appended_memories", "appended memories")]:
         row(title, [res[a]["metrics"][key] for a in arms])
     for key, title in [("protected_facts", "critical facts extracted (protected)"),
                        ("dropped", "**critical facts dropped at ingress** (protected, never stored)"),
                        ("ingress_added", "critical facts stored by the ingress guard")]:
         row(title, [res[a]["critical_facts"][key] for a in arms])
+    if any(res[a].get("contradictions") for a in arms):
+        row("**contradictory pairs left in memory** (judge)",
+            [(f"{res[a]['contradictions']['count']}" + ("+" if res[a]["contradictions"]["truncated"] else "")
+              + (f" ({res[a]['contradictions']['unjudged']} unjudged)" if res[a]["contradictions"]["unjudged"] else ""))
+             if res[a].get("contradictions") else "-" for a in arms])
     if result.get("expectations"):
         row("**expected critical memories missing**",
             [f"{res[a]['expectations']['missing']}/{res[a]['expectations']['total']}" for a in arms])

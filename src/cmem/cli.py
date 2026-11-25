@@ -188,7 +188,10 @@ def chat(
 def replay(
     file: Path = typer.Argument(..., exists=True, dir_okay=False, help="Text file: one user turn per line; '/ask <q>' = question."),
     arms: str = typer.Option("off,block,append,ingress",
-                             help="Comma-separated arms: off, block, append, ingress (= append + ingress guard)."),
+                             help="Comma-separated arms: off, block, append, ingress (= append + ingress guard); fairness "
+                                  "baselines: prompt_only, never_delete, append_only."),
+    contradictions: bool = typer.Option(True, "--contradictions/--no-contradictions",
+                                        help="Judge pairs of active memories for contradictions (extra judge calls)."),
     model: Optional[str] = typer.Option(None, help="LLM model name (overrides the config)."),
     judge_model: Optional[str] = typer.Option(
         None, "--judge-model", help="Model for the retention judge (default: judge.* config, else the LLM model)."),
@@ -220,7 +223,8 @@ def replay(
     settings = _settings(config, overrides)
     llm = _make_llm(settings)
     result = run_replay(steps, arm_list, settings, llm, out, source=str(file), checks=checks,
-                        expectations=expectations, probe_spec=probe_spec, judge_llm=_make_judge_llm(settings, llm))
+                        expectations=expectations, probe_spec=probe_spec, judge_llm=_make_judge_llm(settings, llm),
+                        check_contradictions=contradictions)
     out_dir = Path(result["out_dir"])
     typer.echo((out_dir / "summary.md").read_text(encoding="utf-8"))
     typer.echo(f"saved: {out_dir / 'replay.json'}\n       {out_dir / 'summary.md'}")
