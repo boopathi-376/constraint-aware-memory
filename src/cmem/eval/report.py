@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 from typing import Any, Optional, Sequence
 
+from cmem.config import EvalSection
 from cmem.diagnostic import CATEGORIES
 from cmem.consensus import summarize_signals
 from cmem.eval import stats
@@ -190,6 +191,8 @@ def aggregate(items: Sequence[dict[str, Any]], arm_order: Sequence[str] = ()) ->
         if ref in by_arm:
             out["paired"][f"vs_{ref}"] = {
                 arm: _paired(by_arm[arm], by_arm[ref]) for arm in order if arm != ref}
+    out["category_counts"] = {c: sum(v == c for v in category_of.values()) for c in CATEGORIES if c in category_of.values()}
+    out["holm"] = apply_holm(out["paired"])
     out["judge_savings"] = _judge_savings(items)
     return out
 
@@ -297,7 +300,64 @@ def _run_variance(ok: Sequence[dict[str, Any]], runs: Sequence[int]) -> dict[str
             if vals:
                 per_run.append(sum(vals) / len(vals))
         if per_run:
-            out[m] = {"per_run": per_run, "mean": sum(per_run) / len(per_run), "sd": stats.sd(per_run)}
+            out[m] = {"per_run": per_run, "mean": sum(per_run) / len(per_run), "sd": stats.sd(per_run),
+                      "min": min(per_run), "max": max(per_run)}
+    return out
+
+
+def _paired_metric(arm_ok: Sequence[dict[str, Any]], ref_ok: Sequence[dict[str, Any]], m: str, binary: bool) -> dict[str, Any]:
+    a, b = scenario_values(arm_ok, m), scenario_values(ref_ok, m)
+    common = sorted(set(a) & set(b))
+    xs, ys = [a[s] for s in common], [b[s] for s in common]
+    entry = stats.paired_bootstrap(xs, ys)
+    if binary and common:
+        entry["mcnemar"] = stats.mcnemar([x >= 0.5 for x in xs], [y >= 0.5 for y in ys])
+    return entry
+
+
+def apply_holm(paired: dict[str, Any]) -> dict[str, Any]:
+    """Holm-Bonferroni over the exploratory family: every exact-McNemar test of a HEADLINE metric, for every arm and both reference
+    arms. Writes `p_holm` next to `p` in each test and returns the family description. (The pre-registered comparisons are also
+    part of this table, so the family is the full set of tests the exploratory tables show.)"""
+    slots = [(ref, arm, m, res[m]["mcnemar"]) for ref, block in paired.items() for arm, res in block.items()
+             for m in HEADLINE if m in res and res[m].get("mcnemar")]
+    adjusted = stats.holm_adjust([mc["p"] for *_, mc in slots])
+    for (_ref, _arm, _m, mc), p_adj in zip(slots, adjusted):
+        mc["p_holm"] = p_adj
+    return {"method": "Holm-Bonferroni", "family_size": len(slots), "metrics": [m for m in HEADLINE if any(s[2] == m for s in slots)]}
+
+
+def _find_arms(labels: Sequence[str], name: str) -> list[str]:
+    """The arm labels a configured arm name stands for: the exact label, else every classifier variant `name[...]`."""
+    return [name] if name in labels else [lb for lb in labels if lb.startswith(f"{name}[")]
+
+
+def pre_registered(items: Sequence[dict[str, Any]], eval_cfg: dict[str, Any]) -> dict[str, Any]:
+    """The pre-registered primary and secondary comparisons (config `eval.primary` / `eval.secondary`), computed from the items
+    exactly like the paired tables but never adjusted: {"primary": {...}, "secondary": {...}}, each with `rows` (one per classifier
+    variant of the arm) or an `unavailable` reason."""
+    by_label: dict[str, list[dict[str, Any]]] = {}
+    for it in items:
+        by_label.setdefault(it["arm_label"], []).append(it)
+    out: dict[str, Any] = {}
+    for role in ("primary", "secondary"):
+        cfg = eval_cfg.get(role)
+        if not cfg:
+            continue
+        entry: dict[str, Any] = {"arm": cfg["arm"], "reference": cfg["reference"], "metric": cfg["metric"], "rows": []}
+        refs = _find_arms(list(by_label), cfg["reference"])
+        arms = _find_arms(list(by_label), cfg["arm"])
+        if cfg["metric"] not in ALL_METRICS or cfg["metric"] in RATIOS:
+            entry["unavailable"] = f"metric `{cfg['metric']}` is not a per-scenario metric of this report"
+        elif not arms or not refs:
+            entry["unavailable"] = f"arm `{cfg['arm']}` or reference `{cfg['reference']}` was not run"
+        else:
+            binary = ALL_METRICS[cfg["metric"]][1]
+            ref_ok = [r for r in by_label[refs[0]] if not r.get("error") and r.get("metrics") is not None]
+            for label in arms:
+                arm_ok = [r for r in by_label[label] if not r.get("error") and r.get("metrics") is not None]
+                entry["rows"].append({"arm": label, "reference": refs[0], **_paired_metric(arm_ok, ref_ok, cfg["metric"], binary)})
+        out[role] = entry
     return out
 
 
@@ -310,13 +370,7 @@ def _paired(arm_items: Sequence[dict[str, Any]], ref_items: Sequence[dict[str, A
     for m, (_t, binary, _hib) in ALL_METRICS.items():
         if m in RATIOS:  # a pooled ratio has no per-scenario value to pair
             continue
-        a, b = scenario_values(arm_ok, m), scenario_values(ref_ok, m)
-        common = sorted(set(a) & set(b))
-        xs, ys = [a[s] for s in common], [b[s] for s in common]
-        entry = stats.paired_bootstrap(xs, ys)
-        if binary and common:
-            entry["mcnemar"] = stats.mcnemar([x >= 0.5 for x in xs], [y >= 0.5 for y in ys])
-        out[m] = entry
+        out[m] = _paired_metric(arm_ok, ref_ok, m, binary)
     return out
 
 
@@ -364,8 +418,39 @@ def fmt_diff(p: dict[str, Any], binary: bool) -> str:
     s = f"{p['diff']:+.2f} [{p['lo']:+.2f}, {p['hi']:+.2f}]" + (" *" if p.get("excludes_zero") else "")
     if binary and p.get("mcnemar"):
         mc = p["mcnemar"]
-        s += f" ({mc['only_a']}/{mc['only_b']}, p={mc['p']:.3f})"
+        s += f" ({mc['only_a']}/{mc['only_b']}, p={mc['p']:.3f}" + (f", Holm p={mc['p_holm']:.3f}" if "p_holm" in mc else "") + ")"
     return s
+
+
+def fmt_ci_n(b: dict[str, Any], binary: bool = False) -> str:
+    """An interval with the number of scenarios behind it."""
+    return "-" if not b or b["n"] == 0 else f"{fmt_ci(b, binary)} (n={b['n']})"
+
+
+def pre_registered_section(summary: dict[str, Any]) -> list[str]:
+    """The pre-registered comparisons, FIRST in the report and unadjusted."""
+    block = summary.get("pre_registered") or {}
+    if not block:
+        return []
+    out = ["## Pre-registered comparison (unadjusted)", "",
+           "Fixed in the configuration (`eval.primary`, `eval.secondary`) before the data were seen. One primary and one secondary test, "
+           "so the p-values are **not adjusted**; every other comparison below is exploratory. Difference = arm minus reference, with "
+           "the 95% paired-bootstrap interval; in parentheses: discordant scenarios (arm better / reference better) and the exact "
+           "McNemar p-value.", "",
+           "| role | comparison | metric | difference | n |", "|---|---|---|---|---|"]
+    for role in ("primary", "secondary"):
+        e = block.get(role)
+        if not e:
+            continue
+        title = METRICS[e["metric"]][0].split(" (")[0] if e["metric"] in METRICS else e["metric"]
+        if e.get("unavailable"):
+            out.append(f"| {role} | `{e['arm']}` vs `{e['reference']}` | {title} | not available: {e['unavailable']} | - |")
+            continue
+        for r in e["rows"]:
+            binary = ALL_METRICS[e["metric"]][1]
+            diff = fmt_diff(r, binary)  # raw: the pre-registered tests are never adjusted
+            out.append(f"| {role} | `{r['arm']}` vs `{r['reference']}` | {title} | {diff} | {r['n']} |")
+    return out + [""]
 
 
 MEM0_DESIGN = (
@@ -430,6 +515,7 @@ def render_report(summary: dict[str, Any], run: dict[str, Any]) -> str:
                 + (f"; fewer than {SMALL_CATEGORY} in " + ", ".join(f"`{c}` ({per_cat[c]})" for c in small) if small else "")
                 + ". Bootstrap intervals over so few scenarios are degenerate or very wide and the McNemar p-values have almost no "
                 "power: read this run as a plumbing check, not as a result.", ""]
+    out += pre_registered_section(summary)
     out += [
         "## Headline", "",
         "| arm | " + " | ".join(METRICS[m][0].split(" (")[0] for m in headline) + " | n |",
@@ -477,29 +563,36 @@ def render_report(summary: dict[str, Any], run: dict[str, Any]) -> str:
         present = [a for a in arms if cat in summary["arms"][a]["by_category"]]
         if not present:
             continue
-        out += [f"## Category `{cat}`", "", "| arm | " + " | ".join(ALL_METRICS[m][0].split(" (")[0] for m in cat_cols) + " | n |",
+        out += [f"## Category `{cat}` ({summary.get('category_counts', {}).get(cat, '?')} scenarios)", "", "| arm | " + " | ".join(ALL_METRICS[m][0].split(" (")[0] for m in cat_cols) + " | n |",
                 "|---|" + "---|" * (len(cat_cols) + 1)]
         for arm in present:
             bc = summary["arms"][arm]["by_category"][cat]
             n = max((bc[m]["n"] for m in cat_cols), default=0)
-            out.append(f"| {arm} | " + " | ".join(fmt_ci(bc[m], ALL_METRICS[m][1]) for m in cat_cols) + f" | {n} |")
+            out.append(f"| {arm} | " + " | ".join(fmt_ci_n(bc[m], ALL_METRICS[m][1]) for m in cat_cols) + f" | {n} |")
         out.append("")
     for ref in REFERENCES:
         block = summary["paired"].get(f"vs_{ref}")
         if not block:
             continue
-        out += [f"## Paired comparison vs `{ref}` (arm minus {ref})", "",
+        hm = summary.get("holm") or {}
+        out += [f"## Paired comparison vs `{ref}` (arm minus {ref}) - exploratory", "",
+                "Exploratory: not pre-registered. `p` is the raw exact McNemar p-value, `Holm p` the " + hm.get("method", "Holm-Bonferroni")
+                + f" adjusted one over all {hm.get('family_size', 0)} McNemar tests of the headline metrics in the paired tables "
+                "(both references, every arm). `*` marks a bootstrap interval that excludes 0 (unadjusted).", "",
                 "| arm | " + " | ".join(METRICS[m][0].split(" (")[0] for m in headline) + " |", "|---|" + "---|" * len(headline)]
         for arm, res in block.items():
             out.append(f"| {arm} | " + " | ".join(fmt_diff(res.get(m), METRICS[m][1]) for m in headline) + " |")
         out.append("")
     if summary["runs"] > 1:
-        out += ["## Run-to-run variance (per-run means over scenarios)", "",
+        out += [f"## Run-to-run variance (per-seed spread of each headline metric)", "",
+                f"{summary['runs']} runs (seeds llm.seed + 0 ... {summary['runs'] - 1}). Each cell: the metric's mean over scenarios per run "
+                "averaged over the runs, then (min, max, std) of the per-run means.", "",
                 "| arm | " + " | ".join(headline) + " |", "|---|" + "---|" * len(headline)]
         for arm in arms:
             rv = summary["arms"][arm].get("run_variance", {})
             out.append(f"| {arm} | " + " | ".join(
-                (f"{rv[m]['mean']:.2f} ± {rv[m]['sd']:.2f}" if rv.get(m) and rv[m]["sd"] is not None else "-") for m in headline) + " |")
+                (f"{rv[m]['mean']:.2f} (min {rv[m]['min']:.2f}, max {rv[m]['max']:.2f}, std {rv[m]['sd']:.2f})"
+                 if rv.get(m) and rv[m]["sd"] is not None else "-") for m in headline) + " |")
         out.append("")
     out += classifier_section(summary, arms)
     out += duplicate_section(summary, arms)
@@ -550,6 +643,8 @@ def write_outputs(out_dir: Path, items: Sequence[dict[str, Any]], run: dict[str,
     out_dir = Path(out_dir)
     latest = latest_items(items)
     summary = aggregate(latest, run.get("config", {}).get("arm_labels", ()))
+    eval_cfg = (run.get("settings") or {}).get("eval") or EvalSection().model_dump(mode="json")  # a run.json from before this field
+    summary["pre_registered"] = pre_registered(latest, eval_cfg)
     summary["reproducibility"] = {k: run.get(k) for k in ("id", "git", "config", "settings", "model", "judge_model", "started", "finished")}
     (out_dir / "summary.json").write_text(json.dumps(summary, indent=2, ensure_ascii=False), encoding="utf-8")
     (out_dir / "report.md").write_text(render_report(summary, run), encoding="utf-8")

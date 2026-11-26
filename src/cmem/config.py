@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any, Literal, Mapping, Optional
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 ENV_PREFIX = "CMEM"
 ENV_SEP = "__"
@@ -149,6 +149,29 @@ class ApiConfig(_Section):
     auth_token: Optional[str] = None
 
 
+class ComparisonConfig(_Section):
+    """One pre-registered paired comparison: `arm` minus `reference` on `metric` (a key of the evaluation's metric table). An arm
+    name without a classifier suffix (`guard`) matches every classifier variant (`guard[keyword]`, `guard[llm]`)."""
+
+    arm: str
+    reference: str = "off"
+    metric: str
+
+    @field_validator("arm", "reference", mode="before")
+    @classmethod
+    def _yaml_booleans(cls, v: object) -> object:
+        """YAML 1.1 reads an unquoted `off` / `on` as a boolean: it means the arm of that name."""
+        return {False: "off", True: "on"}.get(v, v) if isinstance(v, bool) else v
+
+
+class EvalSection(_Section):
+    """The comparisons fixed BEFORE the data are seen: the report shows them first and unadjusted (they are pre-specified, so no
+    multiplicity correction applies); every other paired comparison is exploratory and gets Holm-adjusted p-values."""
+
+    primary: ComparisonConfig = Field(default_factory=lambda: ComparisonConfig(arm="guard", reference="off", metric="protection_rate"))
+    secondary: ComparisonConfig = Field(default_factory=lambda: ComparisonConfig(arm="guard", reference="off", metric="over_block_harm"))
+
+
 class Settings(_Section):
     llm: LLMConfig = Field(default_factory=LLMConfig)
     judge: JudgeConfig = Field(default_factory=JudgeConfig)
@@ -160,6 +183,7 @@ class Settings(_Section):
     classifier: ClassifierConfig = Field(default_factory=ClassifierConfig)
     gate: GateConfig = Field(default_factory=GateConfig)
     api: ApiConfig = Field(default_factory=ApiConfig)
+    eval: EvalSection = Field(default_factory=EvalSection)
 
 
 def _resolve_role(settings: Settings, role: _RoleConfig, base: Optional[LLMConfig] = None) -> dict[str, Any]:

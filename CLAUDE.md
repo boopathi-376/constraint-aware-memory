@@ -62,6 +62,14 @@ A Criticality Gate wrapped around a frozen, prompted Mem0/Memory-R1-style pipeli
   hashing run ("do not report these numbers"), and state the replicated Mem0 design (`report.MEM0_DESIGN`: Mem0's DEFAULT_UPDATE_MEMORY_PROMPT
   decisions ADD / UPDATE / DELETE / NONE, one batch call per turn over the top-k similar memories; our adaptations: ids, JSON schema with
   source_facts, our own extractor prompt, no graph memory).
+- Pre-registration and multiplicity (config `eval.primary` / `eval.secondary`, default `guard` vs `off` on protection_rate, secondary
+  over_block_harm vs `off`; an arm name without classifier suffix matches every variant `guard[keyword]`, `guard[llm]`): the report
+  shows them FIRST ("Pre-registered comparison (unadjusted)", before the Headline table; raw paired bootstrap + exact McNemar, never
+  adjusted; an arm that was not run is listed as unavailable). Every other paired comparison (vs `off` and vs `append_only`) is
+  labelled exploratory and shows the raw p next to the Holm-Bonferroni adjusted p (`stats.holm_adjust`; family = all exact-McNemar
+  tests of the headline metrics in the paired tables; `summary["holm"]`). Category tables show `(n=..)` next to every interval and the
+  scenario count in the heading (the small-sample caution stays). With `--seeds K > 1` the run-to-run table gives mean, min, max and std
+  of each headline metric's per-seed means.
 - We do NOT do RL training. The Memory Manager and Answer Agent are prompted LLMs. The only model we
   train is the Criticality Classifier.
 

@@ -145,6 +145,20 @@ def mcnemar(a: Sequence[Optional[bool]], b: Sequence[Optional[bool]]) -> dict[st
     return {"n": len(pairs), "only_a": only_a, "only_b": only_b, "p": p}
 
 
+def holm_adjust(pvalues: Sequence[float]) -> list[float]:
+    """Holm-Bonferroni adjusted p-values, in the order of the input. With the p-values sorted ascending p(1) <= ... <= p(m):
+    adjusted p(i) = max over j <= i of min(1, (m - j + 1) * p(j)) (step-down, so the adjusted values are monotone). Controls the
+    family-wise error rate at alpha for any dependence between the tests. Example: [0.01, 0.04, 0.03, 0.005] -> [0.03, 0.06, 0.06, 0.02]."""
+    m = len(pvalues)
+    order = sorted(range(m), key=lambda i: pvalues[i])
+    adjusted = [0.0] * m
+    running = 0.0
+    for rank, i in enumerate(order):
+        running = max(running, min(1.0, (m - rank) * pvalues[i]))
+        adjusted[i] = running
+    return adjusted
+
+
 def sd(values: Sequence[float]) -> Optional[float]:
     """Sample standard deviation (None for fewer than 2 values)."""
     x = _clean(values)

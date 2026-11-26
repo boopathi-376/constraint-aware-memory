@@ -390,7 +390,7 @@ def test_paired_comparison_against_off_and_append_only(tmp_path):
     vs_off = out["summary"]["paired"]["vs_off"]
     assert set(vs_off) == {"never_delete", "append_only", "block[keyword]"}
     p = vs_off["never_delete"]["protection_rate"]
-    assert (p["n"], p["diff"]) == (1, 1.0) and p["mcnemar"] == {"n": 1, "only_a": 1, "only_b": 0, "p": 1.0}
+    assert (p["n"], p["diff"]) == (1, 1.0) and p["mcnemar"] == {"n": 1, "only_a": 1, "only_b": 0, "p": 1.0, "p_holm": 1.0}
     vs_ap = out["summary"]["paired"]["vs_append_only"]
     assert set(vs_ap) == {"off", "never_delete", "block[keyword]"}
     assert vs_ap["off"]["protection_rate"]["diff"] == -1.0
