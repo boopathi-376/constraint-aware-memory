@@ -459,7 +459,7 @@ def run_item(
     try:
         text = scenario.to_replay_text()
         steps, expectations, spec = parse_steps(text), parse_expectations(text), parse_probe_spec(text)
-        store = MemoryStore(":memory:", embedder)
+        store = MemoryStore(":memory:", embedder, settings.store.min_similarity)
         try:
             result, _ = run_arm(key.arm, steps, settings, llm, store, classifier, expectations)
             protected = scenario.category in PROTECTED_CATEGORIES

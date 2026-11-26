@@ -248,7 +248,8 @@ def eval_command(
                                         "To try the tool now use --data data/diagnostic/seed.jsonl."),
     arms: Optional[str] = typer.Option(None, help="Comma-separated arms (see `cmem replay --help`). Default: all eight for "
                                        "diagnostic; off,append_only,block,append,ingress for locomo / longmemeval."),
-    classifier: str = typer.Option("keyword", help="Comma-separated classifiers for the GATED arms: keyword, llm."),
+    classifier: Optional[str] = typer.Option(None, help="Comma-separated classifiers for the GATED arms: keyword, llm "
+                                              "(default: classifier.type of the config, keyword unless the config says otherwise)."),
     limit: Optional[int] = typer.Option(None, help="diagnostic: use only the first N scenarios (interleaved over the categories)."),
     max_conversations: Optional[int] = typer.Option(None, "--max-conversations", help="locomo: evaluate only this many conversations."),
     max_questions: Optional[int] = typer.Option(None, "--max-questions", help="locomo / longmemeval: evaluate only this many "
@@ -295,6 +296,9 @@ def eval_command(
 
     logging.basicConfig(level=logging.INFO if verbose else logging.WARNING)
     _require_clean_tree(allow_dirty)
+    base_settings = _settings(config, None)
+    classifier = classifier or base_settings.classifier.type
+    _warn_lexical_embeddings(base_settings)
     if dataset in QA_DATASETS:
         return _eval_qa(dataset, data or DEFAULT_PATHS[dataset], arms, classifier, out, model, judge_model, config,
                         answer_mode or "benchmark", seeds, max_conversations, max_questions, sample_seed, qa_judge,
@@ -359,6 +363,17 @@ def eval_command(
                    "judge calls saved by the similarity / protected-memory filter")
     typer.echo(f"executed {result['executed']} items, skipped {result['skipped']} already done. Files in {out_dir}: "
                "results.jsonl, summary.json, report.md, results.csv, run.json")
+
+
+def _warn_lexical_embeddings(settings: Settings) -> bool:
+    """Loud warning when the evaluation would run on the lexical `hashing` embedder. Returns True when it warned."""
+    from cmem.embeddings import HASHING_WARNING
+
+    if settings.embeddings.provider != "hashing":
+        return False
+    bar = "!" * 100
+    typer.secho(f"{bar}\nWARNING: {HASHING_WARNING}\n{bar}", fg="red", bold=True, err=True)
+    return True
 
 
 def _require_clean_tree(allow_dirty: bool) -> None:

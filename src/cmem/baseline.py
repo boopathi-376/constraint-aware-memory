@@ -25,5 +25,5 @@ class BaselineSystem(MemorySystem):
 
     @classmethod
     def from_settings(cls, settings: Settings, db_path: Optional[str] = None) -> "BaselineSystem":  # type: ignore[override]
-        store = MemoryStore(db_path or settings.store.path, build_embedder(settings.embeddings))
+        store = MemoryStore(db_path or settings.store.path, build_embedder(settings.embeddings), settings.store.min_similarity)
         return cls(settings, build_llm(settings.llm), store)

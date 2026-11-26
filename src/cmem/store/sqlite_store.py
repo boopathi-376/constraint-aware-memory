@@ -109,8 +109,9 @@ def _row_to_record(r: sqlite3.Row) -> MemoryRecord:
 class MemoryStore:
     """Per-user memory bank. Ids are "m1", "m2", ... unique within a user, not globally."""
 
-    def __init__(self, path: str | Path, embedder: Embedder) -> None:
+    def __init__(self, path: str | Path, embedder: Embedder, min_similarity: float = 0.0) -> None:
         self.embedder = embedder
+        self.min_similarity = min_similarity  # `search` never returns a hit below this (an explicit larger `min_sim` wins)
         if str(path) != ":memory:":
             Path(path).parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
@@ -302,7 +303,8 @@ class MemoryStore:
     def search(
         self, user_id: str, query: str, k: int, min_sim: Optional[float] = None
     ) -> list[tuple[MemoryRecord, float]]:
-        """Top-k non-deleted memories of `user_id` by cosine similarity, best first."""
+        """Top-k non-deleted memories of `user_id` by cosine similarity, best first, without hits below `min_similarity`
+        (the store's setting) or the explicit `min_sim`, whichever is larger."""
         if k <= 0:
             return []
         qvec = np.asarray(self.embedder.embed([query])[0], dtype=np.float32)
@@ -321,8 +323,9 @@ class MemoryStore:
         scores = mat @ qvec
         order = np.argsort(-scores, kind="stable")[:k]
         out = [(_row_to_record(rows[i]), float(scores[i])) for i in order]
-        if min_sim is not None:
-            out = [(rec, s) for rec, s in out if s >= min_sim]
+        floor = max(self.min_similarity, min_sim if min_sim is not None else 0.0)
+        if floor > 0.0:
+            out = [(rec, s) for rec, s in out if s >= floor]
         return out
 
     # ------------------------------------------------------------------ audit

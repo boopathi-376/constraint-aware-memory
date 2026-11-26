@@ -117,6 +117,21 @@ class OllamaEmbedder:
         return _normalise(mat)
 
 
+HASHING_WARNING = (
+    "embeddings.provider is 'hashing': a lexical bag-of-words embedder with no semantics. Retrieval then returns unrelated "
+    "memories (similarity 0.06 was seen) and misses paraphrases, which distorts the manager's decisions in EVERY arm (it can "
+    "inflate baseline failures) and makes the conflict guard and the duplicate check nearly blind. Use configs/eval.yaml "
+    "(ollama nomic-embed-text) or provider sentence_transformer for reported runs."
+)
+
+
+def describe_embeddings(cfg: EmbeddingsConfig) -> dict[str, object]:
+    """What run.json and the reports print about the embedder: provider, model and (hashing only) dimension."""
+    if cfg.provider == "hashing":
+        return {"provider": "hashing", "model": "hashing unigram+bigram (lexical)", "dim": cfg.dim, "semantic": False}
+    return {"provider": cfg.provider, "model": cfg.model, "dim": None, "semantic": True}
+
+
 def build_embedder(cfg: EmbeddingsConfig) -> Embedder:
     if cfg.provider == "hashing":
         return HashingEmbedder(cfg.dim)

@@ -370,7 +370,7 @@ def run_replay(
     ts = timestamp or datetime.now().strftime("%Y%m%d_%H%M%S")
     out_dir = Path(out_root) / f"replay_{ts}"
     out_dir.mkdir(parents=True, exist_ok=False)
-    store = MemoryStore(out_dir / "replay.sqlite", build_embedder(settings.embeddings))
+    store = MemoryStore(out_dir / "replay.sqlite", build_embedder(settings.embeddings), settings.store.min_similarity)
     classifier = build_classifier(settings.classifier, llm)
     try:
         ran = {arm: run_arm(arm, steps, settings, llm, store, classifier, expectations) for arm in arms}

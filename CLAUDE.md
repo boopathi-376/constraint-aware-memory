@@ -52,6 +52,16 @@ A Criticality Gate wrapped around a frozen, prompted Mem0/Memory-R1-style pipeli
   and numbers ("not allergic" is never a duplicate of "allergic"). No LLM call. Audit action `append_skipped_duplicate`, reason
   `duplicate:<memory id>:text|sim:<value>`; the count is reported (replay `append_skipped_duplicate`, eval `append_skipped`, "Duplicate
   appends skipped" section; QA item metric). With the ingress guard off an already stored fact is settled silently as before.
+- Retrieval quality (config `store.min_similarity`, default 0.0 = no filter, tests unchanged): `MemoryStore.search` drops hits below it
+  (manager, answerer, conflict and duplicate checks; an explicit larger `min_sim` wins). The default embedder `hashing` is lexical, so
+  the manager is shown unrelated memories (similarity 0.06 was seen), which distorts EVERY arm and can inflate baseline failures.
+  `configs/eval.yaml` is the configuration for REPORTED runs: embeddings ollama `nomic-embed-text` (alternative: sentence_transformer
+  all-MiniLM-L6-v2), `store.min_similarity` 0.3, `classifier.type: llm`, the Groq judge section; `cmem eval --config configs/eval.yaml`.
+  `cmem eval --classifier` defaults to the config's `classifier.type`. `cmem eval` warns loudly (stderr) when the provider is `hashing`;
+  run.json carries `embeddings` (provider, model, dim, semantic), `min_similarity`, `classifier_type`; both reports print them, flag a
+  hashing run ("do not report these numbers"), and state the replicated Mem0 design (`report.MEM0_DESIGN`: Mem0's DEFAULT_UPDATE_MEMORY_PROMPT
+  decisions ADD / UPDATE / DELETE / NONE, one batch call per turn over the top-k similar memories; our adaptations: ids, JSON schema with
+  source_facts, our own extractor prompt, no graph memory).
 - We do NOT do RL training. The Memory Manager and Answer Agent are prompted LLMs. The only model we
   train is the Criticality Classifier.
 

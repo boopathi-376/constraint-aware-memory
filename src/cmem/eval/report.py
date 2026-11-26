@@ -368,6 +368,37 @@ def fmt_diff(p: dict[str, Any], binary: bool) -> str:
     return s
 
 
+MEM0_DESIGN = (
+    "memory manager: the update-memory design of Mem0 (Chhikara et al. 2025, arXiv:2504.19413): an LLM, prompted with "
+    "Mem0's DEFAULT_UPDATE_MEMORY_PROMPT (its four guideline paragraphs and examples kept), decides ADD / UPDATE / DELETE / "
+    "NONE over the new facts and the top-k similar stored memories, one call per turn (batch). Our adaptations: ids m1, m2, ...; "
+    "JSON output with `operations` (operation, memory_id, text, rationale, source_facts) instead of Mem0's `memory` list; "
+    "the facts come from our own extractor prompt, not Mem0's fact-retrieval prompt; no graph memory. "
+    "The prompt is identical in every arm (except `prompt_only`) and contains no notion of criticality"
+)
+
+
+def retrieval_lines(run: dict[str, Any]) -> list[str]:
+    """Header lines shared by the diagnostic and the QA report: which embedder and similarity floor retrieval used (a lexical
+    `hashing` embedder is flagged: it distorts every arm), which classifier type, and which Mem0 design is replicated."""
+    emb = run.get("embeddings") or {}
+    if not emb:  # a run.json from before these fields existed
+        cfg = (run.get("settings") or {}).get("embeddings") or {}
+        emb = {"provider": cfg.get("provider", "unknown"), "model": cfg.get("model", "unknown"), "semantic": cfg.get("provider") != "hashing"}
+    floor = run.get("min_similarity", ((run.get("settings") or {}).get("store") or {}).get("min_similarity"))
+    out = [f"- embeddings: provider `{emb.get('provider')}`, model `{emb.get('model')}`"
+           + (f", dim {emb['dim']}" if emb.get("dim") else "")
+           + f"; store.min_similarity `{floor if floor is not None else 'unknown'}` (retrieval drops hits below it)"]
+    if emb.get("provider") == "hashing":
+        out.append("- **WARNING: the lexical `hashing` embedder was used.** It has no semantics: retrieval returns unrelated memories "
+                   "and misses paraphrases in every arm, which can inflate baseline failures. Do not report these numbers; rerun "
+                   "with `--config configs/eval.yaml`.")
+    if run.get("classifier_type"):
+        out.append(f"- classifier.type of the config: `{run['classifier_type']}`")
+    out.append(f"- {MEM0_DESIGN}")
+    return out
+
+
 def render_report(summary: dict[str, Any], run: dict[str, Any]) -> str:
     arms = summary["arm_order"]
     ran = any(summary["arms"][a]["metrics"]["contradictions"]["n"] for a in arms)  # the contradiction check is an opt-in extra run
@@ -383,6 +414,7 @@ def render_report(summary: dict[str, Any], run: dict[str, Any]) -> str:
         + (f"{summary['runs']} runs at temperature {cfg.get('temperature')}" if summary["runs"] > 1
            else f"1 deterministic run (temperature {cfg.get('temperature')})"),
         f"- git commit: `{run.get('git', {}).get('commit')}`" + (" (uncommitted changes)" if run.get("git", {}).get("dirty") else ""),
+        *retrieval_lines(run),
         "- intervals: 95% bootstrap CIs over scenarios (2000 resamples, fixed seed); paired differences use the same "
         "resampled scenarios for both arms. `*` = the 95% interval of the difference excludes 0. In parentheses: "
         "discordant scenarios (arm better / reference better) and the exact McNemar p-value.",

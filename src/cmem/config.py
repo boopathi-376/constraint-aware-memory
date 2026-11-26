@@ -94,6 +94,10 @@ class EmbeddingsConfig(_Section):
 
 class StoreConfig(_Section):
     path: str = "data/cmem.sqlite"
+    # Retrieval drops memories whose cosine similarity to the query is below this (manager, answerer, conflict and duplicate
+    # checks). 0.0 = no filter (every top-k hit is returned, even an unrelated one). With the lexical `hashing` embedder a
+    # filter is of little use; reported runs use a semantic embedder and 0.3 (configs/eval.yaml).
+    min_similarity: float = Field(0.0, ge=0.0, le=1.0)
 
 
 class PipelineConfig(_Section):

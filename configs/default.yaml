@@ -75,6 +75,7 @@ embeddings:
 
 store:
   path: data/cmem.sqlite        # SQLite file holding memories, history and audit log
+  min_similarity: 0.0           # retrieval drops hits below this cosine similarity (0 = keep every top-k hit); reported runs: configs/eval.yaml
 
 pipeline:
   use_extractor: true           # extract atomic facts from turns; false = passthrough (turn text is the fact)

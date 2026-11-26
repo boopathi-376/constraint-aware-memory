@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Any, Callable, Optional, Sequence
 
 from cmem.config import Settings
-from cmem.embeddings import build_embedder
+from cmem.embeddings import build_embedder, describe_embeddings
 from cmem.eval import estimate as est_mod
 from cmem.eval import report, stats
 from cmem.eval.items import ItemKey, is_gated
@@ -141,7 +141,7 @@ def run_qa_item(unit: QAUnit, key: ItemKey, settings: Settings, llm: Any, embedd
     failures_before = int(getattr(classifier, "failures", 0))
     row: dict[str, Any] = {"key": key.as_dict(), "id": key.id, "arm_label": key.label, "unit": unit.id, "dataset": unit.dataset,
                            "question_ids": [q.id for q in unit.questions], "status": "ok", "error": None, "questions": [], "item": None}
-    store = MemoryStore(":memory:", embedder)
+    store = MemoryStore(":memory:", embedder, settings.store.min_similarity)
     try:
         arm_settings = _arm_settings(settings, key.arm)
         system = MemorySystem(arm_settings, llm, store, classifier, CriticalityGate(arm_settings.gate))
@@ -218,6 +218,8 @@ def run_qa_eval(
         "id": out_dir.name, "signature": sig, "estimate": est,
         "started": (previous or {}).get("started") or datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "git": git_info(), "model": f"{settings.llm.provider}:{settings.llm.model}", "judge_model": None,
+        "embeddings": describe_embeddings(settings.embeddings), "min_similarity": settings.store.min_similarity,
+        "classifier_type": settings.classifier.type,
         "settings": settings.model_dump(mode="json"),
         "config": {"dataset": cfg.dataset, "data": cfg.data, "arms": cfg.arms, "classifiers": cfg.classifiers,
                    "max_conversations": cfg.max_conversations, "max_questions": cfg.max_questions, "sample_seed": cfg.sample_seed,
@@ -348,6 +350,7 @@ def render_qa_report(summary: dict[str, Any], run: dict[str, Any]) -> str:
            f"- arms: {', '.join(arms)}; classifiers (gated arms): {', '.join(cfg.get('classifiers', []))}; answer mode `{cfg.get('answer_mode')}`",
            f"- model: `{run.get('model')}`" + (f", judge: `{run.get('judge_model')}`" if show_judge else ""),
            f"- git commit: `{run.get('git', {}).get('commit')}`" + (" (uncommitted changes)" if run.get("git", {}).get("dirty") else ""),
+           *report.retrieval_lines(run),
            "- metrics: SQuAD-normalised exact match, token F1 and BLEU-1" + (", plus LLM-judge accuracy" if show_judge else "")
            + ". Intervals: 95% cluster-bootstrap CIs (2000 resamples, fixed seed) that resample whole conversations "
            "(LongMemEval: single questions). Paired rows: arm minus reference on the same questions; `*` = the interval of the "

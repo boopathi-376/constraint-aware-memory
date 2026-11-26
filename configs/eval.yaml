@@ -1,0 +1,37 @@
+# Configuration for REPORTED evaluation runs (the numbers that go in the paper). Every arm of a run uses it.
+#   $env:GROQ_API_KEY = "your-key"          (bash: export GROQ_API_KEY=your-key)
+#   ollama pull nomic-embed-text            (the embedder; the Ollama server must be running)
+#   cmem eval --data data/diagnostic/final.jsonl --config configs/eval.yaml            # uses the LLM classifier
+#   cmem eval --dataset locomo --config configs/eval.yaml --max-conversations 2
+#
+# Why this file exists: the default embedder is `hashing` (lexical, no semantics) and retrieval has no similarity floor, so the
+# manager is shown unrelated memories (similarity 0.06 was seen). That distorts every arm and can inflate baseline failures.
+# `cmem eval` warns loudly and the report flags the run when the embedder is `hashing`.
+#
+# Alternative embedder without Ollama (needs the extra: pip install -e ".[embed]"):
+#   embeddings: {provider: sentence_transformer, model: sentence-transformers/all-MiniLM-L6-v2}
+# Switch the pipeline LLM with --model or CMEM__LLM__* (default.yaml: local Ollama); the judge section below is the Groq judge of
+# configs/groq_judge.yaml (read its header for privacy and rate-limit notes).
+
+embeddings:
+  provider: ollama
+  model: nomic-embed-text
+  base_url: http://localhost:11434
+
+store:
+  min_similarity: 0.3            # retrieval drops hits below this cosine similarity
+
+classifier:
+  type: llm                      # `cmem eval` uses this for the gated arms unless --classifier is given
+
+judge:
+  provider: openai_compat
+  model: openai/gpt-oss-120b
+  base_url: https://api.groq.com/openai/v1
+  api_key_env: GROQ_API_KEY      # NAME of the env var holding the key (the key itself never goes in a config file)
+  max_tokens: 2048
+  timeout_s: 120.0
+  max_retries: 6
+  retry_backoff_s: 5.0
+  requests_per_minute: 20
+  second_pass: true

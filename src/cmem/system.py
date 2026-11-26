@@ -103,7 +103,7 @@ class MemorySystem:
         llm = llm or build_llm(settings.llm)
         self.settings = settings
         self.llm = llm
-        self.store = store or MemoryStore(settings.store.path, build_embedder(settings.embeddings))
+        self.store = store or MemoryStore(settings.store.path, build_embedder(settings.embeddings), settings.store.min_similarity)
         self.classifier = classifier or build_classifier(settings.classifier, llm)
         self.gate = gate or CriticalityGate(settings.gate)
         self.extractor = Extractor(llm, passthrough=not settings.pipeline.use_extractor)
@@ -121,7 +121,7 @@ class MemorySystem:
 
     @classmethod
     def from_settings(cls, settings: Settings, db_path: Optional[str] = None) -> "MemorySystem":
-        store = MemoryStore(db_path, build_embedder(settings.embeddings)) if db_path else None
+        store = MemoryStore(db_path, build_embedder(settings.embeddings), settings.store.min_similarity) if db_path else None
         return cls(settings, store=store)
 
     @property

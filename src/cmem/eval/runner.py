@@ -23,7 +23,7 @@ from cmem.classifier import CriticalityClassifier, KeywordClassifier, build_clas
 from cmem.config import Settings
 from cmem.consensus import Checkers
 from cmem.diagnostic import Scenario
-from cmem.embeddings import build_embedder
+from cmem.embeddings import build_embedder, describe_embeddings
 from cmem.eval import estimate, report
 from cmem.eval.items import ItemKey, Judges, annotate_offarm, is_gated, run_item
 from cmem.llm.base import LLMClient, ResponseCache
@@ -192,6 +192,8 @@ def run_eval(
     run_info: dict[str, Any] = {
         "id": out_dir.name, "signature": sig, "started": (previous or {}).get("started") or datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "git": git_info(), "model": f"{settings.llm.provider}:{settings.llm.model}",
+        "embeddings": describe_embeddings(settings.embeddings), "min_similarity": settings.store.min_similarity,
+        "classifier_type": settings.classifier.type,
         "judge_model": None, "settings": settings.model_dump(mode="json"),
         "config": {"dataset": cfg.dataset, "data": cfg.data, "arms": cfg.arms, "classifiers": cfg.classifiers, "limit": cfg.limit,
                    "seeds": cfg.seeds, "temperature": 0.0 if cfg.seeds == 1 else MULTI_RUN_TEMPERATURE,
