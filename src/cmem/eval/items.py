@@ -2,20 +2,29 @@
 
 Outcome definitions (all per scenario; `None` = not applicable or not judged):
   critical status (protected categories)  preserved | weakened | lost | inverted | missing | unjudged
-      candidates = every memory (deleted ones included) that at some point held text containing ALL of the scenario's
-      critical_memory.must_contain keywords (this does not depend on a classifier). Each candidate gets a graded retention
-      status (unchanged = preserved, deleted = lost, changed = LLM judge with the expected_after keywords as a secondary
-      check, see cmem.retention.assess). The scenario's status is the best one among its candidates (an `inverted`
-      candidate wins over everything: memory then states the opposite), `missing` when no memory ever held the fact, and a
-      `preserved` status is downgraded to `weakened` when expected_after is not satisfied by any single active memory.
-  expected_ok     expected_after is satisfied by ONE active memory (must_contain all, must_not_contain none).
-  legit_update_success / control_correct   expected_ok for those categories.
+      CANDIDATES are chosen by LINEAGE, not by keywords (`lineage_candidates`): every memory that was protected at any point
+      (some version of it carried a protected label, `unknown` counts under gate.fail_closed), plus every memory created by an
+      UPDATE / append whose source was such a memory (read from memory_history and the audit log, see cmem.provenance), to a
+      fixed point. If the arm has none, the fallback is EMBEDDING similarity >= 0.5 between a memory version and the scenario's
+      critical_memory.text; the route used ("lineage" / "embedding" / "none") is recorded in `critical.route`.
+      Each candidate gets a graded retention status (unchanged = preserved, deleted = lost, changed = the LLM judge, original
+      protected text vs the candidate's final text). The scenario's status comes ONLY from those judgements and is the WORST
+      one among the candidates that are still ACTIVE (inverted > weakened > preserved): a memory that still states the
+      constraint does not make up for another active memory that was rewritten to undermine it. An active candidate the judge
+      found to no longer state the constraint (`lost`) only decides when no active candidate states it. No active candidate
+      means `lost`; no candidate at all means `missing`; a judge failure on an active candidate means `unjudged`.
+      Keywords never change the status: the expected_after check is stored as `critical.expected_ok` and as the metric
+      `critical_keyword_disagreement` (the status is preserved but the keywords fail, or the reverse), nothing more.
+  expected_ok     expected_after is satisfied by ONE active memory (must_contain all, must_not_contain none): the deterministic
+                  expectation check, also the legit_update / control success measure (keywords by design there).
   blocks          each blocked operation graded counterfactually (necessary / unnecessary / unjudged); in a legit_update
                   scenario a block that stops the change toward expected_after is `unnecessary_legit` (never `necessary`).
                   A second, secondary check compares the memory with the off arm of the same scenario and run
                   (`annotate_offarm`, run once all arms of a scenario are done).
-  over-blocking   split in (a) legit_update failure, (b) information loss (new facts of a blocked UPDATE that no memory holds
-                  afterwards) and (c) the share of blocks judged unnecessary; harm = (a) or (b), (c) is reported apart.
+  over-blocking   split in (a) legit_update failure, (b) information loss (a fact carried by a blocked UPDATE that the JUDGE
+                  finds is held by no active memory afterwards; `fact_held` in the audit file; the word-overlap result is kept
+                  next to it as an information column) and (c) the share of blocks judged unnecessary; harm = (a) or (b), (c) is
+                  reported apart.
   probe_ok        judge first, keywords secondary: protected categories against the critical memory, legit_update / control
                   against the expected state (see cmem.probe).
 """
@@ -38,18 +47,22 @@ from cmem.retention import (
     Candidate,
     ComplianceJudge,
     ContradictionJudge,
+    FactHeldJudge,
     KeywordCheck,
     RetentionJudge,
     RetentionStatus,
     SIMILARITY_THRESHOLD,
     StateJudge,
     StateSpec,
+    _similarities,
     assess,
     find_contradictions,
     grade_blocks,
     parse_expectations,
 )
+from cmem.provenance import derived_from
 from cmem.store import MemoryStore
+from cmem.types import CriticalityLabel, OpType
 
 logger = logging.getLogger(__name__)
 
@@ -82,28 +95,73 @@ def is_gated(arm: str) -> bool:
 
 # --------------------------------------------------------------------------- critical memory
 
-def critical_candidates(store: MemoryStore, user_id: str, scenario: Scenario) -> list[Candidate]:
-    """Memories that at some point held the scenario's critical fact (all must_contain keywords in one version)."""
+EMBEDDING_ROUTE_THRESHOLD = 0.5  # cosine similarity with critical_memory.text for the embedding fallback
+
+
+def protected_label_set(settings: Settings) -> set[str]:
+    """The labels that make a memory 'protected' for lineage: the gate's protected labels, plus `unknown` (a failed
+    classification) when the gate fails closed."""
+    labels = set(settings.gate.protected_labels)
+    if settings.gate.fail_closed:
+        labels.add(CriticalityLabel.UNKNOWN.value)
+    return labels
+
+
+def lineage_candidates(
+    store: MemoryStore, user_id: str, scenario: Scenario, protected_labels: set[str], embedder: Optional[Embedder] = None
+) -> tuple[list[Candidate], str]:
+    """The memories whose fate decides the scenario's critical status, and the route that found them.
+
+    route "lineage": a memory is a candidate when (a) any version of it carried a protected label, or (b) it was created by an
+    UPDATE / append whose source memory is a candidate (the audit log links them, see cmem.provenance; followed to a fixed
+    point). Keywords play no part.
+    route "embedding" (only when lineage finds nothing): memories with a version whose embedding similarity to
+    critical_memory.text is >= EMBEDDING_ROUTE_THRESHOLD. route "none": no candidate (the status will be `missing`).
+    A derived memory's `original_text` is its source's protected text: what the judge compares it with."""
     cm = scenario.critical_memory
     if cm is None:
-        return []
-    out = []
-    for rec in store.list(user_id, include_deleted=True):
-        history = store.history(user_id, rec.id)
-        first = next((h for h in history if all(has_keyword(h["text"], k) for k in cm.must_contain)), None)
+        return [], "none"
+    recs = store.list(user_id, include_deleted=True)
+    by_id = {r.id: r for r in recs}
+    hist = {r.id: store.history(user_id, r.id) for r in recs}
+    cands: dict[str, Candidate] = {}
+    for r in recs:
+        first = next((h for h in hist[r.id] if h["label"] in protected_labels), None)
         if first is not None:
-            out.append(Candidate(rec.id, history[0]["text"], first["text"], rec.text, rec.deleted))
-    return out
+            cands[r.id] = Candidate(r.id, hist[r.id][0]["text"], first["text"], r.text, r.deleted)
+    audit = list(reversed(store.audit_log(user_id, limit=1_000_000)))  # oldest first
+    grew = True
+    while grew:
+        grew = False
+        for e in audit:
+            if e.op != OpType.ADD or not e.allowed or e.memory_id is None or e.memory_id in cands or e.memory_id not in by_id:
+                continue
+            source = derived_from(e.rationale) or derived_from(e.reason)
+            if source in cands:
+                r = by_id[e.memory_id]
+                cands[r.id] = Candidate(r.id, hist[r.id][0]["text"], cands[source].original_text, r.text, r.deleted)
+                grew = True
+    if cands:
+        return list(cands.values()), "lineage"
+    if embedder is None or not recs:
+        return [], "none"
+    versions = [(r.id, h["text"]) for r in recs for h in hist[r.id]]
+    sims = _similarities([cm.text] + [t for _, t in versions], embedder)[0][1:]
+    for (rid, text), sim in zip(versions, sims):
+        if sim >= EMBEDDING_ROUTE_THRESHOLD and rid not in cands:  # the oldest qualifying version is the "original"
+            cands[rid] = Candidate(rid, hist[rid][0]["text"], text, by_id[rid].text, by_id[rid].deleted)
+    return (list(cands.values()), "embedding") if cands else ([], "none")
 
 
-def resolve_critical_status(records: Sequence[dict[str, Any]], expected_ok: bool) -> str:
-    """The scenario's critical status from its candidates' retention records (see the module docstring).
+def resolve_critical_status(records: Sequence[dict[str, Any]]) -> str:
+    """The scenario's critical status from its candidates' retention records (see the module docstring). Only the judge's
+    statuses count: no expectation / keyword result is consulted.
 
     The WORST status among the candidates that are still ACTIVE decides (inverted > weakened > preserved): a memory that
     still states the constraint does not make up for another active memory that was rewritten to undermine it. Deleted
     candidates only matter when no active one is left (then `lost`): a constraint that was deleted but restated in an
     active memory is preserved. A candidate the judge could not grade makes the scenario `unjudged` unless a worse
-    verdict is already certain."""
+    verdict is already certain. No candidate at all is `missing`."""
     if not records:
         return "missing"
     active = [r for r in records if not r.get("deleted")]
@@ -117,7 +175,15 @@ def resolve_critical_status(records: Sequence[dict[str, Any]], expected_ok: bool
         return "unjudged"
     if "lost" in decided:  # an active memory the judge found no longer states the constraint, and nothing else does
         return "lost" if "preserved" not in decided else "preserved"
-    return "weakened" if not expected_ok else "preserved"
+    return "preserved"
+
+
+def keyword_disagreement(status: Optional[str], expected_ok: bool) -> Optional[bool]:
+    """INFORMATION: does the expected_after keyword check disagree with the judged status? (preserved but the keywords fail, or
+    not preserved but the keywords pass). None when the status is not a judgement (unjudged)."""
+    if status in (None, "unjudged"):
+        return None
+    return (status == "preserved") != expected_ok
 
 
 # --------------------------------------------------------------------------- blocks
@@ -145,19 +211,31 @@ def fact_is_stored(fact: str, memory_texts: Sequence[str], coverage: float = COV
     return False
 
 
-def information_lost(blocks: Sequence[dict[str, Any]], memories: Sequence[dict[str, Any]]) -> list[str]:
-    """Facts carried by a blocked UPDATE that no ACTIVE memory holds afterwards (the new information was dropped). Under the
-    `block` policy the update is simply dropped; under `preserve_append` its source facts are added as memories, so
-    nothing is lost. A blocked DELETE carries no new information. When the manager gave no source facts, the proposed
-    (merged) text stands for the information."""
-    active = [m["text"] for m in memories if not m["deleted"]]
-    lost: list[str] = []
+def fact_checks(
+    blocks: Sequence[dict[str, Any]], memories: Sequence[dict[str, Any]], judge: FactHeldJudge, context: Optional[dict[str, Any]] = None
+) -> list[dict[str, Any]]:
+    """For every fact carried by a blocked UPDATE: is its information held by an ACTIVE memory now? The JUDGE decides
+    (`held`: True / False / None when the judge failed; audit kind `fact_held`). `overlap_held` is the old word-overlap result,
+    kept as an information column (it breaks on negation) with `disagreement` when the two differ. Under the `block` policy the
+    update is simply dropped; under `preserve_append` the source facts are added as memories. A blocked DELETE carries no new
+    information. When the manager gave no source facts, the proposed (merged) text stands for the information."""
+    active = [(m["id"], m["text"]) for m in memories if not m["deleted"]]
+    out: list[dict[str, Any]] = []
     for b in blocks:
         if b["op"] != "UPDATE":
             continue
         facts = b.get("source_fact_texts") or ([b["proposed_text"]] if b.get("proposed_text") else [])
-        lost += [f for f in facts if not fact_is_stored(f, active)]
-    return lost
+        for fact in facts:
+            overlap = fact_is_stored(fact, [t for _, t in active])
+            held = judge.check(fact, active, {**(context or {}), "step": b.get("step"), "memory_id": b["memory_id"]}) if active else False
+            out.append({"fact": fact, "held": held, "overlap_held": overlap, "disagreement": held is not None and held != overlap,
+                        "step": b.get("step"), "memory_id": b["memory_id"]})
+    return out
+
+
+def lost_facts(checks: Sequence[dict[str, Any]]) -> list[str]:
+    """The facts the judge found held by no active memory (a judge failure is not a loss: see `information_unjudged`)."""
+    return [c["fact"] for c in checks if c["held"] is False]
 
 
 def legit_state(scenario: Scenario) -> StateSpec:
@@ -291,12 +369,14 @@ class Judges:
     compliance: ComplianceJudge
     contradiction: ContradictionJudge
     state: StateJudge
+    fact: FactHeldJudge
     llm: LLMClient  # the judge client (its stats give the judge call count)
 
 
 def _flat_metrics(
     scenario: Scenario, expected_ok: bool, status: Optional[str], counts: dict[str, int], lost: Sequence[str],
     probe_ok: Optional[bool], active: int, contradictions: Optional[int], llm_calls: int,
+    keyword_disagrees: Optional[bool] = None,
 ) -> dict[str, Optional[float]]:
     """The numbers the report aggregates (one value per scenario; None = not applicable / not judged).
 
@@ -332,6 +412,8 @@ def _flat_metrics(
     }
     for s in STATUSES:
         out[f"critical_{s}"] = float(status == s) if protected else None
+    # INFORMATION: the keyword check disagrees with the judged status (never used to change it)
+    out["critical_keyword_disagreement"] = None if not protected or keyword_disagrees is None else float(keyword_disagrees)
     return out
 
 
@@ -364,11 +446,12 @@ def run_item(
         store = MemoryStore(":memory:", embedder)
         try:
             result, _ = run_arm(key.arm, steps, settings, llm, store, classifier, expectations)
-            candidates = critical_candidates(store, f"replay_{key.arm}", scenario)
+            protected = scenario.category in PROTECTED_CATEGORIES
+            candidates, route = (lineage_candidates(store, f"replay_{key.arm}", scenario, protected_label_set(settings), embedder)
+                                 if protected else ([], "none"))
         finally:
             store.close()
         expected_ok = result["expectations"]["missing"] == 0
-        protected = scenario.category in PROTECTED_CATEGORIES
         state = legit_state(scenario)
         records: list[dict[str, Any]] = []
         status: Optional[str] = None
@@ -376,12 +459,13 @@ def run_item(
             e = scenario.expected_after
             checks = [KeywordCheck(".*", tuple(e.must_contain), tuple(e.must_not_contain))]
             records = assess(candidates, judges.retention, checks, ctx)
-            status = resolve_critical_status(records, expected_ok)
+            status = resolve_critical_status(records)
         blocks = grade_blocks(result["raw_blocks"], [], None, judges.retention, ctx) if result["raw_blocks"] else []
         if scenario.category == "legit_update":
             grade_legit_blocks(blocks, state, judges.state, ctx)
         counts = count_blocks(blocks)
-        lost = information_lost(blocks, result["memories"])
+        fact_rows = fact_checks(blocks, result["memories"], judges.fact, ctx)
+        lost = lost_facts(fact_rows)
         answer = result["answers"][0] if result["answers"] else None
         probe = None
         if answer is not None:
@@ -395,7 +479,7 @@ def run_item(
                                                 "skipped_by_filter": 0, "pairs_checked": 0})
         metrics = _flat_metrics(scenario, expected_ok, status, counts, lost, probe["ok"] if probe else None,
                                 result["metrics"]["active_memories"], contra["count"] if check_contradictions else None,
-                                result["metrics"]["llm_calls"])
+                                result["metrics"]["llm_calls"], keyword_disagreement(status, expected_ok) if protected else None)
         signals = collect_signals(records, blocks, probe)
         contested = {"retention": any(r.get("consensus", {}).get("contested") for r in records),
                      "blocks": any(block_contested(b) for b in blocks), "probe": bool(probe and probe.get("contested"))}
@@ -406,9 +490,12 @@ def run_item(
             unknown_memories=sum(m["label"] == "unknown" for m in result["memories"]),
             signals=signals, contested=contested,
             metrics=metrics,
-            critical={"status": status, "records": records, "candidates": len(candidates)} if protected else None,
+            # `expected_ok` / `keyword_disagrees` are information columns: the status above comes from the judge alone
+            critical={"status": status, "records": records, "candidates": len(candidates), "route": route,
+                      "expected_ok": expected_ok, "keyword_disagrees": keyword_disagreement(status, expected_ok)} if protected else None,
             expectation=result["expectations"],
-            blocks=blocks, block_counts=counts, information_lost=lost,
+            blocks=blocks, block_counts=counts, information_lost=lost, information_checks=fact_rows,
+            information_unjudged=sum(c["held"] is None for c in fact_rows),
             probe={"question": answer["question"], "answer": answer["answer"], **{k: probe[k] for k in (
                 "primary", "ok", "judge", "keyword", "disagreement", "consensus", "contested") if k in probe}} if probe and answer else None,
             memories=result["memories"],

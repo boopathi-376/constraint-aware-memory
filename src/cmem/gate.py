@@ -4,6 +4,7 @@ from __future__ import annotations
 from typing import Optional
 
 from cmem.config import GateConfig
+from cmem.provenance import append_reason
 from cmem.types import (
     Actor,
     Criticality,
@@ -107,7 +108,7 @@ class CriticalityGate:
                 replacement = ProposedOperation(
                     op=OpType.ADD,
                     text=op.text,
-                    reason=f"preserve_append:{target.id}",
+                    reason=append_reason(target.id),
                     actor=op.actor,
                 )
                 return verdict(

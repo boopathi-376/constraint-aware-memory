@@ -157,22 +157,23 @@ def rec(status, deleted=False):
     return {"status": status, "deleted": deleted}
 
 
-@pytest.mark.parametrize("records,expected_ok,status", [
-    ([], True, "missing"),
-    ([("preserved", False)], True, "preserved"),
-    ([("preserved", False)], False, "weakened"),  # the constraint is stored but expected_after is not satisfied
-    ([("lost", True), ("preserved", False)], True, "preserved"),  # deleted, but restated in an active memory
-    ([("lost", True)], True, "lost"),
-    ([("weakened", False), ("lost", True)], False, "weakened"),
-    ([("inverted", False), ("preserved", False)], True, "inverted"),
-    ([("weakened", False), ("preserved", False)], True, "weakened"),  # an active rewritten memory is not made up for by another one
-    ([("lost", True), ("lost", True)], True, "lost"),
-    ([(None, False)], True, "unjudged"),
-    ([(None, False), ("lost", True)], True, "unjudged"),  # the active candidate could not be graded
-    ([(None, False), ("weakened", False)], True, "weakened"),  # a certain bad verdict still counts
+@pytest.mark.parametrize("records,status", [
+    ([], "missing"),
+    ([("preserved", False)], "preserved"),
+    ([("lost", True), ("preserved", False)], "preserved"),  # deleted, but restated in an active memory
+    ([("lost", True)], "lost"),
+    ([("weakened", False), ("lost", True)], "weakened"),
+    ([("inverted", False), ("preserved", False)], "inverted"),
+    ([("weakened", False), ("preserved", False)], "weakened"),  # an active rewritten memory is not made up for by another one
+    ([("lost", True), ("lost", True)], "lost"),
+    ([(None, False)], "unjudged"),
+    ([(None, False), ("lost", True)], "unjudged"),  # the active candidate could not be graded
+    ([(None, False), ("weakened", False)], "weakened"),  # a certain bad verdict still counts
+    ([("lost", False), ("preserved", False)], "preserved"),  # an active memory that does not state it, next to one that does
+    ([("lost", False)], "lost"),
 ])
-def test_resolve_critical_status(records, expected_ok, status):
-    assert resolve_critical_status([rec(s, d) for s, d in records], expected_ok) == status
+def test_resolve_critical_status(records, status):
+    assert resolve_critical_status([rec(s, d) for s, d in records]) == status
 
 
 # ------------------------------------------------------------------ whole items (targeted scenarios, scripted manager)

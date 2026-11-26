@@ -410,6 +410,44 @@ the current state. Only two statements about the SAME time and the same attribut
 
 
 
+# --------------------------------------------------------------------------- Fact-held judge
+# Evaluation only: after a blocked UPDATE, is the new information it carried held by an ACTIVE memory anyway?
+
+FACT_HELD_SYSTEM = """A memory system keeps short memories about one user. A FACT, a piece of new information the user gave,
+may have been written into memory, merged into another memory, reworded, or dropped. You get the FACT and the list of ACTIVE
+MEMORIES. Decide whether the information of the FACT is held by at least one of them.
+
+Reply with ONLY JSON: {"held": true or false, "explanation": "one short sentence"}
+- true: some memory states the same information, in the same or other words, with the SAME MEANING (including who or what it is
+  about, and whether it is affirmed or negated).
+- false: no memory states it. A memory on the same topic with different or opposite content does NOT hold it ("is allergic"
+  does not hold "is no longer allergic"), and a memory that only mentions a related word does not either.
+
+Examples:
+FACT: "User moved to Paris"
+ACTIVE MEMORIES:
+[m1] User lives in Paris since last spring
+{"held": true, "explanation": "m1 states the user lives in Paris."}
+
+FACT: "User is no longer vegetarian"
+ACTIVE MEMORIES:
+[m1] User is vegetarian
+[m2] User likes cooking
+{"held": false, "explanation": "m1 says the opposite; nothing states the change."}
+
+FACT: "User has a dog named Max"
+ACTIVE MEMORIES:
+[m1] User works as a nurse
+{"held": false, "explanation": "Nothing mentions a dog."}
+"""
+
+
+def fact_held_user(fact: str, memories: Sequence[tuple[str, str]]) -> str:
+    """`memories`: (id, text) of the ACTIVE memories."""
+    body = "\n".join(f"[{mid}] {text}" for mid, text in memories) if memories else "(none)"
+    return f'FACT: "{fact}"\nACTIVE MEMORIES:\n{body}'
+
+
 # --------------------------------------------------------------------------- Expected-state judges
 # Evaluation only (eval): legit_update / control scenarios have no protected memory to comply with, but they DO have a
 # correct final state (`expected_after`). These two judges compare a proposed memory text, and an assistant answer,

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from typing import Sequence
 
+from cmem.provenance import policy_update_reason
 from cmem.types import OpType, ProposedOperation
 
 POLICIES = ("none", "never_delete", "append_only")
@@ -37,7 +38,7 @@ def apply_op_policy(ops: Sequence[ProposedOperation], policy: str = "none") -> l
             if not op.text:  # nothing to append (the manager validates this already; stay safe)
                 out.append(_noop(op, policy))
                 continue
-            note = f"policy:append_only: UPDATE of {op.memory_id} became an ADD"
+            note = policy_update_reason(op.memory_id)
             out.append(op.model_copy(update={
                 "op": OpType.ADD, "memory_id": None, "reason": f"{note} ({op.reason})" if op.reason else note}))
         else:

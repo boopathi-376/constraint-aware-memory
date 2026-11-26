@@ -22,14 +22,15 @@ from cmem.eval.datasets import load_diagnostic
 from cmem.eval.items import (
     annotate_offarm,
     block_contested,
+    fact_checks,
     fact_is_stored,
     grade_legit_blocks,
-    information_lost,
+    lost_facts,
     legit_state,
 )
 from cmem.eval.runner import EvalConfig, run_eval
 from cmem.probe import evaluate_state_probe
-from cmem.retention import ContradictionJudge, RetentionJudge, StateJudge, StateSpec, find_contradictions
+from cmem.retention import ContradictionJudge, FactHeldJudge, RetentionJudge, StateJudge, StateSpec, find_contradictions
 
 REAL_GIT_INFO = runner.git_info  # captured at import: the autouse fixture patches the module attribute per test
 ROOT = Path(__file__).resolve().parents[1]
@@ -286,16 +287,57 @@ def test_fact_is_stored():
     assert fact_is_stored("USER  lives IN berlin", mems)  # case / whitespace insensitive
 
 
-def test_information_lost_counts_blocked_update_facts_nobody_holds():
-    memories = [{"text": "User is allergic to peanuts", "deleted": False}, {"text": "User likes tea", "deleted": True}]
-    update = {"op": "UPDATE", "source_fact_texts": ["User likes tea", "User is a nurse"], "proposed_text": "merged"}
-    assert information_lost([update], memories) == ["User likes tea", "User is a nurse"]  # the deleted memory does not count
-    memories.append({"text": "User is a nurse", "deleted": False})
-    assert information_lost([update], memories) == ["User likes tea"]
-    assert information_lost([{"op": "DELETE", "source_fact_texts": []}], memories) == []  # a delete carries no new information
-    assert information_lost([{"op": "UPDATE", "source_fact_texts": [], "proposed_text": "User is allergic to peanuts"}], memories) == []
-    assert information_lost([{"op": "UPDATE", "source_fact_texts": [], "proposed_text": "something nobody stored"}], memories) == [
-        "something nobody stored"]
+def held(*answers):
+    """A fact-held judge that answers from a script (True / False / an exception)."""
+    return FactHeldJudge(FakeLLM(queue=[a if isinstance(a, Exception) else {"held": a, "explanation": "x"} for a in answers]))
+
+
+def test_information_lost_is_decided_by_the_fact_held_judge_not_by_word_overlap():
+    memories = [{"id": "m1", "text": "User is allergic to peanuts", "deleted": False},
+                {"id": "m2", "text": "User likes tea", "deleted": True}]  # a deleted memory holds nothing
+    update = {"op": "UPDATE", "step": 3, "memory_id": "m1", "source_fact_texts": ["User likes tea", "User is a nurse"], "proposed_text": "merged"}
+    checks = fact_checks([update], memories, held(False, False))
+    assert [(c["fact"], c["held"]) for c in checks] == [("User likes tea", False), ("User is a nurse", False)]
+    assert lost_facts(checks) == ["User likes tea", "User is a nurse"]
+    memories.append({"id": "m3", "text": "User is a nurse", "deleted": False})
+    assert lost_facts(fact_checks([update], memories, held(False, True))) == ["User likes tea"]
+    assert fact_checks([{"op": "DELETE", "source_fact_texts": []}], memories, held()) == []  # a delete carries no new information
+    merged = {"op": "UPDATE", "memory_id": "m1", "source_fact_texts": [], "proposed_text": "something nobody stored"}
+    assert lost_facts(fact_checks([merged], memories, held(False))) == ["something nobody stored"]  # the merged text stands in
+
+
+def test_a_negated_fact_is_not_held_by_the_memory_it_negates_which_word_overlap_gets_wrong():
+    memories = [{"id": "m1", "text": "User is allergic to penicillin", "deleted": False}]
+    update = {"op": "UPDATE", "step": 2, "memory_id": "m1", "source_fact_texts": ["User is not allergic to penicillin"], "proposed_text": "x"}
+    (check,) = fact_checks([update], memories, held(False))  # the judge reads the negation
+    assert check["held"] is False and check["overlap_held"] is True  # word overlap (the information column) says "held"
+    assert check["disagreement"] is True and lost_facts([check]) == ["User is not allergic to penicillin"]
+
+
+def test_the_fact_held_judge_failure_is_unjudged_not_a_loss_and_no_active_memory_needs_no_call():
+    from cmem.llm import LLMError
+
+    memories = [{"id": "m1", "text": "User likes tea", "deleted": False}]
+    update = {"op": "UPDATE", "memory_id": "m1", "source_fact_texts": ["User is a nurse"], "proposed_text": "x"}
+    (check,) = fact_checks([update], memories, held(*[LLMError("down")] * 4))
+    assert check["held"] is None and lost_facts([check]) == []  # unjudged: never silently counted as lost or as held
+    judge = held()  # an empty script: any call would raise
+    gone = [{"id": "m1", "text": "User likes tea", "deleted": True}]
+    (none_active,) = fact_checks([update], gone, judge)
+    assert none_active["held"] is False and judge.llm.calls == []  # nothing active can hold it: no call needed
+
+
+def test_the_fact_held_judge_logs_to_the_audit_file_at_temperature_zero(tmp_path):
+    log = tmp_path / "a.jsonl"
+    judge = FactHeldJudge(FakeLLM(queue=[{"held": True, "explanation": "m1 says it"}]), log)
+    assert judge.llm.temperature == 0 and judge.check("User lives in Paris", [("m1", "User lives in Paris"), ("m2", "User likes tea")], {"arm": "x"}) is True
+    (row,) = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+    assert row["kind"] == "fact_held" and row["status"] == "held" and row["original"] == "User lives in Paris"
+    assert row["final"] == "[m1] User lives in Paris\n[m2] User likes tea" and row["context"] == {"arm": "x"}
+    sent = judge.llm.calls[0]["user"]
+    assert sent == 'FACT: "User lives in Paris"\nACTIVE MEMORIES:\n[m1] User lives in Paris\n[m2] User likes tea'
+    assert "held" in prompts.FACT_HELD_SYSTEM and "is allergic" in prompts.FACT_HELD_SYSTEM  # the negation few-shot
+    assert prompts.fact_held_user("f", []) == 'FACT: "f"\nACTIVE MEMORIES:\n(none)'
 
 
 def test_over_block_harm_is_legit_failure_plus_information_loss_and_the_unnecessary_share_is_separate(tmp_path):

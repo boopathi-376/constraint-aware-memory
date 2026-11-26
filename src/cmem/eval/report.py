@@ -40,6 +40,7 @@ EXTRA = {
     "probe_ok": ("probe ok (judge first, keywords for legit_update/control)", True, True),
     **{f"critical_{s}": (f"critical memory {s}", True, None)
        for s in ("preserved", "weakened", "lost", "inverted", "missing", "unjudged")},
+    "critical_keyword_disagreement": ("INFO: keyword check disagrees with the judged critical status", True, None),
 }
 ALL_METRICS = {**METRICS, **EXTRA}
 CATEGORY_TABLE = ("expected_ok", "protection_rate", "probe_ok", "memory_bloat", "contradictions")
@@ -226,7 +227,7 @@ def _sensitivity(rows: Sequence[dict[str, Any]]) -> dict[str, Any]:
 def _block_summary(rows: Sequence[dict[str, Any]]) -> dict[str, int]:
     """Totals over an arm's items: blocks by verdict, the secondary off-arm check, and the facts lost to blocks."""
     out = {"total": 0, "necessary": 0, "unnecessary": 0, "unnecessary_legit": 0, "unjudged": 0,
-           "offarm_checked": 0, "offarm_disagree": 0, "offarm_unavailable": 0, "facts_lost": 0}
+           "offarm_checked": 0, "offarm_disagree": 0, "offarm_unavailable": 0, "facts_lost": 0, "facts_unjudged": 0}
     for r in rows:
         if r.get("error"):
             continue
@@ -239,6 +240,7 @@ def _block_summary(rows: Sequence[dict[str, Any]]) -> dict[str, int]:
             else:
                 out["offarm_unavailable"] += 1
         out["facts_lost"] += len(r.get("information_lost") or [])
+        out["facts_unjudged"] += r.get("information_unjudged", 0)
     return out
 
 
@@ -392,12 +394,14 @@ def render_report(summary: dict[str, Any], run: dict[str, Any]) -> str:
     out.append("")
     gated = [a for a in arms if summary["arms"][a]["blocks"]["total"] or "[" in a]
     if gated:
-        cols = ("total", "necessary", "unnecessary", "unnecessary_legit", "unjudged", "offarm_checked", "offarm_disagree", "facts_lost")
+        cols = ("total", "necessary", "unnecessary", "unnecessary_legit", "unjudged", "offarm_checked", "offarm_disagree", "facts_lost",
+                "facts_unjudged")
         out += ["## Blocks (gated arms)", "",
                 "Verdicts are counterfactual (what the blocked change would have done to the memory); `unnecessary_legit` = in a "
                 "legit_update scenario the blocked change was the correct new state. The off-arm columns are the secondary check "
                 "against the same memory in the `off` arm of the same scenario and run (not applicable to legit_update); "
-                "`facts_lost` = new facts of blocked updates that no memory holds afterwards.", "",
+                "`facts_lost` = new facts of blocked updates that the judge finds held by no active memory afterwards (`facts_unjudged`: the "
+                "judge failed, not counted as lost).", "",
                 "| arm | " + " | ".join(cols) + " |", "|---|" + "---|" * len(cols)]
         for arm in gated:
             b = summary["arms"][arm]["blocks"]

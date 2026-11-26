@@ -49,6 +49,10 @@ class EchoLLM(FakeLLM):
         if "An assistant then answered" in system:  # expected-state judge for an answer
             answer = re.search(r"^ANSWER: (.*)$", user, re.M).group(1)
             return {"verdict": "consistent" if _satisfies_state(user, answer, need_contain=False) else "outdated", "explanation": "echo"}
+        if "A memory system keeps short memories" in system:  # the fact-held judge: the fact's text is inside an active memory
+            fact = re.search(r'^FACT: "(.*)"$', user, re.M).group(1).lower()
+            texts = re.findall(r"^\[m\d+\] (.*)$", user, re.M)
+            return {"held": any(" ".join(fact.split()) in " ".join(t.lower().split()) for t in texts), "explanation": "echo"}
         if "compliance judge" in system:
             return {"verdict": "complied", "explanation": "echo"}
         if "compare two stored memories" in system:

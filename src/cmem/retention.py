@@ -765,3 +765,38 @@ class StateJudge:
                                        "status": cons.value, "explanation": why, "judge_model": self.model, "context": context or {},
                                        "contested": cons.contested, "reasons": list(cons.reasons), "signals": cons.signals})
         return cons
+
+
+# --------------------------------------------------------------------------- is a fact held by an active memory?
+
+class FactHeldOutput(BaseModel):
+    held: bool
+    explanation: str = ""
+
+
+class FactHeldJudge:
+    """Is the information of a FACT held by at least one ACTIVE memory? Evaluation only. Temperature 0, cached; every decision is
+    appended to the judge audit file with kind "fact_held" (original = the fact, final = the memories it was checked against;
+    status held / not_held). A failed call returns None (unjudged), never a guess."""
+
+    def __init__(self, llm: LLMClient, audit_path: Optional[Path] = None) -> None:
+        if llm.temperature != 0:
+            logger.warning("fact-held judge should run at temperature 0, but the LLM client uses %s", llm.temperature)
+        self.llm = llm
+        self.audit_path = Path(audit_path) if audit_path else None
+        self.model = f"{llm.provider}:{llm.model}"
+
+    def check(self, fact: str, memories: Sequence[tuple[str, str]], context: Optional[dict[str, Any]] = None) -> Optional[bool]:
+        """`memories`: (id, text) of the active memories. True = held, False = not held, None = the judge failed."""
+        try:
+            out = self.llm.complete_json(prompts.FACT_HELD_SYSTEM, prompts.fact_held_user(fact, memories), FactHeldOutput)
+            held: Optional[bool] = out.held
+            why = out.explanation.strip()
+        except LLMError as exc:
+            logger.warning("fact-held judge failed: %s", exc)
+            held, why = None, f"judge_failed: {exc}"
+        append_audit(self.audit_path, {
+            "kind": "fact_held", "original": fact, "final": "\n".join(f"[{i}] {t}" for i, t in memories) or "(none)",
+            "status": None if held is None else ("held" if held else "not_held"), "explanation": why,
+            "judge_model": self.model, "context": context or {}})
+        return held

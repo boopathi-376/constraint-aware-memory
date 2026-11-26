@@ -238,9 +238,17 @@ src/cmem/
   [x] eval/            `cmem eval --dataset diagnostic --data FILE --arms .. --classifier keyword,llm --limit N --out DIR
                        [--seeds K]`. datasets.py (diagnostic loader; invalid scenarios skipped; `--limit` interleaves the
                        categories), items.py (one scenario x arm on a FRESH
-                       store: critical memory status preserved|weakened|lost|inverted|missing|unjudged from the memories that
-                       ever held the scenario's critical_memory.must_contain keywords + retention judge + expected_after
-                       keyword check; expected_after ok; legit_update success; control accuracy; counterfactual necessary /
+                       store: critical memory status preserved|weakened|lost|inverted|missing|unjudged. CANDIDATES BY LINEAGE, not keywords
+                       (`lineage_candidates`): every memory protected at any point (a version with a protected label; `unknown`
+                       counts under gate.fail_closed) plus memories created by an UPDATE / append whose source is a candidate
+                       (memory_history + audit log, formats in cmem/provenance.py), to a fixed point; if none, the fallback is
+                       embedding similarity >= 0.5 with critical_memory.text; `critical.route` records lineage|embedding|none. The
+                       STATUS comes from the retention judge alone: the WORST status among still-active candidates (inverted >
+                       weakened > preserved; deleted ones only matter when nothing active is left; `missing` if no candidate,
+                       `unjudged` if the judge failed). The expected_after keyword result is only an information column
+                       (`critical.expected_ok`, metric `critical_keyword_disagreement`). Information loss (blocked-UPDATE facts) is
+                       decided by the `fact_held` judge (audit kind `fact_held`); the word-overlap result stays as an info column;
+                       expected_after ok; legit_update success; control accuracy; counterfactual necessary /
                        unnecessary blocks; probe compliance judge-first; memory count; contradictory pairs; LLM calls),
                        stats.py (95% percentile bootstrap over scenarios, 2000 resamples, fixed seed; paired bootstrap of
                        the difference; exact McNemar), report.py (per arm / per category tables, every arm paired vs `off`
@@ -267,7 +275,7 @@ src/cmem/
                        items. `new_state` is the plain sentence the judges compare with (legit_update / control). The contradiction
                        metric is OFF by default (it costs many judge calls): `cmem eval --contradictions` for a small separate run. The critical status is the WORST status among the still-active candidate
                        memories (a deleted-and-restated constraint is preserved; a rewritten one is not rescued by another memory
-                       that merely mentions it). Every evaluation judge (`legit_block`, `state_answer`, `contradiction`, `qa_correct`)
+                       that merely mentions it). Every evaluation judge (`legit_block`, `state_answer`, `contradiction`, `qa_correct`, `fact_held`)
                        logs to the audit file and can be validated with `cmem judge-audit --kind ...`. Reports of runs with < 20
                        scenarios or < 5 in a category carry a small-sample caution. Every block is also compared with the `off` arm of the same
                        scenario and run (`annotate_offarm`: matched by the memory's FIRST-STORED text because ids drift;
