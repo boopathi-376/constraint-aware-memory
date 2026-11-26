@@ -100,6 +100,8 @@ gate:
     - UPDATE
   min_confidence: 0.5           # classifier confidence needed for a label to be protected
   on_blocked_update: block      # "block" (drop op) or "preserve_append" (keep memory, ADD new info separately)
+  conflict_guard: false         # third switchable part: hold an ADD that contradicts / weakens an active PROTECTED memory (cmem/conflict.py)
+  conflict_similarity: 0.35     # only protected memories at least this embedding-similar to the new text are checked (use a semantic embedder)
   fail_closed: true             # a memory the classifier FAILED on is labelled `unknown` and treated as protected (whatever
                                 # min_confidence says) until `cmem relabel` classifies it; false = unknown behaves like normal
   ingress_guard: false          # separate switch: store every extracted fact that is protected (>= min_confidence) but that the manager did not persist (no applied ADD/UPDATE was based on it)

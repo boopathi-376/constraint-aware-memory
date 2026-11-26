@@ -14,6 +14,7 @@ from typing import Optional
 from cmem.agents import Answerer, Extractor, MemoryManager
 from cmem.classifier import CriticalityClassifier, NullClassifier, build_classifier
 from cmem.config import Settings
+from cmem.conflict import ConflictChecker, ConflictFinding, ConflictVerdict, find_conflict
 from cmem.embeddings import build_embedder
 from cmem.gate import CriticalityGate
 from cmem.llm.base import LLMClient
@@ -78,6 +79,7 @@ class MemorySystem:
         store: Optional[MemoryStore] = None,
         classifier: Optional[CriticalityClassifier] = None,
         gate: Optional[CriticalityGate] = None,
+        conflict_checker: Optional[ConflictChecker] = None,
     ) -> None:
         llm = llm or build_llm(settings.llm)
         self.settings = settings
@@ -91,6 +93,11 @@ class MemorySystem:
         self._session = uuid.uuid4().hex[:6]
         self._turns = 0
         self._turn_classified: Optional[dict[str, Criticality]] = None  # text -> label, only while a turn is being ingested
+        self._turn_conflicts: Optional[dict[tuple[str, str], ConflictVerdict]] = None  # (text, memory id) -> verdict, per turn
+        self.conflict = conflict_checker or ConflictChecker(llm)  # only consulted when gate.conflict_guard is on
+        if self.gate.conflict_guard and settings.embeddings.provider == "hashing":
+            logger.warning("gate.conflict_guard is on but embeddings.provider is 'hashing': it has no semantics, so a new text is "
+                           "rarely similar enough to a protected memory to be checked; use sentence_transformer or ollama")
 
     @classmethod
     def from_settings(cls, settings: Settings, db_path: Optional[str] = None) -> "MemorySystem":
@@ -107,11 +114,11 @@ class MemorySystem:
     def ingest_turn(self, user_id: str, turn: Turn | str, speaker: str = "user") -> TurnResult:
         """`turn` is a Turn or just its text (then `speaker` applies). Each distinct text is classified once per turn: a fact
         that the manager stores as it is would otherwise be classified by the ingress check and again when it is written."""
-        self._turn_classified = {}
+        self._turn_classified, self._turn_conflicts = {}, {}
         try:
             return self._ingest_turn(user_id, turn, speaker)
         finally:
-            self._turn_classified = None
+            self._turn_classified = self._turn_conflicts = None
 
     def _ingest_turn(self, user_id: str, turn: Turn | str, speaker: str) -> TurnResult:
         self._turns += 1
@@ -146,6 +153,7 @@ class MemorySystem:
         if not self.labels_enabled:
             return [], []
         applied = [o.operation for o in outcomes if o.applied and o.operation.op in (OpType.ADD, OpType.UPDATE)]
+        held = [o.operation for o in outcomes if o.decision is not None and o.decision.action == GateAction.BLOCKED_CONFLICT]
         active: Optional[set[str]] = None  # normalised texts of the user's active memories (loaded on demand)
         infos: list[FactInfo] = []
         added: list[OperationOutcome] = []
@@ -155,7 +163,7 @@ class MemorySystem:
                 text=fact, label=crit.label, confidence=crit.confidence,
                 protected=self.gate.is_protected_criticality(crit), stored=_persisted(i, fact, applied),
             )
-            if info.protected and not info.stored:
+            if info.protected and not info.stored and not _persisted(i, fact, held):  # a held fact stays held: not re-added
                 if active is None:
                     active = {_norm(r.text) for r in self.store.list(user_id)}
                 if _norm(fact) in active:
@@ -206,11 +214,14 @@ class MemorySystem:
     ) -> list[OperationOutcome]:
         """Gate one proposed operation, apply what is allowed, audit everything."""
         target = self.store.get(user_id, op.memory_id) if op.memory_id else None
-        decision = self.gate.decide(op, target, op.actor)
+        finding = self._conflict(user_id, op)
+        decision = self.gate.decide(op, target, op.actor, conflict=finding)
         score = scores[op.memory_id][1] if op.op in (OpType.UPDATE, OpType.DELETE) and op.memory_id in scores else None
-        outcome = self._execute(user_id, op, decision, turn_id, target)
+        outcome = (self._held(user_id, op, decision, finding) if decision.action == GateAction.BLOCKED_CONFLICT
+                   else self._execute(user_id, op, decision, turn_id, target))
         outcome.retrieval_score = score
-        self._audit(user_id, op, decision, outcome, score)
+        self._audit(user_id, op, decision, outcome, score,
+                    rationale=self._held_rationale(op.reason, finding) if decision.action == GateAction.BLOCKED_CONFLICT else None)
         outcomes = [outcome]
         for repl in self._appended_ops(op, decision, facts):  # preserve_append: keep the memory, ADD new info
             key = (repl.text or "").strip().lower()
@@ -218,14 +229,37 @@ class MemorySystem:
                 logger.info("skipping duplicate appended fact: %s", repl.text)
                 continue
             appended.add(key)
-            repl_decision = self.gate.decide(repl, None, repl.actor)
-            repl_outcome = self._execute(user_id, repl, repl_decision, turn_id, None)  # classifies each text separately
-            self._audit(
-                user_id, repl, repl_decision, repl_outcome, None,
-                rationale=f"{repl.reason} (blocked {op.op.value} on {op.memory_id})",
-            )
+            repl_finding = self._conflict(user_id, repl)  # an appended ADD is checked like any other ADD
+            repl_decision = self.gate.decide(repl, None, repl.actor, conflict=repl_finding)
+            held = repl_decision.action == GateAction.BLOCKED_CONFLICT
+            repl_outcome = (self._held(user_id, repl, repl_decision, repl_finding) if held
+                            else self._execute(user_id, repl, repl_decision, turn_id, None))  # classifies each text separately
+            rationale = f"{repl.reason} (blocked {op.op.value} on {op.memory_id})"
+            self._audit(user_id, repl, repl_decision, repl_outcome, None,
+                        rationale=self._held_rationale(rationale, repl_finding) if held else rationale)
             outcomes.append(repl_outcome)
         return outcomes
+
+    # ------------------------------------------------------------------ conflict guard
+
+    def _conflict(self, user_id: str, op: ProposedOperation) -> Optional[ConflictFinding]:
+        """The conflict guard's finding for an AGENT ADD (None: guard off, not an ADD, or nothing conflicts). The LLM check runs
+        here, outside the pure gate, which only receives the result."""
+        if not self.gate.conflict_guard or op.op != OpType.ADD or op.actor != Actor.AGENT or not op.text:
+            return None
+        return find_conflict(self.store, self.gate, self.conflict, user_id, op.text, self.settings.gate.conflict_similarity,
+                             self._turn_conflicts)
+
+    def _held(self, user_id: str, op: ProposedOperation, decision: GateDecision, finding: Optional[ConflictFinding]) -> OperationOutcome:
+        """The outcome of an ADD held by the conflict guard: not stored; `memory_id` / `detail` are the protected memory and its text."""
+        protected = self.store.get(user_id, finding.memory_id) if finding else None
+        return OperationOutcome(operation=op, decision=decision, applied=False, memory_id=finding.memory_id if finding else None,
+                                detail=protected.text if protected else None)
+
+    @staticmethod
+    def _held_rationale(base: Optional[str], finding: Optional[ConflictFinding]) -> str:
+        why = "conflict checker failed (held: fail closed)" if finding and finding.failed else (finding.explanation if finding else "")
+        return f"{base + '; ' if base else ''}conflict guard: {why or 'contradicts or weakens a protected memory'}"
 
     @staticmethod
     def _appended_ops(op: ProposedOperation, decision: GateDecision, facts: list[str]) -> list[ProposedOperation]:

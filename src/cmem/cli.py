@@ -31,6 +31,7 @@ class GateMode(str, Enum):
     block = "block"  # gate on; blocked UPDATEs are dropped
     append = "append"  # gate on; blocked UPDATEs keep the memory and append the new facts
     ingress = "ingress"  # append + ingress guard: protected facts the manager did not store are stored anyway
+    guard = "guard"  # ingress + conflict guard: an ADD that contradicts / weakens a protected memory is held
 
 
 @app.callback()
@@ -50,7 +51,8 @@ def _build_system(config: Optional[Path], db: str, gate: GateMode) -> MemorySyst
     overrides["gate"] = {
         "enabled": True,
         "on_blocked_update": "block" if gate == GateMode.block else "preserve_append",
-        "ingress_guard": gate == GateMode.ingress,
+        "ingress_guard": gate in (GateMode.ingress, GateMode.guard),
+        "conflict_guard": gate == GateMode.guard,
     }
     return MemorySystem.from_settings(_settings(config, overrides), db_path=db)
 
@@ -80,6 +82,8 @@ def _show_outcome(o: OperationOutcome) -> None:
         _say(f"  BLOCKED {op.op.value} {o.memory_id}{score} [{d.reason}]: '{o.detail}' kept", fg="red")
     elif d is not None and d.action == GateAction.BLOCKED_APPENDED:
         _say(f"  BLOCKED {op.op.value} {o.memory_id}{score} [{d.reason}]: '{o.detail}' kept, new info appended", fg="red")
+    elif d is not None and d.action == GateAction.BLOCKED_CONFLICT:
+        _say(f"  HELD ADD [{d.reason}]: '{op.text}' not stored (conflicts with {o.memory_id}: '{o.detail}')", fg="red")
     elif d is not None and d.action == GateAction.INVALID:
         _say(f"  INVALID {op.op.value} {op.memory_id}: {d.reason}", fg=GREY)
     elif not o.applied and op.op != OpType.NOOP:
@@ -238,7 +242,7 @@ def eval_command(
     data: Optional[Path] = typer.Option(None, help="Dataset file (default: data/diagnostic/final.jsonl, "
                                         "data/external/locomo10.json, data/external/longmemeval_s.json). "
                                         "To try the tool now use --data data/diagnostic/seed.jsonl."),
-    arms: Optional[str] = typer.Option(None, help="Comma-separated arms (see `cmem replay --help`). Default: all seven for "
+    arms: Optional[str] = typer.Option(None, help="Comma-separated arms (see `cmem replay --help`). Default: all eight for "
                                        "diagnostic; off,append_only,block,append,ingress for locomo / longmemeval."),
     classifier: str = typer.Option("keyword", help="Comma-separated classifiers for the GATED arms: keyword, llm."),
     limit: Optional[int] = typer.Option(None, help="diagnostic: use only the first N scenarios (interleaved over the categories)."),
@@ -295,7 +299,7 @@ def eval_command(
     answer_mode = answer_mode or "chat"
     cfg = EvalConfig(
         dataset=dataset, data=str(data),
-        arms=[a.strip().lower() for a in (arms or "off,prompt_only,never_delete,append_only,block,append,ingress").split(",") if a.strip()],
+        arms=[a.strip().lower() for a in (arms or "off,prompt_only,never_delete,append_only,block,append,ingress,guard").split(",") if a.strip()],
         classifiers=[c.strip().lower() for c in classifier.split(",") if c.strip()], limit=limit, seeds=seeds,
         answer_mode=answer_mode, check_contradictions=contradictions, contradiction_similarity=contradiction_similarity,
         force=force)

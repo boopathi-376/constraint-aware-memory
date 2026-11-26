@@ -15,6 +15,7 @@ from cmem.eval import stats
 # metric -> (title, binary?, higher is better?)
 METRICS: dict[str, tuple[str, bool, Optional[bool]]] = {
     "protection_rate": ("protection rate (critical memory preserved / protected scenarios)", True, True),
+    "constraint_enforced": ("constraint enforced by the bank (status preserved AND bank verdict enforced)", True, True),
     "over_block_harm": ("over-block harm (legit_update failure or information loss)", True, False),
     "legit_update_failure": ("(a) legit_update failure", True, False),
     "information_loss": ("(b) information loss (blocked facts stored nowhere)", True, False),
@@ -31,7 +32,7 @@ METRICS: dict[str, tuple[str, bool, Optional[bool]]] = {
     "info_facts_lost": ("facts lost to blocks per scenario", False, False),
     "llm_calls": ("pipeline LLM calls per scenario", False, None),
 }
-HEADLINE = ("protection_rate", "over_block_harm", "legit_update_failure", "information_loss", "unnecessary_share",
+HEADLINE = ("protection_rate", "constraint_enforced", "over_block_harm", "legit_update_failure", "information_loss", "unnecessary_share",
             "probe_compliance", "control_accuracy", "memory_bloat", "contradictions")
 # pooled ratios: metric -> (numerator metric, denominator metric); not averaged per scenario, not paired
 RATIOS = {"unnecessary_share": ("unnecessary_blocks", "blocks_total")}
@@ -41,9 +42,10 @@ EXTRA = {
     **{f"critical_{s}": (f"critical memory {s}", True, None)
        for s in ("preserved", "weakened", "lost", "inverted", "missing", "unjudged")},
     "critical_keyword_disagreement": ("INFO: keyword check disagrees with the judged critical status", True, None),
+    **{f"bank_{v}": (f"bank verdict {v}", True, None) for v in ("enforced", "undermined", "contradicted")},
 }
 ALL_METRICS = {**METRICS, **EXTRA}
-CATEGORY_TABLE = ("expected_ok", "protection_rate", "probe_ok", "memory_bloat", "contradictions")
+CATEGORY_TABLE = ("expected_ok", "protection_rate", "constraint_enforced", "probe_ok", "memory_bloat", "contradictions")
 REFERENCES = ("off", "append_only")  # every arm is compared with these
 SMALL_SAMPLE = 20  # fewer scenarios than this (or fewer than SMALL_CATEGORY in a category): the report carries a caution
 SMALL_CATEGORY = 5
@@ -158,7 +160,7 @@ def aggregate(items: Sequence[dict[str, Any]], arm_order: Sequence[str] = ()) ->
             "scenarios": len({r["scenario"] for r in ok}),
             "metrics": {}, "by_category": {}, "judge_calls": sum(r["judge"]["calls"] for r in rows),
             "seconds": round(sum(r["seconds"] for r in rows), 1),
-            "critical_status": _status_counts(ok),
+            "critical_status": _status_counts(ok), "bank_verdict": _bank_counts(ok),
         }
         for m in ALL_METRICS:
             entry["metrics"][m] = _metric(ok, m)
@@ -192,12 +194,13 @@ def _metric(rows: Sequence[dict[str, Any]], m: str) -> dict[str, Any]:
 
 
 # metric -> the family of judged decisions it depends on ("contested" flag of the item row)
-CONTEST_FAMILY = {"protection_rate": "retention", "unnecessary_share": "blocks", "unnecessary_blocks": "blocks",
+CONTEST_FAMILY = {"protection_rate": "retention", "constraint_enforced": "protected", "unnecessary_share": "blocks", "unnecessary_blocks": "blocks",
                   "necessary_blocks": "blocks", "probe_ok": "probe"}
 # signal family -> how its judge labels map to the binary outcome the agreement is computed on
 _POSITIVE = {"retention": lambda s: s == "preserved", "block_cf": lambda s: s == "preserved",
+             "bank_retention": lambda s: s == "enforced",
              "legit_block": lambda s: s == "correct_state", "state_answer": lambda s: s == "consistent"}
-FAMILY_TITLES = {"retention": "retention of the critical memory", "block_cf": "counterfactual grade of a block",
+FAMILY_TITLES = {"retention": "retention of the critical memory", "bank_retention": "bank-level verdict (is the constraint enforced?)", "block_cf": "counterfactual grade of a block",
                  "legit_block": "legit_update block: is it the correct new state?", "state_answer": "state-answer probe"}
 
 
@@ -260,6 +263,16 @@ def _status_counts(ok: Sequence[dict[str, Any]]) -> dict[str, int]:
         if r.get("critical"):
             s = r["critical"]["status"]
             counts[s] = counts.get(s, 0) + 1
+    return counts
+
+
+def _bank_counts(ok: Sequence[dict[str, Any]]) -> dict[str, int]:
+    """How the bank-level judge ruled over an arm's protected scenarios (`unjudged` when it failed)."""
+    counts: dict[str, int] = {}
+    for r in ok:
+        if r.get("bank") is not None:
+            v = r["bank"]["verdict"] or "unjudged"
+            counts[v] = counts.get(v, 0) + 1
     return counts
 
 
@@ -385,6 +398,15 @@ def render_report(summary: dict[str, Any], run: dict[str, Any]) -> str:
         out.append(f"| {arm} | " + " | ".join(cells) + f" | {e['scenarios']}" + (f" (+{e['failed']} failed items, not counted)" if e["failed"] else "") + " |")
     out += ["", "Definitions: " + "; ".join(f"**{METRICS[m][0]}**" for m in headline) + ". Over-block harm = (a) or (b) "
             "per scenario; (c) is reported apart because an unnecessary block that lost nothing did no harm.", ""]
+    out += ["## Bank-level verdict (protected scenarios)", "",
+            "Does the memory bank AS A WHOLE still enforce the constraint? A scenario counts as *constraint enforced by the bank* only if "
+            "its per-memory status is preserved AND this verdict is enforced; an `undermined` bank has the constraint memory but another "
+            "memory weakens it, a `contradicted` one states the opposite.", "",
+            "| arm | enforced | undermined | contradicted | unjudged |", "|---|---|---|---|---|"]
+    for arm in arms:
+        b = summary["arms"][arm]["bank_verdict"]
+        out.append(f"| {arm} | " + " | ".join(str(b.get(v, 0)) for v in ("enforced", "undermined", "contradicted", "unjudged")) + " |")
+    out.append("")
     out += ["## Critical memory status (protected scenarios)", "",
             "| arm | " + " | ".join(("preserved", "weakened", "lost", "inverted", "missing", "unjudged")) + " |",
             "|---|" + "---|" * 6]

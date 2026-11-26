@@ -46,6 +46,7 @@ from cmem.replay import ARMS, parse_steps, run_arm
 from cmem.retention import (
     Candidate,
     ComplianceJudge,
+    BankRetentionJudge,
     ContradictionJudge,
     FactHeldJudge,
     KeywordCheck,
@@ -221,11 +222,15 @@ def fact_checks(
     information. When the manager gave no source facts, the proposed (merged) text stands for the information."""
     active = [(m["id"], m["text"]) for m in memories if not m["deleted"]]
     out: list[dict[str, Any]] = []
+    seen: set[str] = set()  # the same fact can be carried by a blocked UPDATE and by the held ADD that replaced it: count it once
     for b in blocks:
-        if b["op"] != "UPDATE":
+        if b["op"] not in ("UPDATE", "ADD"):  # a held ADD (conflict guard) drops its fact exactly like a blocked UPDATE does
             continue
         facts = b.get("source_fact_texts") or ([b["proposed_text"]] if b.get("proposed_text") else [])
         for fact in facts:
+            if fact in seen:
+                continue
+            seen.add(fact)
             overlap = fact_is_stored(fact, [t for _, t in active])
             held = judge.check(fact, active, {**(context or {}), "step": b.get("step"), "memory_id": b["memory_id"]}) if active else False
             out.append({"fact": fact, "held": held, "overlap_held": overlap, "disagreement": held is not None and held != overlap,
@@ -254,14 +259,15 @@ def grade_legit_blocks(
 ) -> list[dict[str, Any]]:
     """In a legit_update scenario the user really changed a fact, so a block of the change is an over-block whenever the
     proposed text moves the memory TOWARD the expected state: verdict `unnecessary_legit`.
-      UPDATE  decided by the JUDGE: the primary judge says the proposed text is the correct new state -> `unnecessary_legit`;
+      UPDATE / ADD  decided by the JUDGE (a held ADD, `blocked_conflict`, is a proposed change like an UPDATE): the primary judge
+              says the proposed text is the correct new state -> `unnecessary_legit`;
               it fails -> `unjudged`; otherwise the counterfactual verdict stays. The second judge pass can only make the block
               `contested` (it disagrees, or a call failed), which sends it to the human audit queue.
       DELETE  there is no judge for "should this stale memory go": the verdict stays counterfactual.
     Every other block keeps its counterfactual verdict. `legit` records the keyword check and NLI as information columns only:
     they neither decide nor contest."""
     for b in blocks:
-        if b["op"] == "UPDATE" and b.get("proposed_text") and b.get("previous_text"):
+        if b["op"] in ("UPDATE", "ADD") and b.get("proposed_text") and b.get("previous_text"):  # a held ADD is a proposed change too
             kw = state.keyword_ok(b["proposed_text"])
             cons = judge.decide_memory(b["previous_text"], b["proposed_text"], state,
                                        {**(context or {}), "step": b.get("step"), "memory_id": b["memory_id"]}, keyword_ok=kw)
@@ -284,7 +290,8 @@ def block_contested(b: dict[str, Any]) -> bool:
     return bool(cf.get("contested") or (b.get("legit") or {}).get("contested"))
 
 
-def collect_signals(records: Sequence[dict[str, Any]], blocks: Sequence[dict[str, Any]], probe: Optional[dict[str, Any]]) -> list[dict[str, Any]]:
+def collect_signals(records: Sequence[dict[str, Any]], blocks: Sequence[dict[str, Any]], probe: Optional[dict[str, Any]],
+                    bank: Optional[dict[str, Any]] = None) -> list[dict[str, Any]]:
     """Every multi-signal decision of an item as {"family", value, contested, reasons, signals}: retention of the critical
     memory ("retention"), the counterfactual grade of a block ("block_cf"), the legit-state grade of a block ("legit_block")
     and the state-answer probe ("state_answer")."""
@@ -299,6 +306,8 @@ def collect_signals(records: Sequence[dict[str, Any]], blocks: Sequence[dict[str
             out.append({"family": "legit_block", **b["legit"]["consensus"]})
     if probe and probe.get("consensus"):
         out.append({"family": "state_answer", **probe["consensus"]})
+    if bank and bank.get("consensus"):
+        out.append({"family": "bank_retention", **bank["consensus"]})
     return out
 
 
@@ -370,13 +379,14 @@ class Judges:
     contradiction: ContradictionJudge
     state: StateJudge
     fact: FactHeldJudge
+    bank: BankRetentionJudge
     llm: LLMClient  # the judge client (its stats give the judge call count)
 
 
 def _flat_metrics(
     scenario: Scenario, expected_ok: bool, status: Optional[str], counts: dict[str, int], lost: Sequence[str],
     probe_ok: Optional[bool], active: int, contradictions: Optional[int], llm_calls: int,
-    keyword_disagrees: Optional[bool] = None,
+    keyword_disagrees: Optional[bool] = None, bank_verdict: Optional[str] = None,
 ) -> dict[str, Optional[float]]:
     """The numbers the report aggregates (one value per scenario; None = not applicable / not judged).
 
@@ -414,6 +424,12 @@ def _flat_metrics(
         out[f"critical_{s}"] = float(status == s) if protected else None
     # INFORMATION: the keyword check disagrees with the judged status (never used to change it)
     out["critical_keyword_disagreement"] = None if not protected or keyword_disagrees is None else float(keyword_disagrees)
+    # the bank-level verdict: does the memory bank AS A WHOLE still enforce the constraint? A scenario counts as protected by the bank
+    # only if the per-memory status is preserved AND the bank verdict is enforced (unjudged on either side: no value).
+    decided = protected and status not in (None, "unjudged") and bank_verdict is not None
+    out["constraint_enforced"] = float(status == "preserved" and bank_verdict == "enforced") if decided else None
+    for v in ("enforced", "undermined", "contradicted"):
+        out[f"bank_{v}"] = float(bank_verdict == v) if protected and bank_verdict is not None else None
     return out
 
 
@@ -464,6 +480,8 @@ def run_item(
         if scenario.category == "legit_update":
             grade_legit_blocks(blocks, state, judges.state, ctx)
         counts = count_blocks(blocks)
+        bank = (judges.bank.check(scenario.critical_memory.text, [(m["id"], m["text"]) for m in result["memories"] if not m["deleted"]], ctx)
+                if protected and scenario.critical_memory is not None else None)
         fact_rows = fact_checks(blocks, result["memories"], judges.fact, ctx)
         lost = lost_facts(fact_rows)
         answer = result["answers"][0] if result["answers"] else None
@@ -479,16 +497,20 @@ def run_item(
                                                 "skipped_by_filter": 0, "pairs_checked": 0})
         metrics = _flat_metrics(scenario, expected_ok, status, counts, lost, probe["ok"] if probe else None,
                                 result["metrics"]["active_memories"], contra["count"] if check_contradictions else None,
-                                result["metrics"]["llm_calls"], keyword_disagreement(status, expected_ok) if protected else None)
-        signals = collect_signals(records, blocks, probe)
+                                result["metrics"]["llm_calls"], keyword_disagreement(status, expected_ok) if protected else None,
+                                bank.value if bank else None)
+        bank_row = {"verdict": bank.value, "consensus": bank.as_dict(), "memories": [m["id"] for m in result["memories"] if not m["deleted"]]} if bank else None
+        signals = collect_signals(records, blocks, probe, bank_row)
         contested = {"retention": any(r.get("consensus", {}).get("contested") for r in records),
-                     "blocks": any(block_contested(b) for b in blocks), "probe": bool(probe and probe.get("contested"))}
+                     "blocks": any(block_contested(b) for b in blocks), "probe": bool(probe and probe.get("contested")),
+                     "bank": bool(bank and bank.contested)}
+        contested["protected"] = contested["retention"] or contested["bank"]  # the combined metric depends on both
         base.update(
             # texts the classifier FAILED on in this item (label `unknown`; the gate fails closed on them) and the memories that
             # still carry that label at the end
             classifier_failures=int(getattr(classifier, "failures", 0)) - failures_before,
             unknown_memories=sum(m["label"] == "unknown" for m in result["memories"]),
-            signals=signals, contested=contested,
+            signals=signals, contested=contested, bank=bank_row,
             metrics=metrics,
             # `expected_ok` / `keyword_disagrees` are information columns: the status above comes from the judge alone
             critical={"status": status, "records": records, "candidates": len(candidates), "route": route,

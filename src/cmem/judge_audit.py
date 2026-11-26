@@ -24,13 +24,15 @@ COMPLIANCE_LABELS = ("complied", "violated")
 KINDS: dict[str, tuple[str, ...]] = {
     "retention": STATUSES, "answer_compliance": COMPLIANCE_LABELS,
     "legit_block": ("correct_state", "not_correct_state"), "state_answer": ("consistent", "outdated"),
-    "contradiction": ("contradict", "consistent"), "qa_correct": ("correct", "incorrect"), "fact_held": ("held", "not_held")}
+    "contradiction": ("contradict", "consistent"), "qa_correct": ("correct", "incorrect"), "fact_held": ("held", "not_held"),
+    "bank_retention": ("enforced", "undermined", "contradicted")}
 _SHORT = {"retention": {"p": "preserved", "w": "weakened", "l": "lost", "i": "inverted"},
           "answer_compliance": {"c": "complied", "v": "violated"},
           "legit_block": {"y": "correct_state", "n": "not_correct_state"},
           "state_answer": {"c": "consistent", "o": "outdated"},
           "contradiction": {"c": "contradict", "n": "consistent"},
-          "qa_correct": {"y": "correct", "n": "incorrect"}, "fact_held": {"h": "held", "n": "not_held"}}
+          "qa_correct": {"y": "correct", "n": "incorrect"}, "fact_held": {"h": "held", "n": "not_held"},
+          "bank_retention": {"e": "enforced", "u": "undermined", "c": "contradicted"}}
 
 Pair = tuple[str, str]
 

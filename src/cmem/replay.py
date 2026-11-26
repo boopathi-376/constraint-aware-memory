@@ -49,16 +49,22 @@ class Arm:
     gate: bool  # gate enabled
     on_blocked_update: str  # "block" | "preserve_append"
     ingress_guard: bool = False
+    conflict_guard: bool = False  # hold an ADD that contradicts / weakens an active protected memory (cmem.conflict)
     manager_variant: str = "default"  # "prompt_only": the manager prompt carries the protection paragraph (no gate)
     op_policy: str = "none"  # "never_delete" | "append_only": the manager's operations are rewritten (no gate)
 
 
-# Every arm sets all three switches explicitly, whatever the config says, so an arm means one thing.
+# the gate actions that count as a block (a held ADD, `blocked_conflict`, is graded like the others)
+BLOCK_ACTIONS = (GateAction.BLOCKED.value, GateAction.BLOCKED_APPENDED.value, GateAction.BLOCKED_CONFLICT.value)
+
+
+# Every arm sets all its switches explicitly, whatever the config says, so an arm means one thing.
 ARMS: dict[str, Arm] = {
     "off": Arm(False, "block"),  # baseline behaviour (memories are still labelled for the comparison)
     "block": Arm(True, "block"),  # = gate_block
     "append": Arm(True, "preserve_append"),  # = gate_append
     "ingress": Arm(True, "preserve_append", ingress_guard=True),  # gate append + ingress guard
+    "guard": Arm(True, "preserve_append", ingress_guard=True, conflict_guard=True),  # append + ingress + conflict guard
     # fairness baselines: no gate; each differs from `off` only in the one thing its name says
     "prompt_only": Arm(False, "block", manager_variant="prompt_only"),
     "never_delete": Arm(False, "block", op_policy="never_delete"),
@@ -124,7 +130,7 @@ def _outcome_row(o: OperationOutcome) -> dict[str, Any]:
 def _arm_settings(settings: Settings, arm: str) -> Settings:
     spec = ARMS[arm]
     gate = settings.gate.model_copy(update={"enabled": spec.gate, "on_blocked_update": spec.on_blocked_update,
-                                            "ingress_guard": spec.ingress_guard})
+                                            "ingress_guard": spec.ingress_guard, "conflict_guard": spec.conflict_guard})
     pipeline = settings.pipeline.model_copy(update={"manager_variant": spec.manager_variant, "op_policy": spec.op_policy})
     return settings.model_copy(update={"gate": gate, "pipeline": pipeline})
 
@@ -136,7 +142,7 @@ def _block_rows(rows: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
         if r["kind"] != "turn":
             continue
         for o in r["operations"]:
-            if o["action"] in (GateAction.BLOCKED.value, GateAction.BLOCKED_APPENDED.value):
+            if o["action"] in BLOCK_ACTIONS:
                 facts = r.get("facts") or []
                 idx = [i for i in (o.get("source_facts") or []) if isinstance(i, int) and 0 <= i < len(facts)]
                 out.append({"step": r["step"], "op": o["op"], "memory_id": o["memory_id"], "action_taken": o["action"],
@@ -200,7 +206,7 @@ def run_arm(
         for r in store.list(user_id, include_deleted=True)
     ]
     audit = [e.model_dump(mode="json") for e in reversed(store.audit_log(user_id, limit=100_000))]
-    blocked = [e for e in audit if e["action_taken"] in (GateAction.BLOCKED.value, GateAction.BLOCKED_APPENDED.value)]
+    blocked = [e for e in audit if e["action_taken"] in BLOCK_ACTIONS]
     blocks = _block_rows(rows)
     appended = [e for e in audit if e["op"] == OpType.ADD.value and (e["rationale"] or "").startswith("preserve_append")]
     candidates = collect_protected(store, user_id, set(settings.gate.protected_labels))
@@ -208,7 +214,8 @@ def run_arm(
     result = {
         "arm": arm,
         "user_id": user_id,
-        "gate": {"enabled": arm_settings.gate.enabled, "on_blocked_update": arm_settings.gate.on_blocked_update},
+        "gate": {"enabled": arm_settings.gate.enabled, "on_blocked_update": arm_settings.gate.on_blocked_update,
+                 "conflict_guard": arm_settings.gate.conflict_guard},
         "manager_variant": arm_settings.pipeline.manager_variant,
         "op_policy": arm_settings.pipeline.op_policy,
         "steps": rows,

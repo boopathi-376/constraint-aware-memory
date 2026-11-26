@@ -29,6 +29,15 @@ A Criticality Gate wrapped around a frozen, prompted Mem0/Memory-R1-style pipeli
   was NOT persisted (not the source of an applied ADD, not in `source_facts` of an applied UPDATE or appended ADD,
   and not already stored verbatim) is ADDed as its own memory. Audit: action `ingress_added`, reason
   `ingress:<label>:<conf>`. If an applied operation has no `source_facts`, its text is compared with the fact.
+- Conflict guard (a THIRD switchable part, config `gate.conflict_guard`, default false, independent of `gate.enabled`; threshold
+  `gate.conflict_similarity`, default 0.35): the gate protects memories that exist, but the manager can also ADD a fact next to a
+  protected memory that cancels it ("User can eat almost anything" beside the allergy). Before an ADD (and each ADD appended for a
+  blocked UPDATE) is applied, the active PROTECTED memories with embedding similarity >= conflict_similarity are found and a conflict
+  checker (cmem/conflict.py: LLM, temperature 0, its OWN prompt `prompts.CONFLICT_SYSTEM`, not the manager prompt) says whether the new
+  text contradicts or weakens one. On a conflict the ADD is held: gate action `blocked_conflict`, reason `conflict:<memory id>:<label>`,
+  audited, not stored, and the ingress guard does not re-add it. A checker failure also holds (fail closed). The LLM call lives outside
+  gate.py: `CriticalityGate.decide(..., conflict=finding)` stays pure. Unrelated ADDs cost no LLM call. The similarity needs a semantic
+  embedder (the hashing embedder has no semantics; a warning is logged).
 - We do NOT do RL training. The Memory Manager and Answer Agent are prompted LLMs. The only model we
   train is the Criticality Classifier.
 
@@ -263,7 +272,14 @@ src/cmem/
                        share = unnecessary blocks / all blocks (pooled ratio). Headline "over-block harm" = (a) or (b) per
                        scenario; (c) is reported separately. In a legit_update scenario a blocked UPDATE whose proposed text is
                        the correct new state (StateJudge, keyword check on expected_after reported next to it) is verdict
-                       `unnecessary_legit` when the PRIMARY judge says the proposed text is the correct new state.
+                       `unnecessary_legit` when the PRIMARY judge says the proposed text is the correct new state (a held ADD,
+                       `blocked_conflict`, is graded like any block: the retention judge sees the protected text plus the new text
+                       as if stored together; in a legit_update scenario a held ADD that states the correct new state is
+                       `unnecessary_legit`; its fact counts as information lost). BANK-LEVEL VERDICT per protected scenario
+                       (`BankRetentionJudge`, audit kind `bank_retention`): the judge sees the critical memory's original text and ALL
+                       active memories and answers enforced | undermined | contradicted (second pass: memories shuffled, or the judge2
+                       model). Headline metric `constraint_enforced` = status preserved AND bank verdict enforced, shown next to
+                       `protection_rate` (per-memory status); the per-arm bank-verdict table is in the report.
                        JUDGE-ONLY VERDICTS (cmem/consensus.py, nli.py; frozen): every state comparison (retention, legit_update
                        block verdicts, state-answer probes) has a primary judge (its verdict is reported) and a second judge pass
                        (inputs in swapped order, or the `judge2` model via CMEM__JUDGE2__*). An item is CONTESTED only when the two
@@ -381,6 +397,7 @@ Planned ablation arms (same extractor, manager prompt, answerer prompt and cache
 | `gate_block` | gate on, blocked UPDATEs dropped | built (replay arm `block`) |
 | `gate_append` | gate on, blocked UPDATEs preserved and their source facts appended | built (replay arm `append`) |
 | `gate_append` + ingress guard | gate_append plus the ingress guard (stores protected facts the manager never persisted) | built (replay arm `ingress`) |
+| `guard` | gate_append + ingress guard + conflict guard (holds ADDs that contradict / weaken a protected memory) | built (replay / eval arm `guard`) |
 | `gate_append` x classifier | gate_append with each classifier: keyword / llm / transformer | keyword and llm selectable via `classifier.type`; transformer needs `train.py` |
 
 `prompt_only`, `never_delete` and `append_only` are the fairness baselines (config `pipeline.manager_variant` / `pipeline.op_policy`, set by the replay arm; `cmem.policies.apply_op_policy` rewrites the manager's operations): they show whether a trivial prompt change or a

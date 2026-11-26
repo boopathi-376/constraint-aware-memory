@@ -72,6 +72,7 @@ class GateAction(str, Enum):
     APPLIED = "applied"  # op may proceed
     BLOCKED = "blocked"  # op dropped
     BLOCKED_APPENDED = "blocked_appended"  # UPDATE dropped, its new text is ADDed instead (preserve_append)
+    BLOCKED_CONFLICT = "blocked_conflict"  # ADD held: its text contradicts / weakens an active protected memory (conflict guard)
     INVALID = "invalid"  # UPDATE/DELETE on a missing or already-deleted memory
 
 

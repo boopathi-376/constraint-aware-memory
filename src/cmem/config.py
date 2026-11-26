@@ -126,6 +126,11 @@ class GateConfig(_Section):
     # A memory the classifier FAILED on is labelled `unknown`. True (default): the gate treats it as protected, whatever
     # min_confidence says, until `cmem relabel` classifies it. False: it behaves like `normal` (the old fail-open behaviour).
     fail_closed: bool = True
+    # Conflict guard (a third switchable part, independent of `enabled`, like ingress_guard): hold an ADD whose text contradicts or
+    # weakens an ACTIVE PROTECTED memory with embedding similarity >= conflict_similarity (see cmem/conflict.py). The similarity is
+    # only meaningful with a semantic embedder (embeddings.provider sentence_transformer / ollama), not with the hashing one.
+    conflict_guard: bool = False
+    conflict_similarity: float = Field(0.35, ge=-1.0, le=1.0)
 
 
 class ApiConfig(_Section):

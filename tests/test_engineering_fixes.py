@@ -39,13 +39,13 @@ def test_a_long_cli_error_is_not_wrapped_across_lines(tmp_path):
     res = CliRunner().invoke(cli.app, ["eval", "--data", str(SEEDS), "--arms", "off,wat", "--out", str(tmp_path / "o")])
     assert res.exit_code != 0
     # at 80 columns Rich splits this sentence over several lines of the error box
-    assert "unknown arm(s) ['wat']; choose from: off, block, append, ingress, prompt_only, never_delete, append_only" in res.output
+    assert "unknown arm(s) ['wat']; choose from: off, block, append, ingress, guard, prompt_only, never_delete, append_only" in res.output
 
 
 def test_the_width_comes_from_the_environment_not_the_machine(monkeypatch, tmp_path):
     monkeypatch.setenv("COLUMNS", "30")  # a test of the narrow case sets it itself ...
     narrow = CliRunner().invoke(cli.app, ["eval", "--data", str(SEEDS), "--arms", "off,wat", "--out", str(tmp_path / "o")])
-    assert "choose from: off, block, append, ingress, prompt_only, never_delete, append_only" not in narrow.output  # ... and gets wrapping
+    assert "choose from: off, block, append, ingress, guard, prompt_only, never_delete, append_only" not in narrow.output  # ... and gets wrapping
 
 
 # ------------------------------------------------------------------ 2. LLM cache key

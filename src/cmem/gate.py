@@ -4,6 +4,7 @@ from __future__ import annotations
 from typing import Optional
 
 from cmem.config import GateConfig
+from cmem.conflict import ConflictFinding
 from cmem.provenance import append_reason
 from cmem.types import (
     Actor,
@@ -25,6 +26,7 @@ INVALID_DELETED = "invalid_target:deleted"
 OP_NOT_GUARDED = "op_not_guarded"
 PROTECTED = "protected"  # protected:<label>:<confidence>
 PROTECTED_UNKNOWN = "protected:unknown"  # fail closed: the classifier failed on the target (label unknown)
+CONFLICT = "conflict"  # conflict:<memory id>:<label>  (an ADD held by the conflict guard)
 BELOW_THRESHOLD = "below_threshold"  # below_threshold:<label>:<confidence>
 NOT_PROTECTED = "not_protected"  # not_protected:<label>:<confidence>
 
@@ -51,6 +53,7 @@ class CriticalityGate:
         self.on_blocked_update = cfg.on_blocked_update
         self.ingress_guard = cfg.ingress_guard
         self.fail_closed = cfg.fail_closed
+        self.conflict_guard = cfg.conflict_guard
 
     def is_protected_criticality(self, crit: Criticality) -> bool:
         """A protected label with confidence >= min_confidence (independent of the on/off switches). `unknown` (the classifier
@@ -67,8 +70,18 @@ class CriticalityGate:
         """Machine-readable reason for an ingress ADD, e.g. 'ingress:revoked_preference:0.90'."""
         return f"ingress:{crit.label.value}:{crit.confidence:.2f}"
 
-    def decide(self, op: ProposedOperation, target: Optional[MemoryRecord], actor: Actor) -> GateDecision:
-        """Rules, in order. `actor` is who issues the op (it need not equal op.actor)."""
+    def decide(
+        self, op: ProposedOperation, target: Optional[MemoryRecord], actor: Actor, conflict: Optional["ConflictFinding"] = None
+    ) -> GateDecision:
+        """Rules, in order. `actor` is who issues the op (it need not equal op.actor).
+
+        `conflict` is the conflict guard's finding for an ADD (computed OUTSIDE the gate, see cmem.conflict: the gate does no
+        I/O): when `gate.conflict_guard` is on and an AGENT ADD comes with a finding, the ADD is held (rule 0, independent of
+        `enabled` like the ingress guard)."""
+        if conflict is not None and self.conflict_guard and op.op == OpType.ADD and actor == Actor.AGENT:
+            return GateDecision(
+                allowed=False, action=GateAction.BLOCKED_CONFLICT, reason=f"{CONFLICT}:{conflict.memory_id}:{conflict.label.value}",
+                blocked_op=OpType.ADD, label=conflict.label, confidence=conflict.confidence)
         label = target.criticality.label if target is not None else None
         conf = target.criticality.confidence if target is not None else None
         tag = f"{label.value}:{conf:.2f}" if target is not None else ""

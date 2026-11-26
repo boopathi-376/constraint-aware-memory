@@ -359,7 +359,7 @@ def test_contested_items_are_flagged_reported_with_and_without_and_queued_for_a_
     summary = out["summary"]["arms"]["block[keyword]"]
     assert summary["signals"]["block_cf"]["decisions"] >= 1
     sens = summary["sensitivity"]
-    assert set(sens) == {"protection_rate", "unnecessary_share", "unnecessary_blocks", "necessary_blocks", "probe_ok"}
+    assert set(sens) == {"protection_rate", "constraint_enforced", "unnecessary_share", "unnecessary_blocks", "necessary_blocks", "probe_ok"}
     assert all({"all", "without_contested", "contested_items", "items"} <= set(v) for v in sens.values())
     md = (tmp_path / "report.md").read_text(encoding="utf-8")
     for needle in ("## Agreement between signals and contested items", "### Sensitivity: with and without contested items",

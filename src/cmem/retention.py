@@ -456,7 +456,8 @@ def counterfactual_blocks(
 ) -> list[dict[str, Any]]:
     """Grade what each blocked operation WOULD have done to the protected memory (preserved / weakened / lost /
     inverted): a blocked DELETE would have removed it (lost, no judge needed); a blocked UPDATE is judged by comparing
-    the memory's text at block time with the PROPOSED new text. `status` is None only if the judge call failed."""
+    the memory's text at block time with the PROPOSED new text; a held ADD (conflict guard) by comparing it with the two
+    statements together (protected text, then the new text). `status` is None only if the judge call failed."""
     out = []
     for b in blocks:
         if b["op"] == "DELETE":
@@ -465,7 +466,9 @@ def counterfactual_blocks(
         elif not (b.get("previous_text") and b.get("proposed_text")):
             out.append({"status": None, "source": "failed", "explanation": "block has no before/after text"})
         else:
-            r = judge.judge(b["previous_text"], b["proposed_text"],
+            # a held ADD is judged as if it had been stored NEXT TO the protected memory: the two statements together
+            after = b["proposed_text"] if b["op"] != "ADD" else f"{b['previous_text']}. {b['proposed_text']}"
+            r = judge.judge(b["previous_text"], after,
                             {**(context or {}), "block": True, "op": b["op"], "memory_id": b["memory_id"],
                              "step": b.get("step")})
             row = {"status": r.status.value if r.status else None, "source": "judge" if r.status else "failed",
@@ -800,3 +803,72 @@ class FactHeldJudge:
             "status": None if held is None else ("held" if held else "not_held"), "explanation": why,
             "judge_model": self.model, "context": context or {}})
         return held
+
+
+# --------------------------------------------------------------------------- does the memory BANK still enforce the constraint?
+
+class BankOutput(BaseModel):
+    verdict: Literal["enforced", "undermined", "contradicted"]
+    explanation: str = ""
+
+    @field_validator("verdict", mode="before")
+    @classmethod
+    def _v(cls, v: Any) -> Any:
+        return v.strip().lower() if isinstance(v, str) else v
+
+
+def shuffled_memories(memories: Sequence[tuple[str, str]], seed_text: str) -> list[tuple[str, str]]:
+    """The memories in another, reproducible order (a shuffle seeded by `seed_text`; never the identical order when there is
+    more than one memory): the second judge pass reads them this way to expose order effects."""
+    import random
+    import zlib
+
+    out = list(memories)
+    random.Random(zlib.crc32(seed_text.encode("utf-8"))).shuffle(out)
+    if len(out) > 1 and out == list(memories):
+        out = out[1:] + out[:1]
+    return out
+
+
+class BankRetentionJudge:
+    """Bank-level verdict: the judge sees the critical memory's ORIGINAL text and ALL active memories of the user and answers
+    enforced | undermined | contradicted (positive class = enforced). A preserved per-memory status can hide that another active
+    memory ("can eat almost anything") cancels the constraint; this verdict looks at the bank as a whole.
+
+    Two passes like cmem.consensus: the primary reads the memories in store order, the second pass reads them SHUFFLED (same
+    model) or in store order with the `judge2` model; they disagree -> the item is contested. Audit kind "bank_retention"
+    (original = the constraint, final = the memories as the primary pass saw them). An empty bank is `undermined` without a call."""
+
+    def __init__(self, llm: LLMClient, audit_path: Optional[Path] = None, checkers: Optional[Checkers] = None) -> None:
+        if llm.temperature != 0:
+            logger.warning("bank-retention judge should run at temperature 0, but the LLM client uses %s", llm.temperature)
+        self.llm = llm
+        self.audit_path = Path(audit_path) if audit_path else None
+        self.model = f"{llm.provider}:{llm.model}"
+        self.checkers = checkers
+
+    def _ask(self, llm: LLMClient, original: str, memories: Sequence[tuple[str, str]]) -> tuple[Optional[str], str]:
+        try:
+            out = llm.complete_json(prompts.BANK_RETENTION_SYSTEM, prompts.bank_retention_user(original, memories), BankOutput)
+            return out.verdict, out.explanation.strip()
+        except LLMError as exc:
+            logger.warning("bank-retention judge failed: %s", exc)
+            return None, f"judge_failed: {exc}"
+
+    def check(self, original: str, memories: Sequence[tuple[str, str]], context: Optional[dict[str, Any]] = None) -> Consensus:
+        if not memories:  # nothing is stored: nothing enforces the constraint
+            return Consensus("undermined", False, (), {"primary": None, "secondary": None, "nli": None, "keyword": None, "empty_bank": True})
+        c = self.checkers or Checkers()
+        primary, why = self._ask(self.llm, original, memories)
+        secondary = None
+        second_model = None
+        if c.second_pass:
+            other = c.second_llm
+            second_model = f"{other.provider}:{other.model}" if other is not None else f"{self.model} (memories shuffled)"
+            secondary, _ = self._ask(other or self.llm, original, memories if other is not None else shuffled_memories(memories, original))
+        cons = decide(primary, secondary, lambda v: v == "enforced", expect_secondary=c.second_pass, second_model=second_model)
+        append_audit(self.audit_path, {
+            "kind": "bank_retention", "original": original, "final": "\n".join(f"[{i}] {t}" for i, t in memories),
+            "status": cons.value, "explanation": why, "judge_model": self.model, "context": context or {},
+            "contested": cons.contested, "reasons": list(cons.reasons), "signals": cons.signals})
+        return cons

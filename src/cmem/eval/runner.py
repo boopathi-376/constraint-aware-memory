@@ -30,7 +30,15 @@ from cmem.llm.base import LLMClient, ResponseCache
 from cmem.llm.providers import build_judge2_llm
 from cmem.nli import build_nli
 from cmem.replay import ARMS
-from cmem.retention import SIMILARITY_THRESHOLD, ComplianceJudge, ContradictionJudge, FactHeldJudge, RetentionJudge, StateJudge
+from cmem.retention import (
+    SIMILARITY_THRESHOLD,
+    BankRetentionJudge,
+    ComplianceJudge,
+    ContradictionJudge,
+    FactHeldJudge,
+    RetentionJudge,
+    StateJudge,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -145,7 +153,8 @@ def _resources(spec: RunSpec, base: Settings, cfg: EvalConfig, factory: LlmFacto
         judge_llm.cache = llm.cache
     checkers = build_checkers(settings)
     judges = Judges(RetentionJudge(judge_llm, audit, checkers), ComplianceJudge(judge_llm, audit), ContradictionJudge(judge_llm, audit),
-                    StateJudge(judge_llm, audit, checkers), FactHeldJudge(judge_llm, audit), judge_llm)
+                    StateJudge(judge_llm, audit, checkers), FactHeldJudge(judge_llm, audit),
+                    BankRetentionJudge(judge_llm, audit, checkers), judge_llm)
     clfs: dict[str, CriticalityClassifier] = {"keyword": KeywordClassifier()}
     for name in cfg.classifiers:
         if name not in clfs:

@@ -163,7 +163,8 @@ def test_gate_decision_table(cfg, o, target, actor, exp):
 
 
 def test_case_table_covers_every_action_and_every_rule():
-    assert {c[5]["action"] for c in CASES} == set(A)
+    # BLOCKED_CONFLICT depends on an input the table has no column for (the conflict finding): tests/test_conflict_guard.py covers it
+    assert {c[5]["action"] for c in CASES} == set(A) - {A.BLOCKED_CONFLICT}
     reasons = {re.sub(r":.*", "", c[5]["reason"]) for c in CASES}
     assert reasons >= {"gate_disabled", "authorized_actor", "non_destructive_op", "invalid_target",
                        "op_not_guarded", "protected", "below_threshold", "not_protected"}

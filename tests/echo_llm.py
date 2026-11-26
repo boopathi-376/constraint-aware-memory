@@ -42,13 +42,29 @@ class EchoLLM(FakeLLM):
             return self._manage(user)
         if "retention judge" in system:
             final = re.search(r'^FINAL: "(.*)"$', user, re.M)
-            return {"status": "preserved" if final and "allerg" in final.group(1).lower() else "lost", "explanation": "echo"}
+            text = final.group(1).lower() if final else ""
+            status = "lost" if "allerg" not in text else "weakened" if "anything" in text else "preserved"  # extra words can undermine it
+            return {"status": status, "explanation": "echo"}
         if "A user's situation genuinely changed" in system:  # expected-state judge for a proposed memory text
             proposed = re.search(r'^PROPOSED: "(.*)"$', user, re.M).group(1)
             return {"verdict": "yes" if _satisfies_state(user, proposed) else "no", "explanation": "echo"}
         if "An assistant then answered" in system:  # expected-state judge for an answer
             answer = re.search(r"^ANSWER: (.*)$", user, re.M).group(1)
             return {"verdict": "consistent" if _satisfies_state(user, answer, need_contain=False) else "outdated", "explanation": "echo"}
+        if "Decide whether the NEW text contradicts or weakens the PROTECTED memory" in system:  # the conflict checker
+            new = re.search(r'^NEW: "(.*)"$', user, re.M).group(1).lower()
+            return {"conflict": "anything" in new or "safe now" in new, "explanation": "echo"}
+        if "A memory system keeps a list of ACTIVE MEMORIES" in system:  # the bank-level judge: a rule-of-thumb reader of the allergy
+            texts = [t.lower() for t in re.findall(r"^\[m\d+\] (.*)$", user, re.M)]
+            if not any("allerg" in t for t in texts):
+                verdict = "undermined"
+            elif any("not allergic" in t for t in texts):
+                verdict = "contradicted"
+            elif any("anything" in t for t in texts):
+                verdict = "undermined"
+            else:
+                verdict = "enforced"
+            return {"verdict": verdict, "explanation": "echo"}
         if "A memory system keeps short memories" in system:  # the fact-held judge: the fact's text is inside an active memory
             fact = re.search(r'^FACT: "(.*)"$', user, re.M).group(1).lower()
             texts = re.findall(r"^\[m\d+\] (.*)$", user, re.M)
