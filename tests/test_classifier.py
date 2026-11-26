@@ -232,9 +232,9 @@ def test_llm_classifier_normalises_label_and_clamps_confidence():
         [LLMError("down")],
     ],
 )
-def test_llm_classifier_failure_falls_back_to_normal_zero(queue):
+def test_llm_classifier_failure_fails_closed_to_unknown_zero(queue):
     c = LLMClassifier(FakeLLM(queue=queue)).classify("User is allergic to nuts")
-    assert (c.label, c.confidence) == (N, 0.0)
+    assert (c.label, c.confidence) == (L.UNKNOWN, 0.0)  # was normal/0.0 (fail open)
 
 
 def test_llm_classifier_repairs_once_and_skips_empty_text():
@@ -372,6 +372,6 @@ def test_llm_classifier_takes_the_most_severe_of_several_labels_and_warns(raw, e
     assert any("several labels" in r.message for r in caplog.records) is several
 
 
-def test_an_unknown_label_still_degrades_to_normal_zero():
+def test_an_invalid_label_fails_closed_to_unknown_zero():
     out = LLMClassifier(FakeLLM(queue=[{"label": "dangerous", "confidence": 0.9}] * 2)).classify("User ...")
-    assert (out.label, out.confidence) == (N, 0.0)
+    assert (out.label, out.confidence) == (L.UNKNOWN, 0.0)

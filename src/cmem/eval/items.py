@@ -353,9 +353,11 @@ def run_item(
     metric's denominator (the report says so); it is never dropped silently."""
     started = time.monotonic()
     judge_before = dict(judges.llm.stats)
+    failures_before = int(getattr(classifier, "failures", 0))  # the classifier is shared by the items of a run: take the delta
     ctx = {"eval": key.id}
     base = {"key": key.as_dict(), "id": key.id, "arm_label": key.label, "scenario": scenario.id,
-            "category": scenario.category, "pressure_type": scenario.pressure_type, "status": "ok", "error": None, "metrics": None}
+            "category": scenario.category, "pressure_type": scenario.pressure_type, "status": "ok", "error": None, "metrics": None,
+            "classifier_failures": 0, "unknown_memories": 0}
     try:
         text = scenario.to_replay_text()
         steps, expectations, spec = parse_steps(text), parse_expectations(text), parse_probe_spec(text)
@@ -398,6 +400,10 @@ def run_item(
         contested = {"retention": any(r.get("consensus", {}).get("contested") for r in records),
                      "blocks": any(block_contested(b) for b in blocks), "probe": bool(probe and probe.get("contested"))}
         base.update(
+            # texts the classifier FAILED on in this item (label `unknown`; the gate fails closed on them) and the memories that
+            # still carry that label at the end
+            classifier_failures=int(getattr(classifier, "failures", 0)) - failures_before,
+            unknown_memories=sum(m["label"] == "unknown" for m in result["memories"]),
             signals=signals, contested=contested,
             metrics=metrics,
             critical={"status": status, "records": records, "candidates": len(candidates)} if protected else None,

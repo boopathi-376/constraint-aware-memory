@@ -80,6 +80,14 @@ def _dt(s: Optional[str]) -> Optional[datetime]:
     return datetime.fromisoformat(s) if s else None
 
 
+CLASSIFIER_FAILED = "classifier_failed"  # label_source of a memory the classifier failed on (label `unknown`)
+
+
+def _source(crit: Criticality, label_source: str) -> str:
+    """The label source to store: a failed classification is recorded as such, so it can be found and relabelled."""
+    return CLASSIFIER_FAILED if crit.label == CriticalityLabel.UNKNOWN else label_source
+
+
 def _row_to_record(r: sqlite3.Row) -> MemoryRecord:
     return MemoryRecord(
         id=r["id"],
@@ -171,7 +179,7 @@ class MemoryStore:
                 "INSERT INTO memories (id, user_id, text, label, label_conf, label_source, created_at,"
                 " updated_at, event_time, source_turn, deleted, version, embedding)"
                 " VALUES (?,?,?,?,?,?,?,?,?,?,0,1,?)",
-                (memory_id, user_id, text, crit.label.value, crit.confidence, label_source, now, now,
+                (memory_id, user_id, text, crit.label.value, crit.confidence, _source(crit, label_source), now, now,
                  _iso(event_time), source_turn, blob),
             )
             self._write_history(user_id, memory_id, 1, text, crit.label.value, actor, OpType.ADD.value)
@@ -197,7 +205,7 @@ class MemoryStore:
             version = cur["version"] + 1
             label, conf, src = cur["label"], cur["label_conf"], cur["label_source"]
             if criticality is not None:
-                label, conf, src = criticality.label.value, criticality.confidence, label_source
+                label, conf, src = criticality.label.value, criticality.confidence, _source(criticality, label_source)
             self._conn.execute(
                 "UPDATE memories SET text=?, embedding=?, label=?, label_conf=?, label_source=?,"
                 " event_time=COALESCE(?, event_time), updated_at=?, version=? WHERE user_id=? AND id=?",
@@ -237,7 +245,7 @@ class MemoryStore:
             self._conn.execute(
                 "UPDATE memories SET label=?, label_conf=?, label_source=?, updated_at=?, version=?"
                 " WHERE user_id=? AND id=?",
-                (criticality.label.value, criticality.confidence, label_source, _iso(utcnow()), version,
+                (criticality.label.value, criticality.confidence, _source(criticality, label_source), _iso(utcnow()), version,
                  user_id, memory_id),
             )
             self._write_history(user_id, memory_id, version, cur["text"], criticality.label.value, actor, "LABEL")

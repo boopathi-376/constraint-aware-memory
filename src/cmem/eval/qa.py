@@ -137,6 +137,7 @@ def run_qa_item(unit: QAUnit, key: ItemKey, settings: Settings, llm: Any, embedd
     started = time.monotonic()
     before = dict(llm.stats)
     judge_before = judge.calls if judge else 0
+    failures_before = int(getattr(classifier, "failures", 0))
     row: dict[str, Any] = {"key": key.as_dict(), "id": key.id, "arm_label": key.label, "unit": unit.id, "dataset": unit.dataset,
                            "question_ids": [q.id for q in unit.questions], "status": "ok", "error": None, "questions": [], "item": None}
     store = MemoryStore(":memory:", embedder)
@@ -158,6 +159,8 @@ def run_qa_item(unit: QAUnit, key: ItemKey, settings: Settings, llm: Any, embedd
         memories = store.list(user, include_deleted=True)
         delta = {k: llm.stats[k] - before.get(k, 0) for k in llm.stats}
         row["item"] = {
+            "classifier_failures": int(getattr(classifier, "failures", 0)) - failures_before,
+            "unknown_memories": sum(m.criticality.label.value == "unknown" for m in memories),
             "turns": len(unit.turns), "memories": sum(not m.deleted for m in memories), "deleted": sum(m.deleted for m in memories),
             "blocked": n(GateAction.BLOCKED.value) + n(GateAction.BLOCKED_APPENDED.value), "ingress_added": n("ingress_added"),
             "appended": sum(e.op.value == "ADD" and (e.rationale or "").startswith("preserve_append") for e in audit),
@@ -268,7 +271,8 @@ def aggregate_qa(rows: Sequence[dict[str, Any]], arm_order: Sequence[str] = ()) 
     fails = report.failed_items(rows)
     out: dict[str, Any] = {"arms": {}, "paired": {}, "arm_order": order, "categories": categories,
                            "questions": len({q["qid"] for q in qrows}), "units": len({q["unit"] for q in qrows}),
-                           "failed_items": len(fails), "failures": fails[:report.MAX_LISTED_FAILURES]}
+                           "failed_items": len(fails), "failures": fails[:report.MAX_LISTED_FAILURES],
+                           "classifier_failures": sum(r["item"].get("classifier_failures", 0) for r in rows if r.get("item"))}
     for arm in order:
         mine = [q for q in qrows if q["arm_label"] == arm]
         items = [r for r in rows if r["arm_label"] == arm]
@@ -279,6 +283,7 @@ def aggregate_qa(rows: Sequence[dict[str, Any]], arm_order: Sequence[str] = ()) 
             "metrics": {m: stats.bootstrap_mean([q["metrics"][m] for q in mine], clusters=[q["unit"] for q in mine]) for m in QA_METRICS},
             "by_category": {},
             "item_metrics": {k: stats.bootstrap_mean([r["item"][k] for r in items if r.get("item")]) for k in ITEM_METRICS},
+            "classifier": report.classifier_summary([r.get("item") or {} for r in items if not r.get("error")]),
         }
         for cat in categories:
             sub = [q for q in mine if q["category"] == cat]
@@ -371,6 +376,7 @@ def render_qa_report(summary: dict[str, Any], run: dict[str, Any]) -> str:
     for arm in arms:
         im = summary["arms"][arm]["item_metrics"]
         out.append(f"| {arm} | " + " | ".join(report._f(im[k]["mean"], False) if im[k]["n"] else "-" for k in ITEM_METRICS) + " |")
+    out += report.classifier_section(summary, arms)
     out += report.failed_section(summary)
     return "\n".join(out) + "\n"
 

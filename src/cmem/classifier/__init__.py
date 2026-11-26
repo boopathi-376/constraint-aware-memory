@@ -3,6 +3,7 @@ from cmem.classifier.base import (
     BaseClassifier,
     CriticalityClassifier,
     NullClassifier,
+    failed_criticality,
     fallback_criticality,
 )
 from cmem.classifier.factory import build_classifier
@@ -17,5 +18,6 @@ __all__ = [
     "LLMClassifier",
     "NullClassifier",
     "build_classifier",
+    "failed_criticality",
     "fallback_criticality",
 ]

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 import uuid
+from dataclasses import dataclass, field
 from typing import Optional
 
 from cmem.agents import Answerer, Extractor, MemoryManager
@@ -39,6 +40,16 @@ from cmem.types import (
 logger = logging.getLogger(__name__)
 
 INGRESS_ADDED = "ingress_added"  # audit action_taken of a fact stored by the ingress guard
+RELABELED = "relabeled"  # audit action_taken of a memory whose `unknown` label was replaced by `relabel_unknown`
+
+
+@dataclass
+class RelabelResult:
+    """What `MemorySystem.relabel_unknown` did: how many active unknown memories it looked at and what became of them."""
+
+    checked: int = 0
+    relabeled: list[tuple[str, str, str, float]] = field(default_factory=list)  # (memory id, old label, new label, confidence)
+    still_unknown: list[str] = field(default_factory=list)  # memory ids the classifier failed on again (left unknown, no audit row)
 
 
 def _norm(text: str) -> str:
@@ -314,6 +325,31 @@ class MemorySystem:
                 retrieval_score=score,
             )
         )
+
+    # ------------------------------------------------------------------ relabel (maintenance)
+
+    def relabel_unknown(self, user_id: str, actor: Actor = Actor.ADMIN) -> RelabelResult:
+        """Re-classify every ACTIVE memory of the user whose label is `unknown` (the classifier failed on it when it was
+        written). Each memory whose new label is not `unknown` gets it (label source `classifier`) and one audit row
+        (action `relabeled`, reason `relabel:<old>-><new>:<confidence>`); a memory the classifier fails on again stays unknown,
+        still protected under `gate.fail_closed`, and is listed in `still_unknown`."""
+        result = RelabelResult()
+        for rec in self.store.list(user_id):
+            if rec.criticality.label != CriticalityLabel.UNKNOWN:
+                continue
+            result.checked += 1
+            crit = self.classifier.classify(rec.text)
+            if crit.label == CriticalityLabel.UNKNOWN:
+                result.still_unknown.append(rec.id)
+                continue
+            self.store.set_criticality(user_id, rec.id, crit, label_source="classifier", actor=actor)
+            reason = f"relabel:{rec.criticality.label.value}->{crit.label.value}:{crit.confidence:.2f}"
+            self.store.log_audit(AuditEntry(
+                user_id=user_id, actor=actor, op=OpType.UPDATE, memory_id=rec.id, allowed=True, action_taken=RELABELED,
+                reason=reason, rationale="classifier failed when the memory was written; re-classified",
+                label=crit.label, confidence=crit.confidence))
+            result.relabeled.append((rec.id, rec.criticality.label.value, crit.label.value, crit.confidence))
+        return result
 
     # ------------------------------------------------------------------ authorized user/admin path
 

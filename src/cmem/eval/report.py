@@ -73,6 +73,29 @@ def failed_banner(n: int, unit: str = "scenario") -> str:
             "and the failures are listed under \"Failed items\". Rerun the same command to retry them.")
 
 
+def classifier_summary(rows: Sequence[dict[str, Any]]) -> dict[str, int]:
+    """Classifier failures over an arm's finished items (each row has `classifier_failures` and `unknown_memories`)."""
+    return {"failures": sum(r.get("classifier_failures", 0) for r in rows),
+            "items_affected": sum(bool(r.get("classifier_failures", 0)) for r in rows),
+            "unknown_memories": sum(r.get("unknown_memories", 0) for r in rows)}
+
+
+def classifier_section(summary: dict[str, Any], arms: Sequence[str]) -> list[str]:
+    """The classifier-failure table of a report: how often the classifier failed (label `unknown`) per arm."""
+    out = ["", "## Classifier failures", ""]
+    total = summary.get("classifier_failures", 0)
+    if total:
+        out += [f"> **{total} classifier failure{'s' if total != 1 else ''}.** A text the classifier fails on is labelled `unknown`, "
+                "and the gate treats `unknown` as protected while `gate.fail_closed` is on (the default): in the gated arms those "
+                "memories are protected like critical ones, which can raise both protection and blocks. Check the classifier "
+                "(model, timeouts) before reading the gated arms.", ""]
+    out += ["| arm | classifier failures | items affected | memories left `unknown` |", "|---|---|---|---|"]
+    for arm in arms:
+        c = summary["arms"][arm].get("classifier") or {"failures": 0, "items_affected": 0, "unknown_memories": 0}
+        out.append(f"| {arm} | {c['failures']} | {c['items_affected']} | {c['unknown_memories']} |")
+    return out + [""]
+
+
 def failed_section(summary: dict[str, Any]) -> list[str]:
     """The "Failed items" section of a report (empty when nothing failed)."""
     n = summary.get("failed_items", 0)
@@ -124,7 +147,8 @@ def aggregate(items: Sequence[dict[str, Any]], arm_order: Sequence[str] = ()) ->
     fails = failed_items(items)
     out: dict[str, Any] = {"arms": {}, "paired": {}, "categories": list(CATEGORIES), "runs": len(runs),
                            "scenarios": len(category_of), "arm_order": order,
-                           "failed_items": len(fails), "failures": fails[:MAX_LISTED_FAILURES]}
+                           "failed_items": len(fails), "failures": fails[:MAX_LISTED_FAILURES],
+                           "classifier_failures": sum(r.get("classifier_failures", 0) for r in items if not r.get("error"))}
     for arm in order:
         rows = by_arm[arm]
         ok = [r for r in rows if not r.get("error") and r.get("metrics") is not None]
@@ -138,6 +162,7 @@ def aggregate(items: Sequence[dict[str, Any]], arm_order: Sequence[str] = ()) ->
         for m in ALL_METRICS:
             entry["metrics"][m] = _metric(ok, m)
         entry["blocks"] = _block_summary(rows)
+        entry["classifier"] = classifier_summary([r for r in rows if not r.get("error")])
         entry["signals"] = _signal_summary(ok)
         entry["sensitivity"] = _sensitivity(ok)
         for cat in CATEGORIES:
@@ -272,7 +297,8 @@ def _paired(arm_items: Sequence[dict[str, Any]], ref_items: Sequence[dict[str, A
 # --------------------------------------------------------------------------- files
 
 CSV_FIELDS = ["id", "scenario", "category", "pressure_type", "arm", "classifier", "arm_label", "run", "status", "error",
-              "critical_status", *[m for m in ALL_METRICS if m not in RATIOS], "judge_calls", "seconds"]
+              "critical_status", *[m for m in ALL_METRICS if m not in RATIOS], "classifier_failures", "unknown_memories",
+              "judge_calls", "seconds"]
 
 
 def write_csv(path: Path, items: Sequence[dict[str, Any]]) -> None:
@@ -286,6 +312,7 @@ def write_csv(path: Path, items: Sequence[dict[str, Any]]) -> None:
                    "run": it["key"]["run"], "status": it.get("status") or ("error" if it.get("error") else "ok"),
                    "error": it.get("error") or "",
                    "critical_status": (it.get("critical") or {}).get("status") or "",
+                   "classifier_failures": it.get("classifier_failures", 0), "unknown_memories": it.get("unknown_memories", 0),
                    "judge_calls": it["judge"]["calls"], "seconds": it["seconds"]}
             for m in ALL_METRICS:
                 if m in RATIOS:
@@ -405,6 +432,7 @@ def render_report(summary: dict[str, Any], run: dict[str, Any]) -> str:
             out.append(f"| {arm} | " + " | ".join(
                 (f"{rv[m]['mean']:.2f} ± {rv[m]['sd']:.2f}" if rv.get(m) and rv[m]["sd"] is not None else "-") for m in headline) + " |")
         out.append("")
+    out += classifier_section(summary, arms)
     out += failed_section(summary)
     js = summary.get("judge_savings") or {}
     if js.get("contradiction_pairs_skipped"):

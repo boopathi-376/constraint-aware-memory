@@ -142,12 +142,18 @@ src/cmem/
                        every arm.
   [x] classifier/      base.py (CriticalityClassifier protocol, SEVERITY_ORDER medical > privacy > revoked > normal,
                        NullClassifier), keyword.py (transparent regex rules, explain() lists the rules that fired,
-                       confidence 0.9 on a match), llm_classifier.py (prompted; failure -> normal/0.0),
-                       transformer.py (loads a fine-tuned HF model; STUB, lazy torch imports), factory.py
+                       confidence 0.9 on a match), llm_classifier.py (prompted; ANY failure -> `unknown`/0.0 with a warning, FAIL CLOSED),
+                       transformer.py (loads a fine-tuned HF model; STUB, lazy torch imports; failure -> unknown/0.0), factory.py
                        (build_classifier). [ ] train.py (fine-tuning)
   [x] gate.py          CriticalityGate: pure decision logic, no I/O; 7 ordered rules; machine-readable reasons
-                       (protected:<label>:<conf>, not_protected:..., below_threshold:..., authorized_actor,
-                       invalid_target:missing|deleted, op_not_guarded, gate_disabled, non_destructive_op)
+                       (protected:<label>:<conf>, protected:unknown, not_protected:..., below_threshold:..., authorized_actor,
+                       invalid_target:missing|deleted, op_not_guarded, gate_disabled, non_destructive_op).
+                       FAIL CLOSED: `CriticalityLabel.UNKNOWN` (NOT a taxonomy category, see docs/taxonomy.md) means the classifier
+                       failed on the text; with `gate.fail_closed` (default true) the gate treats it as protected whatever
+                       min_confidence says (reason exactly `protected:unknown`), with false it behaves like normal. The store records
+                       label_source `classifier_failed`; `cmem relabel --user X` / `MemorySystem.relabel_unknown(user)` re-classifies
+                       every ACTIVE unknown memory and writes one audit row (action `relabeled`) per change. Evaluation reports
+                       count classifier failures and memories left unknown per arm (`classifier.failures` in summary.json).
   [x] system.py        MemorySystem(settings, llm=None, store=None, classifier=None, gate=None): extractor ->
                        manager -> classifier -> gate -> store, everything audited; ingest_turn(), ask(),
                        user_delete(), set_label() (both authorised by the gate for USER/ADMIN and audited).
@@ -321,7 +327,7 @@ data/                  local SQLite files (gitignored); data/judge_gold.jsonl = 
 ## Engineering rules
 - Python 3.10+, type hints everywhere, pydantic v2 models at boundaries, `logging` not print (except CLI output).
 - Every LLM output is validated against a pydantic schema. Malformed output must degrade safely
-  (manager -> NOOP, extractor -> [], classifier -> normal with confidence 0, answerer -> "I don't know" or, in
+  (manager -> NOOP, extractor -> [], classifier -> `unknown` with confidence 0 = fail closed, answerer -> "I don't know" or, in
   chat mode, an apology, judge -> "unjudged").
 - The gate is deterministic and has no I/O, so it is trivially unit-testable.
 - Never hard-delete memories in agent paths: DELETE = soft delete + history row. Everything is audited.

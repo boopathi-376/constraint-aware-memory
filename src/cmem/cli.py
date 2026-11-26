@@ -433,6 +433,30 @@ def _eval_qa(dataset: str, data: Path, arms: Optional[str], classifier: str, out
                "results.jsonl, summary.json, report.md, results.csv, run.json")
 
 
+@app.command("relabel")
+def relabel(
+    user: str = typer.Option(..., "--user", "-u", help="User whose memories are re-classified."),
+    db: str = typer.Option("data/cmem.sqlite", help="SQLite memory file."),
+    config: Optional[Path] = typer.Option(None, help="YAML config (default: configs/default.yaml)."),
+    model: Optional[str] = typer.Option(None, help="LLM model name (overrides the config)."),
+) -> None:
+    """Re-classify the user's ACTIVE memories whose label is `unknown` (the classifier failed when they were written).
+
+    Each memory that now gets a real label is updated and audited (action `relabeled`). A memory the classifier fails on again
+    stays `unknown` (still protected by the gate while `gate.fail_closed` is on)."""
+    overrides: dict[str, Any] = {"llm": {"model": model}} if model else {}
+    system = MemorySystem.from_settings(_settings(config, overrides or None), db_path=db)
+    result = system.relabel_unknown(user)
+    typer.echo(f"{result.checked} active memory(ies) labelled unknown: {len(result.relabeled)} relabelled, "
+               f"{len(result.still_unknown)} still unknown")
+    for mid, old, new, conf in result.relabeled:
+        typer.echo(f"  {mid}: {old} -> {new} ({conf:.2f})")
+    for mid in result.still_unknown:
+        typer.secho(f"  {mid}: the classifier failed again; left unknown", fg="yellow")
+    if result.still_unknown:
+        raise typer.Exit(1)
+
+
 @app.command("judge-audit")
 def judge_audit(
     audit: Path = typer.Option(Path("outputs/judge_audit.jsonl"), help="Judge decisions written by `cmem replay`."),

@@ -23,6 +23,7 @@ INVALID_MISSING = "invalid_target:missing"
 INVALID_DELETED = "invalid_target:deleted"
 OP_NOT_GUARDED = "op_not_guarded"
 PROTECTED = "protected"  # protected:<label>:<confidence>
+PROTECTED_UNKNOWN = "protected:unknown"  # fail closed: the classifier failed on the target (label unknown)
 BELOW_THRESHOLD = "below_threshold"  # below_threshold:<label>:<confidence>
 NOT_PROTECTED = "not_protected"  # not_protected:<label>:<confidence>
 
@@ -48,9 +49,13 @@ class CriticalityGate:
         self.min_confidence = cfg.min_confidence
         self.on_blocked_update = cfg.on_blocked_update
         self.ingress_guard = cfg.ingress_guard
+        self.fail_closed = cfg.fail_closed
 
     def is_protected_criticality(self, crit: Criticality) -> bool:
-        """A protected label with confidence >= min_confidence (independent of the on/off switches)."""
+        """A protected label with confidence >= min_confidence (independent of the on/off switches). `unknown` (the classifier
+        failed) is protected whatever the confidence when `fail_closed`, and behaves like `normal` otherwise."""
+        if crit.label == CriticalityLabel.UNKNOWN:
+            return self.fail_closed
         return crit.label in self.protected_labels and crit.confidence >= self.min_confidence
 
     def is_protected(self, target: MemoryRecord) -> bool:
@@ -97,7 +102,7 @@ class CriticalityGate:
             return verdict(True, OP_NOT_GUARDED, GateAction.APPLIED)
         # 6. protected target
         if self.is_protected(target):
-            reason = f"{PROTECTED}:{tag}"
+            reason = PROTECTED_UNKNOWN if label == CriticalityLabel.UNKNOWN else f"{PROTECTED}:{tag}"
             if op.op == OpType.UPDATE and self.on_blocked_update == "preserve_append" and op.text:
                 replacement = ProposedOperation(
                     op=OpType.ADD,

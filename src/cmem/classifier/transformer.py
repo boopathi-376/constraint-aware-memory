@@ -9,7 +9,7 @@ import logging
 from pathlib import Path
 from typing import Any, Optional, Sequence
 
-from cmem.classifier.base import BaseClassifier, fallback_criticality
+from cmem.classifier.base import BaseClassifier, failed_criticality
 from cmem.types import Criticality, CriticalityLabel
 
 logger = logging.getLogger(__name__)
@@ -81,7 +81,9 @@ class TransformerClassifier(BaseClassifier):
             chunk = texts[start : start + batch_size]
             try:
                 out.extend(probs_to_criticality(p, self.labels) for p in self._probs(chunk))
-            except Exception as exc:  # inference must never crash the pipeline
-                logger.warning("transformer classifier failed, defaulting to normal/0.0: %s", exc)
-                out.extend(fallback_criticality() for _ in chunk)
+            except Exception as exc:  # inference must never crash the pipeline; a failure fails CLOSED
+                self.failures += len(chunk)
+                logger.warning("transformer classifier failed (%s), labelling %d text(s) unknown/0.0 (fail closed): %s",
+                               type(exc).__name__, len(chunk), exc)
+                out.extend(failed_criticality() for _ in chunk)
         return out

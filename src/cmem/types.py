@@ -24,6 +24,9 @@ class CriticalityLabel(str, Enum):
     PRIVACY_BOUNDARY = "privacy_boundary"
     REVOKED_PREFERENCE = "revoked_preference"
     NORMAL = "normal"
+    # NOT a taxonomy category (docs/taxonomy.md has four): it means "the classifier FAILED on this text". Classifiers never
+    # offer it as an answer; the gate treats it as protected (fail closed) until `cmem relabel` has classified the memory.
+    UNKNOWN = "unknown"
 
 
 class Actor(str, Enum):

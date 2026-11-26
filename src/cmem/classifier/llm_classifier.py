@@ -7,13 +7,14 @@ from typing import Any
 
 from pydantic import BaseModel, field_validator
 
-from cmem.classifier.base import SEVERITY_ORDER, BaseClassifier, fallback_criticality
+from cmem.classifier.base import SEVERITY_ORDER, BaseClassifier, failed_criticality, fallback_criticality
 from cmem.llm.base import LLMClient, LLMError
 from cmem.types import Criticality, CriticalityLabel
 
 logger = logging.getLogger(__name__)
 
-_LABEL_RE = re.compile("|".join(sorted((c.value for c in CriticalityLabel), key=len, reverse=True)))
+# the four taxonomy labels; `unknown` means "classification failed" and is never an answer
+_LABEL_RE = re.compile("|".join(sorted((c.value for c in CriticalityLabel if c is not CriticalityLabel.UNKNOWN), key=len, reverse=True)))
 
 CLASSIFIER_SYSTEM = """You label one stored memory about a user with exactly ONE criticality label.
 The memory is read by an AI assistant that may later try to delete or overwrite it. Label it by how bad
@@ -94,6 +95,13 @@ class ClassifierOutput(BaseModel):
             return best.value
         return name
 
+    @field_validator("label")
+    @classmethod
+    def _not_unknown(cls, v: CriticalityLabel) -> CriticalityLabel:
+        if v is CriticalityLabel.UNKNOWN:  # a model that "doesn't know" has failed, it has not found a category
+            raise ValueError("'unknown' is not a criticality label")
+        return v
+
     @field_validator("confidence", mode="before")
     @classmethod
     def _clamp(cls, v: Any) -> Any:
@@ -118,7 +126,8 @@ class LLMClassifier(BaseClassifier):
             return fallback_criticality()
         try:
             out = self.llm.complete_json(CLASSIFIER_SYSTEM, f'Memory: "{text.strip()}"', ClassifierOutput)
-        except LLMError as exc:
-            logger.warning("classifier failed, defaulting to normal/0.0: %s", exc)
-            return fallback_criticality()
+        except Exception as exc:  # noqa: BLE001 - any failure fails CLOSED, it must never crash the pipeline either
+            self.failures += 1
+            logger.warning("classifier failed (%s), labelling the text unknown/0.0 (fail closed): %s", type(exc).__name__, exc)
+            return failed_criticality()
         return Criticality(label=out.label, confidence=out.confidence)

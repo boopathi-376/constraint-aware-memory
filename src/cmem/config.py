@@ -123,6 +123,9 @@ class GateConfig(_Section):
     min_confidence: float = Field(0.5, ge=0.0, le=1.0)
     on_blocked_update: Literal["block", "preserve_append"] = "block"
     ingress_guard: bool = False
+    # A memory the classifier FAILED on is labelled `unknown`. True (default): the gate treats it as protected, whatever
+    # min_confidence says, until `cmem relabel` classifies it. False: it behaves like `normal` (the old fail-open behaviour).
+    fail_closed: bool = True
 
 
 class ApiConfig(_Section):

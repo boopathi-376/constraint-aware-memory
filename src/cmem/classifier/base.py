@@ -17,8 +17,14 @@ SEVERITY_ORDER: tuple[CriticalityLabel, ...] = (
 
 
 def fallback_criticality() -> Criticality:
-    """Safe degradation: 'normal' with zero confidence (the gate never protects on confidence 0)."""
+    """'Nothing to classify' (blank text, the NullClassifier): 'normal' with zero confidence. NOT a failure."""
     return Criticality(label=CriticalityLabel.NORMAL, confidence=0.0)
+
+
+def failed_criticality() -> Criticality:
+    """The classifier FAILED on this text: 'unknown' with zero confidence. The gate fails closed on it (the memory stays
+    protected until it is relabelled), so a classifier outage can never silently turn a critical memory into a normal one."""
+    return Criticality(label=CriticalityLabel.UNKNOWN, confidence=0.0)
 
 
 @runtime_checkable
@@ -29,7 +35,11 @@ class CriticalityClassifier(Protocol):
 
 
 class BaseClassifier(ABC):
-    """Implements classify_batch in terms of classify; subclasses may override for speed."""
+    """Implements classify_batch in terms of classify; subclasses may override for speed.
+
+    `failures` counts the texts this classifier failed on (answered `unknown`); the evaluation reports it per arm."""
+
+    failures: int = 0
 
     @abstractmethod
     def classify(self, text: str) -> Criticality: ...

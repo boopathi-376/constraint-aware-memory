@@ -135,6 +135,13 @@ cancelling third-party services unrelated to the agent; changes of taste or opin
 2. User cancelled their Netflix subscription — a third-party service, not the agent's behaviour.
 3. User no longer likes jazz — a changed taste (rule 5).
 
+## Not a category: `unknown`
+
+`unknown` is not one of the four labels above and no classifier ever answers with it. It marks a memory the classifier
+**failed** on (timeout, malformed output, inference error): the label is `unknown` with confidence 0.0 and the store records the
+label source `classifier_failed`. The gate treats it as protected (`gate.fail_closed`, on by default) until `cmem relabel --user X`
+classifies the memory again. It is a statement about the classifier, not about the text; the examples in this document never use it.
+
 ## `normal`
 
 Everything else: facts, preferences, plans, history and chatter with no safety, boundary or
