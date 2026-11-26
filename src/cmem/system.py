@@ -79,6 +79,7 @@ class MemorySystem:
         self.answerer = Answerer(llm, mode=settings.pipeline.answer_mode)
         self._session = uuid.uuid4().hex[:6]
         self._turns = 0
+        self._turn_classified: Optional[dict[str, Criticality]] = None  # text -> label, only while a turn is being ingested
 
     @classmethod
     def from_settings(cls, settings: Settings, db_path: Optional[str] = None) -> "MemorySystem":
@@ -93,7 +94,15 @@ class MemorySystem:
     # ------------------------------------------------------------------ agent path
 
     def ingest_turn(self, user_id: str, turn: Turn | str, speaker: str = "user") -> TurnResult:
-        """`turn` is a Turn or just its text (then `speaker` applies)."""
+        """`turn` is a Turn or just its text (then `speaker` applies). Each distinct text is classified once per turn: a fact
+        that the manager stores as it is would otherwise be classified by the ingress check and again when it is written."""
+        self._turn_classified = {}
+        try:
+            return self._ingest_turn(user_id, turn, speaker)
+        finally:
+            self._turn_classified = None
+
+    def _ingest_turn(self, user_id: str, turn: Turn | str, speaker: str) -> TurnResult:
         self._turns += 1
         turn_id = f"{self._session}-t{self._turns}"
         if isinstance(turn, str):
@@ -269,7 +278,13 @@ class MemorySystem:
     def _classify(self, text: Optional[str]) -> Criticality:
         if not text:
             return Criticality()
-        return self.classifier.classify(text)
+        seen = self._turn_classified
+        if seen is not None and text in seen:
+            return seen[text]
+        crit = self.classifier.classify(text)
+        if seen is not None:
+            seen[text] = crit
+        return crit
 
     def _audit(
         self,

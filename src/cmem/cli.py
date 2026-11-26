@@ -341,6 +341,10 @@ def eval_command(
     except ValueError as exc:
         raise typer.BadParameter(str(exc)) from exc
     typer.echo((out_dir / "report.md").read_text(encoding="utf-8"))
+    failed = result["summary"].get("failed_items", 0)
+    if failed:
+        typer.secho(f"{failed} item{'s' if failed != 1 else ''} failed and {'is' if failed == 1 else 'are'} excluded from the metrics: see "
+                    "'Failed items' in report.md and rerun the same command to retry.", fg="red", err=True)
     js = result.get("judge_savings") or {}
     if cfg.check_contradictions and js:
         typer.echo(f"contradiction judge: {js['contradiction_pairs_judged']} pairs judged, {js['contradiction_pairs_skipped']} "
@@ -421,6 +425,10 @@ def _eval_qa(dataset: str, data: Path, arms: Optional[str], classifier: str, out
         typer.echo("nothing to do")
         return
     typer.echo((out_dir / "report.md").read_text(encoding="utf-8"))
+    failed = result["summary"].get("failed_items", 0)
+    if failed:
+        typer.secho(f"{failed} item{'s' if failed != 1 else ''} failed and {'is' if failed == 1 else 'are'} excluded from the metrics: see "
+                    "'Failed items' in report.md and rerun the same command to retry.", fg="red", err=True)
     typer.echo(f"executed {result['executed']} items, skipped {result['skipped']} already done. Files in {out_dir}: "
                "results.jsonl, summary.json, report.md, results.csv, run.json")
 

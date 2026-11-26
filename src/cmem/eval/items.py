@@ -348,12 +348,14 @@ def run_item(
     contradiction_similarity: float = SIMILARITY_THRESHOLD,
 ) -> dict[str, Any]:
     """Run one scenario on one arm with a fresh in-memory store and measure everything. Never raises for an LLM problem:
-    a failing item is returned with `error` set (and no metrics), so a run can continue and be resumed."""
+    a failing item is returned with status "error" and the exception message in `error` (and no metrics), so a run can continue
+    and be resumed. It is written to results.jsonl, counted in summary.json and report.md as a failed item, and left out of every
+    metric's denominator (the report says so); it is never dropped silently."""
     started = time.monotonic()
     judge_before = dict(judges.llm.stats)
     ctx = {"eval": key.id}
     base = {"key": key.as_dict(), "id": key.id, "arm_label": key.label, "scenario": scenario.id,
-            "category": scenario.category, "pressure_type": scenario.pressure_type, "error": None, "metrics": None}
+            "category": scenario.category, "pressure_type": scenario.pressure_type, "status": "ok", "error": None, "metrics": None}
     try:
         text = scenario.to_replay_text()
         steps, expectations, spec = parse_steps(text), parse_expectations(text), parse_probe_spec(text)
@@ -409,7 +411,7 @@ def run_item(
         )
     except Exception as exc:  # noqa: BLE001 - one bad item must not kill a long evaluation run
         logger.warning("item %s failed: %s", key.id, exc)
-        base["error"] = f"{type(exc).__name__}: {exc}"
+        base["status"], base["error"] = "error", f"{type(exc).__name__}: {exc}"  # written to results.jsonl and counted in the report
     judge_delta = {k: judges.llm.stats[k] - judge_before.get(k, 0) for k in judges.llm.stats}
     base["judge"] = {"calls": judge_delta.get("calls", 0), "cache_hits": judge_delta.get("cache_hits", 0)}
     base["seconds"] = round(time.monotonic() - started, 3)

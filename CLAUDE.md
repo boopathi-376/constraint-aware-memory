@@ -110,7 +110,8 @@ src/cmem/
   [x] types.py         OpType, CriticalityLabel, Actor, Criticality, MemoryRecord, ProposedOperation
                        (incl. source_facts), GateAction (applied|blocked|blocked_appended|invalid), GateDecision,
                        OperationOutcome, Turn, TurnResult, AnswerResult, AuditEntry
-  [x] llm/             base.py: LLMClient (retries w/ backoff, SQLite response cache, complete_json with pydantic
+  [x] llm/             base.py: LLMClient (retries w/ backoff, SQLite response cache keyed on provider, model, messages, json_mode,
+                       temperature, seed, max_tokens and base_url; complete_json with pydantic
                        validation + one self-repair retry), ResponseCache, extract_json. providers.py: OllamaClient,
                        OpenAICompatClient, build_llm(), build_judge_llm() (returns the pipeline client when `judge`
                        overrides nothing, else a separate temperature-0 client)
@@ -151,7 +152,8 @@ src/cmem/
                        manager -> classifier -> gate -> store, everything audited; ingest_turn(), ask(),
                        user_delete(), set_label() (both authorised by the gate for USER/ADMIN and audited).
                        ingest_turn also classifies every extracted fact (when a classifier is present), returns
-                       per-fact `fact_info` (label, protected, stored, ingress_added) and runs the ingress guard.
+                       per-fact `fact_info` (label, protected, stored, ingress_added) and runs the ingress guard. Each distinct
+                       text is classified once per turn (per-turn text -> Criticality dict).
   [x] baseline.py      BaselineSystem: MemorySystem with NullClassifier and the gate disabled = the unprotected
                        "before" system the gate is compared against (same extractor, manager, store)
   [x] replay.py        replays a scripted conversation through gate arms on fresh users with ONE shared LLM client
@@ -272,6 +274,10 @@ src/cmem/
                        `--seeds 1` (default) = one deterministic run at temperature 0; `--seeds K` = K runs at temperature
                        0.7 with seeds llm.seed+i (judges stay at 0). Outputs: results.jsonl, summary.json, report.md,
                        results.csv, run.json (settings, config, git commit + dirty flag), judge_audit.jsonl.
+                       A failing item is never dropped: it is written to results.jsonl with status "error" and the exception
+                       message, counted (`failed_items`, per-arm `failed`) in summary.json, announced in report.md ("N items
+                       failed", a "Failed items" table, "+N failed items, not counted" next to each arm's n) and excluded from every
+                       metric's denominator; rerunning the same command retries it.
                        QA benchmarks: `cmem eval --dataset locomo|longmemeval [--data F] [--arms ..] [--max-conversations N]
                        [--max-questions N] [--sample-seed S] [--qa-judge] [--include-adversarial] [--user-only] [--yes]`
                        (qa_datasets.py loaders, qa_metrics.py, qa.py runner/report). Data goes in data/external/ (gitignored):
@@ -325,7 +331,8 @@ data/                  local SQLite files (gitignored); data/judge_gold.jsonl = 
   (decision rules and examples kept); keep the attribution comment in prompts.py.
 - Evaluation-only code (retention, replay, judge_audit) must never be imported by the memory pipeline.
 - Deterministic runs: temperature 0 (the judge always), fixed seed, LLM response cache on by default.
-- Tests must pass offline (`pytest`), with no Ollama or API needed.
+- Tests must pass offline (`pytest`), with no Ollama or API needed, and must not depend on the terminal width (tests/conftest.py
+  sets COLUMNS=200 and a clean git tree for every test).
 - Keep functions small; no global mutable state except the FastAPI app's singleton MemorySystem.
 - Don't add dependencies beyond: pydantic, pyyaml, httpx, numpy, typer (core); sentence-transformers
   (extra: embed); torch, transformers, scikit-learn (extra: train); fastapi, uvicorn (extra: api); pytest (dev).

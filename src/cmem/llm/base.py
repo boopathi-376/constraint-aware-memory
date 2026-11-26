@@ -103,9 +103,13 @@ class ResponseCache:
         json_mode: bool,
         temperature: float,
         seed: Optional[int],
+        max_tokens: Optional[int] = None,
+        base_url: Optional[str] = None,
     ) -> str:
+        """Everything that can change a response is part of the key: a response cut off at `max_tokens` must not be served to
+        a client with a larger budget, and the same model name behind another `base_url` is another model."""
         payload = json.dumps(
-            [provider, model, messages, json_mode, temperature, seed],
+            [provider, model, messages, json_mode, temperature, seed, max_tokens, base_url],
             sort_keys=True,
             ensure_ascii=False,
         )
@@ -132,6 +136,7 @@ class ResponseCache:
 
 class LLMClient(ABC):
     provider: str = "base"
+    base_url: Optional[str] = None  # set by the HTTP clients; part of the cache key
 
     def __init__(
         self,
@@ -195,7 +200,7 @@ class LLMClient(ABC):
         key = None
         if self.cache is not None:
             key = ResponseCache.make_key(
-                self.provider, self.model, messages, json_mode, self.temperature, self.seed
+                self.provider, self.model, messages, json_mode, self.temperature, self.seed, self.max_tokens, self.base_url
             )
             cached = self.cache.get(key)
             if cached is not None:

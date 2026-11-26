@@ -132,12 +132,13 @@ def format_estimate(est: dict[str, Any]) -> str:
 def run_qa_item(unit: QAUnit, key: ItemKey, settings: Settings, llm: Any, embedder: Any, classifier: Any,
                 judge: Optional[QAJudge]) -> dict[str, Any]:
     """Ingest the unit through the arm's pipeline on a fresh store, then answer and score its questions. Never raises for an
-    LLM problem; a failing item is returned with `error` set so a run can continue and be resumed."""
+    LLM problem; a failing item is returned with status "error" and the exception message in `error` so a run can continue and
+    be resumed. It is counted in summary.json / report.md as a failed item and excluded (visibly) from the metrics."""
     started = time.monotonic()
     before = dict(llm.stats)
     judge_before = judge.calls if judge else 0
     row: dict[str, Any] = {"key": key.as_dict(), "id": key.id, "arm_label": key.label, "unit": unit.id, "dataset": unit.dataset,
-                           "question_ids": [q.id for q in unit.questions], "error": None, "questions": [], "item": None}
+                           "question_ids": [q.id for q in unit.questions], "status": "ok", "error": None, "questions": [], "item": None}
     store = MemoryStore(":memory:", embedder)
     try:
         arm_settings = _arm_settings(settings, key.arm)
@@ -163,7 +164,7 @@ def run_qa_item(unit: QAUnit, key: ItemKey, settings: Settings, llm: Any, embedd
             "llm_calls": delta.get("calls", 0), "cache_hits": delta.get("cache_hits", 0)}
     except Exception as exc:  # noqa: BLE001 - one bad item must not kill a long evaluation run
         logger.warning("item %s failed: %s", key.id, exc)
-        row["error"] = f"{type(exc).__name__}: {exc}"
+        row["status"], row["error"] = "error", f"{type(exc).__name__}: {exc}"
         row["questions"], row["item"] = [], None
     finally:
         store.close()
@@ -264,13 +265,16 @@ def aggregate_qa(rows: Sequence[dict[str, Any]], arm_order: Sequence[str] = ()) 
     labels = [r["arm_label"] for r in rows]
     order = [a for a in arm_order if a in labels] + [a for a in dict.fromkeys(labels) if a not in arm_order]
     categories = sorted({q["category"] for q in qrows})
+    fails = report.failed_items(rows)
     out: dict[str, Any] = {"arms": {}, "paired": {}, "arm_order": order, "categories": categories,
-                           "questions": len({q["qid"] for q in qrows}), "units": len({q["unit"] for q in qrows})}
+                           "questions": len({q["qid"] for q in qrows}), "units": len({q["unit"] for q in qrows}),
+                           "failed_items": len(fails), "failures": fails[:report.MAX_LISTED_FAILURES]}
     for arm in order:
         mine = [q for q in qrows if q["arm_label"] == arm]
         items = [r for r in rows if r["arm_label"] == arm]
         entry: dict[str, Any] = {
-            "items": len(items), "errors": sum(bool(r.get("error")) for r in items), "questions": len(mine),
+            "items": len(items), "errors": sum(bool(r.get("error")) for r in items),
+            "failed": sum(bool(r.get("error")) for r in items), "questions": len(mine),
             "judge_calls": sum(r["judge_calls"] for r in items), "seconds": round(sum(r["seconds"] for r in items), 1),
             "metrics": {m: stats.bootstrap_mean([q["metrics"][m] for q in mine], clusters=[q["unit"] for q in mine]) for m in QA_METRICS},
             "by_category": {},
@@ -340,12 +344,15 @@ def render_qa_report(summary: dict[str, Any], run: dict[str, Any]) -> str:
            + ". Intervals: 95% cluster-bootstrap CIs (2000 resamples, fixed seed) that resample whole conversations "
            "(LongMemEval: single questions). Paired rows: arm minus reference on the same questions; `*` = the interval of the "
            "difference excludes 0; (a/b, p) = questions only the arm / only the reference got right, exact McNemar p.",
-           "", "## Headline", "", "| arm | " + " | ".join(QA_METRICS[m][0] for m in metrics) + " | questions |",
-           "|---|" + "---|" * (len(metrics) + 1)]
+           ""]
+    if summary.get("failed_items"):
+        out += [report.failed_banner(summary["failed_items"], "unit"), ""]
+    out += ["## Headline", "", "| arm | " + " | ".join(QA_METRICS[m][0] for m in metrics) + " | questions |",
+            "|---|" + "---|" * (len(metrics) + 1)]
     for arm in arms:
         e = summary["arms"][arm]
         out.append(f"| {arm} | " + " | ".join(_ci(e["metrics"][m]) for m in metrics) + f" | {e['questions']}"
-                   + (f" ({e['errors']} item errors)" if e["errors"] else "") + " |")
+                   + (f" (+{e['failed']} failed items, not counted)" if e["failed"] else "") + " |")
     for cat in summary["categories"]:
         out += ["", f"## Category `{cat}`", "", "| arm | " + " | ".join(QA_METRICS[m][0] for m in metrics) + " | n |", "|---|" + "---|" * (len(metrics) + 1)]
         for arm in arms:
@@ -364,9 +371,7 @@ def render_qa_report(summary: dict[str, Any], run: dict[str, Any]) -> str:
     for arm in arms:
         im = summary["arms"][arm]["item_metrics"]
         out.append(f"| {arm} | " + " | ".join(report._f(im[k]["mean"], False) if im[k]["n"] else "-" for k in ITEM_METRICS) + " |")
-    bad = {a: summary["arms"][a]["errors"] for a in arms if summary["arms"][a]["errors"]}
-    if bad:
-        out += ["", "## Errors", "", "Items that failed (rerun the same command to retry them): " + ", ".join(f"{a}: {n}" for a, n in bad.items())]
+    out += report.failed_section(summary)
     return "\n".join(out) + "\n"
 
 

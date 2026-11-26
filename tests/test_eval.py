@@ -304,7 +304,7 @@ def test_a_failing_item_is_recorded_not_raised_and_retried_on_resume(tmp_path, m
     bad = row(rows, "ctl_x", "never_delete")
     assert bad["error"].startswith("RuntimeError: boom") and bad["metrics"] is None
     assert out["summary"]["arms"]["never_delete"]["errors"] == 1 and out["summary"]["arms"]["never_delete"]["scenarios"] == 0
-    assert "## Errors" in (tmp_path / "report.md").read_text(encoding="utf-8")
+    assert "## Failed items" in (tmp_path / "report.md").read_text(encoding="utf-8")
     out2, rows2, _ = run_small(tmp_path, arms=["off", "never_delete"], scenarios=[control_city()])  # resume: only the failed one reruns
     assert (out2["executed"], out2["skipped"]) == (1, 1)
     assert row(rows2, "ctl_x", "never_delete")["error"] is None

@@ -491,7 +491,7 @@ def test_a_failing_item_is_recorded_and_retried(tmp_path, locomo_file, monkeypat
     monkeypatch.setattr(qa, "MemorySystem", Flaky)
     out, _ = run_qa(tmp_path, units, arms=["off"])
     assert out["summary"]["arms"]["off"]["errors"] == 1 and out["summary"]["arms"]["off"]["questions"] == 2
-    assert "## Errors" in (tmp_path / "report.md").read_text(encoding="utf-8")
+    assert "## Failed items" in (tmp_path / "report.md").read_text(encoding="utf-8")
     out2, _ = run_qa(tmp_path, units, arms=["off"])
     assert (out2["executed"], out2["skipped"]) == (1, 1) and out2["summary"]["arms"]["off"]["errors"] == 0 and out2["summary"]["questions"] == 6
 

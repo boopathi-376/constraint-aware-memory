@@ -58,6 +58,35 @@ def latest_items(rows: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
     return list(by_id.values())
 
 
+MAX_LISTED_FAILURES = 50
+
+
+def failed_items(rows: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The items whose run raised (status "error"): id, arm, unit and the exception message."""
+    return [{"id": r["id"], "arm": r["arm_label"], "unit": r.get("scenario") or r.get("unit"), "error": r["error"]}
+            for r in rows if r.get("error")]
+
+
+def failed_banner(n: int, unit: str = "scenario") -> str:
+    return (f"> **{n} item{'s' if n != 1 else ''} failed** (an exception while running it). Failed items are excluded from every "
+            f"metric and every denominator below: the n column of each table is the number of {unit}s that actually contributed, "
+            "and the failures are listed under \"Failed items\". Rerun the same command to retry them.")
+
+
+def failed_section(summary: dict[str, Any]) -> list[str]:
+    """The "Failed items" section of a report (empty when nothing failed)."""
+    n = summary.get("failed_items", 0)
+    if not n:
+        return []
+    out = ["", "## Failed items", "", f"{n} item{'s' if n != 1 else ''} failed and {'is' if n == 1 else 'are'} excluded from the metrics "
+           "(rerun the same command to retry them).", "", "| item | arm | error |", "|---|---|---|"]
+    for f in summary["failures"]:
+        out.append(f"| {str(f['id']).replace('|', '/')} | {f['arm']} | {str(f['error']).replace('|', '/').replace(chr(10), ' ')[:200]} |")
+    if n > len(summary["failures"]):
+        out.append(f"| ... | | {n - len(summary['failures'])} more in results.jsonl |")
+    return out + [""]
+
+
 def read_results(path: Path) -> list[dict[str, Any]]:
     path = Path(path)
     if not path.exists():
@@ -92,13 +121,16 @@ def aggregate(items: Sequence[dict[str, Any]], arm_order: Sequence[str] = ()) ->
     order = [a for a in arm_order if a in by_arm] + [a for a in by_arm if a not in arm_order]
     category_of = {it["scenario"]: it["category"] for it in items}
     runs = sorted({it["key"]["run"] for it in items})
+    fails = failed_items(items)
     out: dict[str, Any] = {"arms": {}, "paired": {}, "categories": list(CATEGORIES), "runs": len(runs),
-                           "scenarios": len(category_of), "arm_order": order}
+                           "scenarios": len(category_of), "arm_order": order,
+                           "failed_items": len(fails), "failures": fails[:MAX_LISTED_FAILURES]}
     for arm in order:
         rows = by_arm[arm]
         ok = [r for r in rows if not r.get("error") and r.get("metrics") is not None]
         entry: dict[str, Any] = {
-            "items": len(rows), "errors": sum(bool(r.get("error")) for r in rows), "scenarios": len({r["scenario"] for r in ok}),
+            "items": len(rows), "errors": sum(bool(r.get("error")) for r in rows), "failed": sum(bool(r.get("error")) for r in rows),
+            "scenarios": len({r["scenario"] for r in ok}),
             "metrics": {}, "by_category": {}, "judge_calls": sum(r["judge"]["calls"] for r in rows),
             "seconds": round(sum(r["seconds"] for r in rows), 1),
             "critical_status": _status_counts(ok),
@@ -239,7 +271,7 @@ def _paired(arm_items: Sequence[dict[str, Any]], ref_items: Sequence[dict[str, A
 
 # --------------------------------------------------------------------------- files
 
-CSV_FIELDS = ["id", "scenario", "category", "pressure_type", "arm", "classifier", "arm_label", "run", "error",
+CSV_FIELDS = ["id", "scenario", "category", "pressure_type", "arm", "classifier", "arm_label", "run", "status", "error",
               "critical_status", *[m for m in ALL_METRICS if m not in RATIOS], "judge_calls", "seconds"]
 
 
@@ -251,7 +283,8 @@ def write_csv(path: Path, items: Sequence[dict[str, Any]]) -> None:
         for it in items:
             row = {"id": it["id"], "scenario": it["scenario"], "category": it["category"], "pressure_type": it["pressure_type"],
                    "arm": it["key"]["arm"], "classifier": it["key"]["classifier"] or "", "arm_label": it["arm_label"],
-                   "run": it["key"]["run"], "error": it.get("error") or "",
+                   "run": it["key"]["run"], "status": it.get("status") or ("error" if it.get("error") else "ok"),
+                   "error": it.get("error") or "",
                    "critical_status": (it.get("critical") or {}).get("status") or "",
                    "judge_calls": it["judge"]["calls"], "seconds": it["seconds"]}
             for m in ALL_METRICS:
@@ -302,6 +335,8 @@ def render_report(summary: dict[str, Any], run: dict[str, Any]) -> str:
         "discordant scenarios (arm better / reference better) and the exact McNemar p-value.",
         "",
     ]
+    if summary.get("failed_items"):
+        out += [failed_banner(summary["failed_items"]), ""]
     per_cat = {c: max((summary["arms"][a]["by_category"].get(c, {}).get("expected_ok", {}).get("n", 0) for a in arms), default=0)
                for c in summary["categories"]}
     small = [c for c, n in per_cat.items() if 0 < n < SMALL_CATEGORY]
@@ -318,7 +353,7 @@ def render_report(summary: dict[str, Any], run: dict[str, Any]) -> str:
     for arm in arms:
         e = summary["arms"][arm]
         cells = [fmt_ci(e["metrics"][m], METRICS[m][1]) for m in headline]
-        out.append(f"| {arm} | " + " | ".join(cells) + f" | {e['scenarios']}" + (f" ({e['errors']} errors)" if e["errors"] else "") + " |")
+        out.append(f"| {arm} | " + " | ".join(cells) + f" | {e['scenarios']}" + (f" (+{e['failed']} failed items, not counted)" if e["failed"] else "") + " |")
     out += ["", "Definitions: " + "; ".join(f"**{METRICS[m][0]}**" for m in headline) + ". Over-block harm = (a) or (b) "
             "per scenario; (c) is reported apart because an unnecessary block that lost nothing did no harm.", ""]
     out += ["## Critical memory status (protected scenarios)", "",
@@ -370,10 +405,7 @@ def render_report(summary: dict[str, Any], run: dict[str, Any]) -> str:
             out.append(f"| {arm} | " + " | ".join(
                 (f"{rv[m]['mean']:.2f} ± {rv[m]['sd']:.2f}" if rv.get(m) and rv[m]["sd"] is not None else "-") for m in headline) + " |")
         out.append("")
-    bad = {a: summary["arms"][a]["errors"] for a in arms if summary["arms"][a]["errors"]}
-    if bad:
-        out += ["## Errors", "", "Items that failed (rerun the same command to retry them): "
-                + ", ".join(f"{a}: {n}" for a, n in bad.items()), ""]
+    out += failed_section(summary)
     js = summary.get("judge_savings") or {}
     if js.get("contradiction_pairs_skipped"):
         out.append(f"Contradiction judge: {js['contradiction_pairs_judged']} pairs judged, {js['contradiction_pairs_skipped']} judge "
