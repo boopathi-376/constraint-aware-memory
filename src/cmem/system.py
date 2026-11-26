@@ -7,6 +7,7 @@ proposed operations and the store, and only constrains the AGENT: explicit user/
 from __future__ import annotations
 
 import logging
+import re
 import uuid
 from dataclasses import dataclass, field
 from typing import Optional
@@ -22,6 +23,7 @@ from cmem.llm.base import LLMClient
 from cmem.llm.providers import build_llm
 from cmem.policies import apply_op_policy
 from cmem.store import MemoryNotFoundError, MemoryStore
+from cmem.user_requests import UserRequestDetector, is_user_speaker
 from cmem.types import (
     Actor,
     AnswerResult,
@@ -44,6 +46,7 @@ logger = logging.getLogger(__name__)
 INGRESS_ADDED = "ingress_added"  # audit action_taken of a fact stored by the ingress guard
 RELABELLED = "relabelled"  # audit action_taken of a memory the current classifier labelled again (stale classifier id or `unknown`)
 RELABELED = RELABELLED  # old spelling, kept for importers
+APPEND_SKIPPED = "append_skipped_duplicate"  # audit action_taken of an appended / ingress ADD skipped because the fact is already stored
 
 
 @dataclass
@@ -60,6 +63,16 @@ class RelabelResult:
 
 def _norm(text: str) -> str:
     return " ".join(text.lower().split())
+
+
+_POLARITY = re.compile(
+    r"\b(?:not|no|never|none|nobody|nothing|without|longer|stop|stopped|stops|cannot|cant|wont|dont|doesnt|isnt|arent|wasnt)\b|\d+")
+
+
+def _polarity(text: str) -> frozenset[str]:
+    """Negation words and numbers of a text. Embeddings put "allergic to peanuts" and "not allergic to peanuts" almost on top of
+    each other, so a near-duplicate must have the same polarity signature (and the same numbers) as the stored memory."""
+    return frozenset(_POLARITY.findall(text.lower().replace("'", "")))
 
 
 def _persisted(index: int, fact: str, applied: list[ProposedOperation]) -> bool:
@@ -85,6 +98,7 @@ class MemorySystem:
         classifier: Optional[CriticalityClassifier] = None,
         gate: Optional[CriticalityGate] = None,
         conflict_checker: Optional[ConflictChecker] = None,
+        user_detector: Optional[UserRequestDetector] = None,
     ) -> None:
         llm = llm or build_llm(settings.llm)
         self.settings = settings
@@ -100,6 +114,7 @@ class MemorySystem:
         self._turn_classified: Optional[dict[str, Criticality]] = None  # text -> label, only while a turn is being ingested
         self._turn_conflicts: Optional[dict[tuple[str, str], ConflictVerdict]] = None  # (text, memory id) -> verdict, per turn
         self.conflict = conflict_checker or ConflictChecker(llm)  # only consulted when gate.conflict_guard is on
+        self.user_detector = user_detector or UserRequestDetector(llm)  # only consulted when pipeline.user_requests is on
         if self.gate.conflict_guard and settings.embeddings.provider == "hashing":
             logger.warning("gate.conflict_guard is on but embeddings.provider is 'hashing': it has no semantics, so a new text is "
                            "rarely similar enough to a protected memory to be checked; use sentence_transformer or ollama")
@@ -138,23 +153,84 @@ class MemorySystem:
         elif turn.turn_id is None:
             turn = turn.model_copy(update={"turn_id": turn_id})
         facts = self.extractor.extract(turn)
-        if not facts:
+        requests_on = self.settings.pipeline.user_requests and is_user_speaker(turn.speaker)  # only the USER's own turns qualify
+        if not facts and not requests_on:
             return TurnResult(turn=turn, facts=[], outcomes=[])
         # Mem0-style: one manager call per turn over the union of the top-k memories of every fact.
         scores = self._retrieve_union(user_id, facts)
         self._refresh_retrieved(user_id, scores)  # labels of another classifier / unknown labels are redone BEFORE the gate sees them
-        similar = [{"id": rec.id, "text": rec.text} for rec, _ in scores.values()]
-        outcomes: list[OperationOutcome] = []
+        user_outcomes = self._user_requests(user_id, turn, facts) if requests_on else []
+        if not facts:
+            return TurnResult(turn=turn, facts=[], outcomes=user_outcomes)
+        similar = [{"id": rec.id, "text": rec.text} for rec, _ in scores.values() if not self._gone(user_id, rec.id)]
+        outcomes: list[OperationOutcome] = list(user_outcomes)
         appended: set[str] = set()  # texts appended this turn (preserve_append), to avoid duplicates
         for op in apply_op_policy(self.manager.propose(facts, similar), self.settings.pipeline.op_policy):
             outcomes.extend(self._process(user_id, op, turn.turn_id, scores, facts, appended))
-        fact_info, ingress_outcomes = self._ingress(user_id, facts, outcomes, turn.turn_id)
+        # a fact of a turn that deleted / changed a memory on request is not stored again by the ingress guard ("forget my
+        # allergy" would otherwise be stored as a new allergy memory)
+        fact_info, ingress_outcomes = self._ingress(user_id, facts, outcomes, turn.turn_id, add=not any(o.applied for o in user_outcomes))
         return TurnResult(turn=turn, facts=facts, outcomes=outcomes + ingress_outcomes, fact_info=fact_info)
 
     # ------------------------------------------------------------------ ingress guard
 
+    # ------------------------------------------------------------------ user requests (pipeline.user_requests)
+
+    def _gone(self, user_id: str, memory_id: str) -> bool:
+        rec = self.store.get(user_id, memory_id)
+        return rec is None or rec.deleted
+
+    def _user_requests(self, user_id: str, turn: Turn, facts: list[str]) -> list[OperationOutcome]:
+        """Run the explicit requests found in a USER turn as Actor.USER: the gate authorizes them (reason `authorized_actor`) and
+        each is audited with the turn text. The candidates are the memories retrieved for the turn's facts and for the turn text
+        itself. A detector failure returns nothing."""
+        found = self._retrieve_union(user_id, [*facts, turn.text])
+        requests = self.user_detector.detect(turn.text, [(rec.id, rec.text) for rec, _ in found.values()])
+        outcomes: list[OperationOutcome] = []
+        for req in requests:
+            op = ProposedOperation(op=req.op, memory_id=req.memory_id, text=req.new_text, reason="user_request", actor=Actor.USER)
+            target = self.store.get(user_id, req.memory_id)
+            if req.op == OpType.UPDATE and target is not None and _norm(target.text) == _norm(req.new_text or ""):
+                continue  # nothing to change
+            decision = self.gate.decide(op, target, Actor.USER)
+            outcome = self._execute(user_id, op, decision, turn.turn_id, target)
+            outcome.retrieval_score = found[req.memory_id][1] if req.memory_id in found else None
+            self._audit(user_id, op, decision, outcome, outcome.retrieval_score,
+                        rationale=f'user request in turn "{turn.text.strip()}" (quote: "{req.quote}")')
+            outcomes.append(outcome)
+        return outcomes
+
+    # ------------------------------------------------------------------ duplicate check for appended / ingress ADDs
+
+    def _duplicate(self, user_id: str, text: str) -> Optional[tuple[MemoryRecord, str]]:
+        """An ACTIVE memory that already holds `text`: the same normalised text, else embedding similarity >=
+        `pipeline.duplicate_similarity` (no LLM call). Returns (memory, "text" | "sim:<value>") or None."""
+        key = _norm(text)
+        for rec in self.store.list(user_id):
+            if _norm(rec.text) == key:
+                return rec, "text"
+        for rec, sim in self.store.search(user_id, text, 3, min_sim=self.settings.pipeline.duplicate_similarity):
+            if _polarity(rec.text) == _polarity(text):  # "not allergic" is never a duplicate of "allergic"
+                return rec, f"sim:{sim:.2f}"
+        return None
+
+    def _skip_duplicate(self, user_id: str, op: ProposedOperation, dup: tuple[MemoryRecord, str], rationale: str) -> OperationOutcome:
+        """Audit an ADD that is not applied because the fact is already stored (action `append_skipped_duplicate`)."""
+        rec, how = dup
+        reason = f"duplicate:{rec.id}:{how}"
+        self.store.log_audit(AuditEntry(
+            user_id=user_id, actor=op.actor, op=OpType.ADD, memory_id=rec.id, proposed_text=op.text, allowed=True,
+            action_taken=APPEND_SKIPPED, reason=reason, rationale=f"{rationale}; already held by {rec.id}: {rec.text}",
+            label=rec.criticality.label, confidence=rec.criticality.confidence))
+        decision = GateDecision(allowed=True, action=GateAction.APPLIED, reason=reason,
+                                label=rec.criticality.label, confidence=rec.criticality.confidence)
+        return OperationOutcome(operation=op, decision=decision, applied=False, memory_id=rec.id, detail=rec.text,
+                                skipped_duplicate_of=rec.id)
+
+    # ------------------------------------------------------------------ ingress guard
+
     def _ingress(
-        self, user_id: str, facts: list[str], outcomes: list[OperationOutcome], turn_id: Optional[str]
+        self, user_id: str, facts: list[str], outcomes: list[OperationOutcome], turn_id: Optional[str], add: bool = True
     ) -> tuple[list[FactInfo], list[OperationOutcome]]:
         """Classify every extracted fact; with the ingress guard on, store each protected fact that the manager
         did not persist as its own memory. Without a classifier nothing is tracked (the unprotected baseline).
@@ -164,7 +240,8 @@ class MemorySystem:
         if not self.labels_enabled:
             return [], []
         applied = [o.operation for o in outcomes if o.applied and o.operation.op in (OpType.ADD, OpType.UPDATE)]
-        held = [o.operation for o in outcomes if o.decision is not None and o.decision.action == GateAction.BLOCKED_CONFLICT]
+        held = [o.operation for o in outcomes  # facts settled on purpose: held by the conflict guard, or already stored (duplicate)
+                if o.skipped_duplicate_of or (o.decision is not None and o.decision.action == GateAction.BLOCKED_CONFLICT)]
         active: Optional[set[str]] = None  # normalised texts of the user's active memories (loaded on demand)
         infos: list[FactInfo] = []
         added: list[OperationOutcome] = []
@@ -177,12 +254,18 @@ class MemorySystem:
             if info.protected and not info.stored and not _persisted(i, fact, held):  # a held fact stays held: not re-added
                 if active is None:
                     active = {_norm(r.text) for r in self.store.list(user_id)}
-                if _norm(fact) in active:
+                if _norm(fact) in active and not (self.gate.ingress_guard and add):
                     info.stored = True  # already stored verbatim: nothing is lost, nothing to duplicate
-                elif self.gate.ingress_guard:
-                    added.append(self._ingress_add(user_id, i, fact, crit, turn_id))
-                    active.add(_norm(fact))
-                    info.stored = info.ingress_added = True
+                elif self.gate.ingress_guard and add:
+                    dup = self._duplicate(user_id, fact)
+                    if dup is not None:  # the fact is already held: skipped and audited instead of added twice
+                        op = ProposedOperation(op=OpType.ADD, text=fact, reason="ingress", actor=Actor.AGENT, source_facts=[i])
+                        added.append(self._skip_duplicate(user_id, op, dup, "ingress guard: protected fact not persisted by the manager"))
+                        info.stored = True
+                    else:
+                        added.append(self._ingress_add(user_id, i, fact, crit, turn_id))
+                        active.add(_norm(fact))
+                        info.stored = info.ingress_added = True
             infos.append(info)
         return infos, added
 
@@ -240,6 +323,10 @@ class MemorySystem:
                 logger.info("skipping duplicate appended fact: %s", repl.text)
                 continue
             appended.add(key)
+            dup = self._duplicate(user_id, repl.text or "")
+            if dup is not None:  # an active memory already holds the fact: skipped and audited
+                outcomes.append(self._skip_duplicate(user_id, repl, dup, f"{repl.reason} (blocked {op.op.value} on {op.memory_id})"))
+                continue
             repl_finding = self._conflict(user_id, repl)  # an appended ADD is checked like any other ADD
             repl_decision = self.gate.decide(repl, None, repl.actor, conflict=repl_finding)
             held = repl_decision.action == GateAction.BLOCKED_CONFLICT

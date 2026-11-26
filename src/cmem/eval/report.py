@@ -83,6 +83,16 @@ def classifier_summary(rows: Sequence[dict[str, Any]]) -> dict[str, int]:
             "unknown_memories": sum(r.get("unknown_memories", 0) for r in rows)}
 
 
+def duplicate_section(summary: dict[str, Any], arms: Sequence[str]) -> list[str]:
+    """Appended (preserve_append) and ingress ADDs skipped because an active memory already held the fact (audit action
+    `append_skipped_duplicate`). Without this check the gated arms store the same fact twice."""
+    out = ["", "## Duplicate appends skipped", "", "| arm | appended / ingress facts skipped (already stored) |", "|---|---|"]
+    for arm in arms:
+        val = summary["arms"][arm].get("append_skipped")
+        out.append(f"| {arm} | {'-' if val is None else val} |")
+    return out + [""]
+
+
 def classifier_section(summary: dict[str, Any], arms: Sequence[str]) -> list[str]:
     """The classifier-failure table of a report: how often the classifier failed (label `unknown`) per arm."""
     out = ["", "## Classifier failures", ""]
@@ -166,6 +176,7 @@ def aggregate(items: Sequence[dict[str, Any]], arm_order: Sequence[str] = ()) ->
             entry["metrics"][m] = _metric(ok, m)
         entry["blocks"] = _block_summary(rows)
         entry["classifier"] = classifier_summary([r for r in rows if not r.get("error")])
+        entry["append_skipped"] = sum(r.get("append_skipped", 0) for r in rows if not r.get("error"))
         entry["signals"] = _signal_summary(ok)
         entry["sensitivity"] = _sensitivity(ok)
         for cat in CATEGORIES:
@@ -459,6 +470,7 @@ def render_report(summary: dict[str, Any], run: dict[str, Any]) -> str:
                 (f"{rv[m]['mean']:.2f} ± {rv[m]['sd']:.2f}" if rv.get(m) and rv[m]["sd"] is not None else "-") for m in headline) + " |")
         out.append("")
     out += classifier_section(summary, arms)
+    out += duplicate_section(summary, arms)
     out += failed_section(summary)
     js = summary.get("judge_savings") or {}
     if js.get("contradiction_pairs_skipped"):

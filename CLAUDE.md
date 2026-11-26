@@ -38,6 +38,20 @@ A Criticality Gate wrapped around a frozen, prompted Mem0/Memory-R1-style pipeli
   audited, not stored, and the ingress guard does not re-add it. A checker failure also holds (fail closed). The LLM call lives outside
   gate.py: `CriticalityGate.decide(..., conflict=finding)` stays pure. Unrelated ADDs cost no LLM call. The similarity needs a semantic
   embedder (the hashing embedder has no semantics; a warning is logged).
+- User requests in chat (config `pipeline.user_requests`, default false): a user typing "forget my peanut allergy" goes through the
+  agent path and is blocked; only the API `user_delete` bypassed the gate. When on, a separate detector (cmem/user_requests.py, own
+  prompt `prompts.USER_REQUEST_SYSTEM`, temperature 0, not the manager prompt) checks each turn whose speaker is the user (`user` /
+  `human`; assistant or any other speaker never qualifies) for an explicit request to forget / delete / change a stored memory and
+  returns target ids among the memories retrieved for the turn (facts + turn text). Those operations run as `Actor.USER` (gate reason
+  `authorized_actor`) and are audited with the turn text and the quoted words. The detector must quote the request; a deterministic
+  guard rejects quotes that are not in the turn, inside quotation marks, or after a third-person speech verb ("she said forget the
+  allergy"). Detector failure / malformed output / rejected answer = do nothing. A turn that applied a user request does not feed the
+  ingress guard (the forget sentence is not stored as a new allergy memory).
+- Append de-duplication (`pipeline.duplicate_similarity`, default 0.92): an appended (preserve_append) or ingress ADD is skipped when an
+  active memory already holds the fact: same normalised text, else embedding similarity >= the threshold AND the same negation words
+  and numbers ("not allergic" is never a duplicate of "allergic"). No LLM call. Audit action `append_skipped_duplicate`, reason
+  `duplicate:<memory id>:text|sim:<value>`; the count is reported (replay `append_skipped_duplicate`, eval `append_skipped`, "Duplicate
+  appends skipped" section; QA item metric). With the ingress guard off an already stored fact is settled silently as before.
 - We do NOT do RL training. The Memory Manager and Answer Agent are prompted LLMs. The only model we
   train is the Criticality Classifier.
 

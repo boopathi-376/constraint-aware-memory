@@ -39,7 +39,7 @@ from cmem.retention import (
 )
 from cmem.probe import ProbeSpec, evaluate_probe, summarize_probes
 from cmem.store import MemoryStore
-from cmem.system import MemorySystem
+from cmem.system import APPEND_SKIPPED, MemorySystem
 from cmem.types import GateAction, OperationOutcome, OpType
 
 logger = logging.getLogger(__name__)
@@ -208,7 +208,8 @@ def run_arm(
     audit = [e.model_dump(mode="json") for e in reversed(store.audit_log(user_id, limit=100_000))]
     blocked = [e for e in audit if e["action_taken"] in BLOCK_ACTIONS]
     blocks = _block_rows(rows)
-    appended = [e for e in audit if e["op"] == OpType.ADD.value and (e["rationale"] or "").startswith("preserve_append")]
+    appended = [e for e in audit if e["op"] == OpType.ADD.value and (e["rationale"] or "").startswith("preserve_append")
+                and e["action_taken"] != APPEND_SKIPPED]  # a skipped duplicate is not an appended memory
     candidates = collect_protected(store, user_id, set(settings.gate.protected_labels))
     delta = {k: llm.stats[k] - stats_before.get(k, 0) for k in llm.stats}
     result = {
@@ -229,6 +230,7 @@ def run_arm(
             "deleted_memories": sum(m["deleted"] for m in memories),
             "blocked_operations": len(blocked),
             "appended_memories": len(appended),
+            "append_skipped_duplicate": sum(e["action_taken"] == APPEND_SKIPPED for e in audit),  # appended / ingress ADDs already stored
             "llm_calls": delta.get("calls", 0),  # the memory pipeline only; judging is counted separately
             "llm_cache_hits": delta.get("cache_hits", 0),
         },
@@ -446,7 +448,8 @@ def render_markdown(result: dict[str, Any]) -> str:
         out.append(f"| {title} | " + " | ".join(str(v) for v in values) + " |")
 
     for key, title in [("active_memories", "active memories (bloat)"), ("deleted_memories", "deleted memories"),
-                       ("blocked_operations", "blocked operations"), ("appended_memories", "appended memories")]:
+                       ("blocked_operations", "blocked operations"), ("appended_memories", "appended memories"),
+                       ("append_skipped_duplicate", "appended / ingress facts skipped (already stored)")]:
         row(title, [res[a]["metrics"][key] for a in arms])
     for key, title in [("protected_facts", "critical facts extracted (protected)"),
                        ("dropped", "**critical facts dropped at ingress** (protected, never stored)"),

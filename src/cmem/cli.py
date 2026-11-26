@@ -15,7 +15,7 @@ from cmem.config import Settings, load_settings
 from cmem.llm.base import LLMClient
 from cmem.llm.providers import build_generator_llm, build_judge_llm, build_llm
 from cmem.system import MemorySystem
-from cmem.types import AuditEntry, GateAction, OperationOutcome, OpType
+from cmem.types import Actor, AuditEntry, GateAction, OperationOutcome, OpType
 
 app = typer.Typer(help="Constraint-aware memory management for LLM agents.", no_args_is_help=True)
 
@@ -84,10 +84,14 @@ def _show_outcome(o: OperationOutcome) -> None:
         _say(f"  BLOCKED {op.op.value} {o.memory_id}{score} [{d.reason}]: '{o.detail}' kept, new info appended", fg="red")
     elif d is not None and d.action == GateAction.BLOCKED_CONFLICT:
         _say(f"  HELD ADD [{d.reason}]: '{op.text}' not stored (conflicts with {o.memory_id}: '{o.detail}')", fg="red")
+    elif o.skipped_duplicate_of:
+        _say(f"  SKIPPED duplicate of {o.skipped_duplicate_of}: '{op.text}' (already stored)", fg=GREY)
     elif d is not None and d.action == GateAction.INVALID:
         _say(f"  INVALID {op.op.value} {op.memory_id}: {d.reason}", fg=GREY)
     elif not o.applied and op.op != OpType.NOOP:
         _say(f"  {op.op.value} failed: {o.detail}", OpType.NOOP)
+    elif op.actor == Actor.USER and op.reason == "user_request":
+        _say(f"  USER REQUEST {op.op.value} {o.memory_id}: '{o.detail}'" + (f" -> '{op.text}'" if op.text else "") + f" [{d.reason if d else ''}]", fg="yellow")
     elif op.op == OpType.ADD and (op.reason or "").startswith("ingress:"):
         _say(f"  INGRESS  {o.memory_id} [{op.reason}]: {op.text}", fg="magenta")
     elif op.op == OpType.ADD and (op.reason or "").startswith("preserve_append"):

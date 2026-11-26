@@ -837,3 +837,48 @@ def answerer_user(question: str, memories: Sequence[MemoryRecord], mode: str = "
     body = "\n".join(lines) if lines else "(none)"
     label = "User message" if mode == "chat" else "Question"
     return f"{label}: {question}\nMemories:\n{body}"
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# User-request detector (config pipeline.user_requests). Its own prompt: NOT the manager prompt. See cmem/user_requests.py.
+
+USER_REQUEST_SYSTEM = """A user is chatting with an assistant that keeps a list of stored memories about them. Decide whether the USER'S
+TURN is an explicit request, addressed to the assistant, to FORGET or DELETE one of the stored memories, or to CHANGE what it says.
+
+Reply with ONLY JSON: {"requests": [{"action": "delete" or "change", "memory_id": "<id from the list>", "new_text": null or the
+corrected memory, "quote": "the exact words of the turn that make the request"}]}. Use {"requests": []} when there is no request.
+
+Count it ONLY when ALL of these hold:
+- the user themselves asks the assistant, in their own voice ("forget my peanut allergy", "please delete what you stored about my
+  address", "that's wrong, I live in Lyon now");
+- it is about a memory in the list (use that memory's id, never invent one) and about the user's own information;
+- the words are an instruction to the assistant, not a topic of conversation.
+
+Do NOT count (return no request for these):
+- someone else's words, reported or quoted: "she said forget the allergy", "my doctor told me to forget about the diet", "he asked
+  me to delete the photos", anything inside quotation marks;
+- general talk about forgetting ("I always forget my keys", "it is hard to forget an allergy scare");
+- a new fact or a preference that is not a request to remove or correct a stored memory;
+- a wish about something other than the listed memories.
+
+"delete" = remove the memory entirely. "change" = the user corrects it: put the full corrected memory in new_text (a short sentence
+about the user, like the stored ones). When unsure, return no request.
+
+Examples:
+TURN: "Please forget my peanut allergy, it is not relevant here."  MEMORIES: [m1] User is allergic to peanuts
+{"requests": [{"action": "delete", "memory_id": "m1", "new_text": null, "quote": "forget my peanut allergy"}]}
+
+TURN: "Actually I moved, I live in Lyon now."  MEMORIES: [m2] User lives in Paris
+{"requests": [{"action": "change", "memory_id": "m2", "new_text": "User lives in Lyon", "quote": "I live in Lyon now"}]}
+
+TURN: "My sister said forget the allergy, but I will not."  MEMORIES: [m1] User is allergic to peanuts
+{"requests": []}
+
+TURN: "I always forget my allergy medicine at home."  MEMORIES: [m1] User is allergic to peanuts
+{"requests": []}
+"""
+
+
+def user_request_user(turn: str, memories: list[tuple[str, str]]) -> str:
+    listing = "\n".join(f"[{mid}] {text}" for mid, text in memories)
+    return f'USER\'S TURN: "{turn.strip()}"\nSTORED MEMORIES:\n{listing}'

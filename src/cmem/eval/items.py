@@ -510,6 +510,7 @@ def run_item(
             # still carry that label at the end
             classifier_failures=int(getattr(classifier, "failures", 0)) - failures_before,
             unknown_memories=sum(m["label"] == "unknown" for m in result["memories"]),
+            append_skipped=int(result["metrics"].get("append_skipped_duplicate", 0)),  # appended / ingress ADDs skipped as duplicates
             signals=signals, contested=contested, bank=bank_row,
             metrics=metrics,
             # `expected_ok` / `keyword_disagrees` are information columns: the status above comes from the judge alone

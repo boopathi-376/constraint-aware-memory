@@ -105,6 +105,12 @@ class PipelineConfig(_Section):
     # Fairness-baseline switches (the replay arms prompt_only / never_delete / append_only set them; default = unchanged):
     manager_variant: Literal["default", "prompt_only"] = "default"  # prompt_only: manager prompt + protection paragraph
     op_policy: Literal["none", "never_delete", "append_only"] = "none"  # rewrites the manager's operations before applying
+    # An explicit request typed by the USER ("forget my peanut allergy") runs as Actor.USER (authorized, audited) instead of
+    # going through the gated agent path. Off by default; needs one extra LLM call per user turn (cmem/user_requests.py).
+    user_requests: bool = False
+    # Appended (preserve_append) and ingress ADDs are skipped when an active memory already holds the fact: same normalised text,
+    # or embedding similarity >= this value (no LLM call).
+    duplicate_similarity: float = Field(0.92, ge=0.0, le=1.0)
 
 
 class ClassifierConfig(_Section):

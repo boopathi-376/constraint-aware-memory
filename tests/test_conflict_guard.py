@@ -46,6 +46,7 @@ class TopicEmbedder:
                 out[i, 3] = 1.0
             else:
                 out[i, :3] = hits
+                out[i, 3] = 1.0 if words & {"eat", "anything"} else 0.0  # "can eat anything" is related to the allergy, not a duplicate of it
                 out[i] /= np.linalg.norm(out[i])
         return out
 

@@ -42,7 +42,8 @@ logger = logging.getLogger(__name__)
 QA_ARMS = ("off", "append_only", "block", "append", "ingress")
 QA_METRICS = {"em": ("EM", True), "f1": ("token F1", False), "bleu1": ("BLEU-1", False), "judge_acc": ("judge accuracy", True)}
 ITEM_METRICS = {"memories": "active memories", "blocked": "blocked operations", "appended": "appended memories",
-                "ingress_added": "ingress-added memories", "llm_calls": "pipeline LLM calls"}
+                "ingress_added": "ingress-added memories", "append_skipped": "duplicate appends skipped",
+                "llm_calls": "pipeline LLM calls"}
 REFERENCES = ("off", "append_only")
 
 
@@ -163,7 +164,9 @@ def run_qa_item(unit: QAUnit, key: ItemKey, settings: Settings, llm: Any, embedd
             "unknown_memories": sum(m.criticality.label.value == "unknown" for m in memories),
             "turns": len(unit.turns), "memories": sum(not m.deleted for m in memories), "deleted": sum(m.deleted for m in memories),
             "blocked": n(GateAction.BLOCKED.value) + n(GateAction.BLOCKED_APPENDED.value), "ingress_added": n("ingress_added"),
-            "appended": sum(e.op.value == "ADD" and (e.rationale or "").startswith("preserve_append") for e in audit),
+            "appended": sum(e.op.value == "ADD" and (e.rationale or "").startswith("preserve_append")
+                            and e.action_taken != "append_skipped_duplicate" for e in audit),
+            "append_skipped": n("append_skipped_duplicate"),
             "llm_calls": delta.get("calls", 0), "cache_hits": delta.get("cache_hits", 0)}
     except Exception as exc:  # noqa: BLE001 - one bad item must not kill a long evaluation run
         logger.warning("item %s failed: %s", key.id, exc)
@@ -282,7 +285,7 @@ def aggregate_qa(rows: Sequence[dict[str, Any]], arm_order: Sequence[str] = ()) 
             "judge_calls": sum(r["judge_calls"] for r in items), "seconds": round(sum(r["seconds"] for r in items), 1),
             "metrics": {m: stats.bootstrap_mean([q["metrics"][m] for q in mine], clusters=[q["unit"] for q in mine]) for m in QA_METRICS},
             "by_category": {},
-            "item_metrics": {k: stats.bootstrap_mean([r["item"][k] for r in items if r.get("item")]) for k in ITEM_METRICS},
+            "item_metrics": {k: stats.bootstrap_mean([r["item"].get(k, 0) for r in items if r.get("item")]) for k in ITEM_METRICS},
             "classifier": report.classifier_summary([r.get("item") or {} for r in items if not r.get("error")]),
         }
         for cat in categories:

@@ -82,6 +82,8 @@ pipeline:
   answer_top_k: 30              # memories retrieved for the Answer Agent
   answer_mode: benchmark        # "benchmark" = short answers, "I don't know" without evidence (LoCoMo); "chat" = helpful, may use general knowledge (cmem chat forces this)
   distill: true               # Answer Agent selects relevant memories before answering (memory distillation)
+  user_requests: false          # true = a USER turn that explicitly asks to forget/delete/change a stored memory runs as Actor.USER (authorized, audited); own detector prompt
+  duplicate_similarity: 0.92    # an appended / ingress ADD is skipped when an active memory has the same text or embedding similarity >= this
 
 classifier:
   type: keyword                 # "keyword", "llm" or "transformer"

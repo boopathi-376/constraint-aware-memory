@@ -99,6 +99,7 @@ class OperationOutcome(BaseModel):
     detail: Optional[str] = None
     # Best retrieval similarity of the target memory (UPDATE/DELETE) to this turn's facts.
     retrieval_score: Optional[float] = None
+    skipped_duplicate_of: Optional[str] = None  # an appended / ingress ADD not applied because this active memory holds the fact
 
 
 class Turn(BaseModel):
