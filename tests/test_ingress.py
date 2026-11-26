@@ -269,7 +269,7 @@ def test_only_protected_facts_at_or_above_min_confidence_are_added():
 def test_guard_off_tracks_but_does_not_store_and_duplicates_in_a_turn_are_added_once():
     script = {EXTRACT: facts("User is allergic to nuts"), MANAGE: ops(mop("NONE", "m1"))}
     system = build(script, ingress=False)
-    system.store.add("u", "x", Criticality())
+    system.store.add("u", "x", Criticality(), classifier_id=system.classifier_id)  # a current label: nothing to refresh
     info = system.ingest_turn("u", "turn").fact_info[0]
     assert (info.protected, info.stored, info.ingress_added) == (True, False, False)  # a dropped critical fact
     assert [a.action_taken for a in system.store.audit_log("u")] == ["none"]

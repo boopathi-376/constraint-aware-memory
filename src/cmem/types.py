@@ -53,6 +53,8 @@ class MemoryRecord(BaseModel):
     source_turn: Optional[str] = None
     deleted: bool = False
     version: int = 1
+    label_source: str = "classifier"  # classifier | manual | classifier_failed
+    classifier_id: str = ""  # which classifier (type:model:version) produced the label; "" = unknown / legacy / manual
 
 
 class ProposedOperation(BaseModel):

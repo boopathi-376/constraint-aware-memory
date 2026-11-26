@@ -443,21 +443,26 @@ def relabel(
     db: str = typer.Option("data/cmem.sqlite", help="SQLite memory file."),
     config: Optional[Path] = typer.Option(None, help="YAML config (default: configs/default.yaml)."),
     model: Optional[str] = typer.Option(None, help="LLM model name (overrides the config)."),
+    all_: bool = typer.Option(False, "--all", help="Re-classify EVERY active memory with the current classifier (default: only `unknown`)."),
 ) -> None:
-    """Re-classify the user's ACTIVE memories whose label is `unknown` (the classifier failed when they were written).
+    """Re-classify the user's ACTIVE memories with the current classifier (hand-set labels are never touched).
 
-    Each memory that now gets a real label is updated and audited (action `relabeled`). A memory the classifier fails on again
-    stays `unknown` (still protected by the gate while `gate.fail_closed` is on)."""
+    Default: only memories labelled `unknown` (the classifier failed when they were written). With --all: every memory, and each
+    is stamped with the current classifier id. Each change is audited (action `relabelled`). A memory the classifier fails on
+    keeps its old label (an `unknown` stays `unknown`, still protected by the gate while `gate.fail_closed` is on).
+    Labels of another classifier are also refreshed automatically when a memory is retrieved during `ingest_turn`."""
     overrides: dict[str, Any] = {"llm": {"model": model}} if model else {}
     system = MemorySystem.from_settings(_settings(config, overrides or None), db_path=db)
-    result = system.relabel_unknown(user)
-    typer.echo(f"{result.checked} active memory(ies) labelled unknown: {len(result.relabeled)} relabelled, "
-               f"{len(result.still_unknown)} still unknown")
+    result = system.relabel(user, "all" if all_ else "unknown")
+    typer.echo(f"{result.checked} active memory(ies) checked ({'all' if all_ else 'unknown only'}, classifier {system.classifier_id}): "
+               f"{len(result.relabeled)} relabelled, {len(result.refreshed)} re-stamped, {len(result.still_unknown)} still unknown"
+               + (f", {len(result.kept)} kept (classifier failed)" if result.kept else "")
+               + (f", {result.skipped_manual} hand-labelled skipped" if result.skipped_manual else ""))
     for mid, old, new, conf in result.relabeled:
         typer.echo(f"  {mid}: {old} -> {new} ({conf:.2f})")
     for mid in result.still_unknown:
         typer.secho(f"  {mid}: the classifier failed again; left unknown", fg="yellow")
-    if result.still_unknown:
+    if result.still_unknown or result.kept:
         raise typer.Exit(1)
 
 

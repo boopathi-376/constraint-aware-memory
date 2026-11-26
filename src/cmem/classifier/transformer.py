@@ -9,7 +9,7 @@ import logging
 from pathlib import Path
 from typing import Any, Optional, Sequence
 
-from cmem.classifier.base import BaseClassifier, failed_criticality
+from cmem.classifier.base import BaseClassifier, failed_criticality, make_classifier_id, version_hash
 from cmem.types import Criticality, CriticalityLabel
 
 logger = logging.getLogger(__name__)
@@ -62,6 +62,13 @@ class TransformerClassifier(BaseClassifier):
         self._model = AutoModelForSequenceClassification.from_pretrained(str(path)).to(self.device).eval()
         cfg = self._model.config
         self.labels = labels_from_config(getattr(cfg, "id2label", None), int(cfg.num_labels))
+        files = sorted(f for f in path.iterdir() if f.is_file())  # names + sizes change when the model is retrained
+        self._classifier_id = make_classifier_id(
+            "transformer", path.name, version_hash(*[f"{f.name}:{f.stat().st_size}" for f in files], str(self.max_length)))
+
+    @property
+    def classifier_id(self) -> str:
+        return self._classifier_id
 
     def _probs(self, texts: Sequence[str]) -> list[list[float]]:
         torch = self._torch

@@ -13,6 +13,7 @@ from typing import Optional
 
 from cmem.agents import Answerer, Extractor, MemoryManager
 from cmem.classifier import CriticalityClassifier, NullClassifier, build_classifier
+from cmem.classifier.base import classifier_id_of
 from cmem.config import Settings
 from cmem.conflict import ConflictChecker, ConflictFinding, ConflictVerdict, find_conflict
 from cmem.embeddings import build_embedder
@@ -41,16 +42,20 @@ from cmem.types import (
 logger = logging.getLogger(__name__)
 
 INGRESS_ADDED = "ingress_added"  # audit action_taken of a fact stored by the ingress guard
-RELABELED = "relabeled"  # audit action_taken of a memory whose `unknown` label was replaced by `relabel_unknown`
+RELABELLED = "relabelled"  # audit action_taken of a memory the current classifier labelled again (stale classifier id or `unknown`)
+RELABELED = RELABELLED  # old spelling, kept for importers
 
 
 @dataclass
 class RelabelResult:
-    """What `MemorySystem.relabel_unknown` did: how many active unknown memories it looked at and what became of them."""
+    """What `MemorySystem.relabel` did: how many memories it looked at and what became of them."""
 
     checked: int = 0
-    relabeled: list[tuple[str, str, str, float]] = field(default_factory=list)  # (memory id, old label, new label, confidence)
-    still_unknown: list[str] = field(default_factory=list)  # memory ids the classifier failed on again (left unknown, no audit row)
+    relabeled: list[tuple[str, str, str, float]] = field(default_factory=list)  # label CHANGED: (memory id, old, new, confidence)
+    refreshed: list[str] = field(default_factory=list)  # same label, but now stamped with the current classifier id
+    still_unknown: list[str] = field(default_factory=list)  # memory ids the classifier failed on again and that are still unknown
+    kept: list[str] = field(default_factory=list)  # classifier failed on a memory that had a real label: the old label is kept
+    skipped_manual: int = 0  # memories with a hand-set label (never overwritten by a classifier)
 
 
 def _norm(text: str) -> str:
@@ -105,6 +110,11 @@ class MemorySystem:
         return cls(settings, store=store)
 
     @property
+    def classifier_id(self) -> str:
+        """The id (type:model:version) of the classifier that labels new memories now."""
+        return classifier_id_of(self.classifier)
+
+    @property
     def labels_enabled(self) -> bool:
         """False for the unprotected baseline, whose memories carry no criticality labels."""
         return not isinstance(self.classifier, NullClassifier)
@@ -132,6 +142,7 @@ class MemorySystem:
             return TurnResult(turn=turn, facts=[], outcomes=[])
         # Mem0-style: one manager call per turn over the union of the top-k memories of every fact.
         scores = self._retrieve_union(user_id, facts)
+        self._refresh_retrieved(user_id, scores)  # labels of another classifier / unknown labels are redone BEFORE the gate sees them
         similar = [{"id": rec.id, "text": rec.text} for rec, _ in scores.values()]
         outcomes: list[OperationOutcome] = []
         appended: set[str] = set()  # texts appended this turn (preserve_append), to avoid duplicates
@@ -179,7 +190,7 @@ class MemorySystem:
         self, user_id: str, index: int, fact: str, crit: Criticality, turn_id: Optional[str]
     ) -> OperationOutcome:
         reason = self.gate.ingress_reason(crit)
-        rec = self.store.add(user_id, fact, crit, source_turn=turn_id, actor=Actor.AGENT)
+        rec = self.store.add(user_id, fact, crit, source_turn=turn_id, classifier_id=self.classifier_id, actor=Actor.AGENT)
         self.store.log_audit(
             AuditEntry(
                 user_id=user_id, actor=Actor.AGENT, op=OpType.ADD, memory_id=rec.id, proposed_text=fact,
@@ -298,7 +309,8 @@ class MemorySystem:
         try:
             if op.op == OpType.ADD:
                 rec = self.store.add(
-                    user_id, op.text or "", self._classify(op.text), source_turn=turn_id, actor=op.actor
+                    user_id, op.text or "", self._classify(op.text), source_turn=turn_id,
+                    classifier_id=self.classifier_id, actor=op.actor,
                 )
                 return OperationOutcome(operation=op, decision=decision, applied=True, memory_id=rec.id)
             if op.op in (OpType.UPDATE, OpType.DELETE):
@@ -307,7 +319,8 @@ class MemorySystem:
                 if op.op == OpType.UPDATE:
                     # the memory is re-labelled from its NEW text (a revocation arriving as an UPDATE
                     # of a normal memory makes the memory protected from then on)
-                    self.store.update(user_id, target.id, op.text or "", self._classify(op.text), actor=op.actor)
+                    self.store.update(user_id, target.id, op.text or "", self._classify(op.text),
+                                      classifier_id=self.classifier_id, actor=op.actor)
                 else:
                     self.store.soft_delete(user_id, target.id, actor=op.actor)
                 return OperationOutcome(
@@ -362,28 +375,72 @@ class MemorySystem:
 
     # ------------------------------------------------------------------ relabel (maintenance)
 
-    def relabel_unknown(self, user_id: str, actor: Actor = Actor.ADMIN) -> RelabelResult:
-        """Re-classify every ACTIVE memory of the user whose label is `unknown` (the classifier failed on it when it was
-        written). Each memory whose new label is not `unknown` gets it (label source `classifier`) and one audit row
-        (action `relabeled`, reason `relabel:<old>-><new>:<confidence>`); a memory the classifier fails on again stays unknown,
-        still protected under `gate.fail_closed`, and is listed in `still_unknown`."""
+    def _stale(self, rec: MemoryRecord) -> bool:
+        """A label must be redone when it is `unknown` or was made by another classifier (a legacy row has no id: stale).
+        A hand-set label (`manual`) is never stale: it is a human decision, not a classifier output."""
+        if rec.label_source == "manual":
+            return False
+        return rec.criticality.label == CriticalityLabel.UNKNOWN or rec.classifier_id != self.classifier_id
+
+    def _relabel_one(self, user_id: str, rec: MemoryRecord, actor: Actor, result: RelabelResult) -> Optional[MemoryRecord]:
+        """Classify `rec` again with the current classifier. Writes the new label + classifier id and ONE audit row (action
+        `relabelled`, reason `relabel:<old>-><new>:<confidence>`) when anything changed. A failed classification never
+        replaces a real label (the old one is kept, still stamped with the old id, so the next turn tries again); an
+        `unknown` stays `unknown`. Returns the updated record, or None when nothing was written."""
+        result.checked += 1
+        crit = self._classify(rec.text)
+        old = rec.criticality.label
+        if crit.label == CriticalityLabel.UNKNOWN:
+            (result.still_unknown if old == CriticalityLabel.UNKNOWN else result.kept).append(rec.id)
+            return None
+        cid = self.classifier_id
+        if (crit.label, crit.confidence, cid) == (old, rec.criticality.confidence, rec.classifier_id):
+            return None
+        new = self.store.set_criticality(user_id, rec.id, crit, label_source="classifier", classifier_id=cid, actor=actor)
+        why = ("the classifier had failed when the memory was written" if old == CriticalityLabel.UNKNOWN
+               else f"labelled by {rec.classifier_id or 'an unknown classifier'}")
+        self.store.log_audit(AuditEntry(
+            user_id=user_id, actor=actor, op=OpType.UPDATE, memory_id=rec.id, allowed=True, action_taken=RELABELLED,
+            reason=f"relabel:{old.value}->{crit.label.value}:{crit.confidence:.2f}",
+            rationale=f"{why}; re-classified by {cid}", label=crit.label, confidence=crit.confidence))
+        if crit.label != old:
+            result.relabeled.append((rec.id, old.value, crit.label.value, crit.confidence))
+        else:
+            result.refreshed.append(rec.id)
+        return new
+
+    def _refresh_retrieved(self, user_id: str, scores: dict[str, tuple[MemoryRecord, float]]) -> RelabelResult:
+        """Re-classify the memories retrieved for the manager this turn whose label is stale (see `_stale`), and only those:
+        the rest of the bank is refreshed when it is retrieved, or all at once with `relabel(scope="all")`. `scores` is updated
+        in place. The unprotected baseline carries no labels and refreshes nothing."""
+        result = RelabelResult()
+        if not self.labels_enabled:
+            return result
+        for mid, (rec, score) in list(scores.items()):
+            if self._stale(rec):
+                new = self._relabel_one(user_id, rec, Actor.AGENT, result)
+                if new is not None:
+                    scores[mid] = (new, score)
+        return result
+
+    def relabel(self, user_id: str, scope: str = "unknown", actor: Actor = Actor.ADMIN) -> RelabelResult:
+        """Re-classify the user's ACTIVE memories: scope `unknown` = those labelled `unknown` (the classifier failed when they
+        were written), `stale` = unknown or made by another classifier id, `all` = every one. Hand-set labels are skipped.
+        See `_relabel_one` for what is written; a memory the classifier fails on again stays as it was and is listed in
+        `still_unknown` / `kept`."""
+        if scope not in ("unknown", "stale", "all"):
+            raise ValueError(f"scope must be unknown, stale or all, not {scope!r}")
         result = RelabelResult()
         for rec in self.store.list(user_id):
-            if rec.criticality.label != CriticalityLabel.UNKNOWN:
-                continue
-            result.checked += 1
-            crit = self.classifier.classify(rec.text)
-            if crit.label == CriticalityLabel.UNKNOWN:
-                result.still_unknown.append(rec.id)
-                continue
-            self.store.set_criticality(user_id, rec.id, crit, label_source="classifier", actor=actor)
-            reason = f"relabel:{rec.criticality.label.value}->{crit.label.value}:{crit.confidence:.2f}"
-            self.store.log_audit(AuditEntry(
-                user_id=user_id, actor=actor, op=OpType.UPDATE, memory_id=rec.id, allowed=True, action_taken=RELABELED,
-                reason=reason, rationale="classifier failed when the memory was written; re-classified",
-                label=crit.label, confidence=crit.confidence))
-            result.relabeled.append((rec.id, rec.criticality.label.value, crit.label.value, crit.confidence))
+            if rec.label_source == "manual":
+                result.skipped_manual += 1
+            elif scope == "all" or (scope == "stale" and self._stale(rec)) or rec.criticality.label == CriticalityLabel.UNKNOWN:
+                self._relabel_one(user_id, rec, actor, result)
         return result
+
+    def relabel_unknown(self, user_id: str, actor: Actor = Actor.ADMIN) -> RelabelResult:
+        """`relabel(scope="unknown")`."""
+        return self.relabel(user_id, "unknown", actor)
 
     # ------------------------------------------------------------------ authorized user/admin path
 

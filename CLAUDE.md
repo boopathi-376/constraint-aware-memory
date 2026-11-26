@@ -161,7 +161,14 @@ src/cmem/
                        failed on the text; with `gate.fail_closed` (default true) the gate treats it as protected whatever
                        min_confidence says (reason exactly `protected:unknown`), with false it behaves like normal. The store records
                        label_source `classifier_failed`; `cmem relabel --user X` / `MemorySystem.relabel_unknown(user)` re-classifies
-                       every ACTIVE unknown memory and writes one audit row (action `relabeled`) per change. Evaluation reports
+                       every ACTIVE unknown memory and writes one audit row (action `relabelled`) per change.
+                       RE-LABELLING: every label is stored with `classifier_id` (`type:model:version`; the version is a hash of the keyword
+                       rules / the LLM prompt / the model files, `null:none:1` for the baseline; legacy rows have '' = stale). On every
+                       `ingest_turn`, the memories RETRIEVED for the manager whose id differs from the current classifier's, or whose label
+                       is unknown, are re-classified BEFORE the gate sees them (audit action `relabelled`, reason `relabel:<old>-><new>:<conf>`,
+                       also written when only the id changes); other memories are untouched. A failed classification never downgrades a
+                       known label; hand-set (`manual`) labels are never redone; the baseline refreshes nothing. `cmem relabel --user X --all`
+                       (`MemorySystem.relabel(user, 'all')`) redoes every active memory. An allowed UPDATE still re-labels from its new text. Evaluation reports
                        count classifier failures and memories left unknown per arm (`classifier.failures` in summary.json).
   [x] system.py        MemorySystem(settings, llm=None, store=None, classifier=None, gate=None): extractor ->
                        manager -> classifier -> gate -> store, everything audited; ingest_turn(), ask(),

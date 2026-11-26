@@ -317,7 +317,7 @@ def test_the_relabel_command(tmp_path, monkeypatch):
     monkeypatch.setattr(cli, "MemorySystem", Stub)
     ok = CliRunner().invoke(cli.app, ["relabel", "--user", "u", "--db", str(tmp_path / "m.sqlite")])
     assert ok.exit_code == 0, ok.output
-    assert "1 active memory(ies) labelled unknown: 1 relabelled, 0 still unknown" in ok.output and "m1: unknown -> medical_safety (0.90)" in ok.output
+    assert "1 active memory(ies) checked (unknown only, classifier llm:fake-model:" in ok.output and "1 relabelled, 0 re-stamped, 0 still unknown" in ok.output and "m1: unknown -> medical_safety (0.90)" in ok.output
     # a second user with a memory the classifier cannot fix: exit status 1 and a message
     system.store.add("v", "x", Criticality(label=U, confidence=0.0))
     llm.down = True

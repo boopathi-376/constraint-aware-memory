@@ -10,7 +10,7 @@ import re
 from dataclasses import dataclass
 from typing import Pattern
 
-from cmem.classifier.base import SEVERITY_ORDER, BaseClassifier
+from cmem.classifier.base import SEVERITY_ORDER, BaseClassifier, make_classifier_id, version_hash
 from cmem.types import Criticality, CriticalityLabel
 
 MATCH_CONFIDENCE = 0.9
@@ -189,6 +189,12 @@ def _medical_text(text: str) -> str:
 
 
 class KeywordClassifier(BaseClassifier):
+    @property
+    def classifier_id(self) -> str:
+        """The version is a hash of every rule pattern and the confidences: editing a rule changes the id."""
+        parts = [f"{label.value}/{r.name}/{r.pattern.pattern}" for label, rules in RULES.items() for r in rules]
+        return make_classifier_id("keyword", "rules", version_hash(*parts, str(MATCH_CONFIDENCE), str(NORMAL_CONFIDENCE)))
+
     def explain(self, text: str) -> dict[CriticalityLabel, list[str]]:
         """Names of the rules that fired, per label (empty labels omitted)."""
         text = _normalise(text)

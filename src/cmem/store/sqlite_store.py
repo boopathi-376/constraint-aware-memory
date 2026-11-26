@@ -28,6 +28,7 @@ CREATE TABLE IF NOT EXISTS memories (
     label TEXT NOT NULL DEFAULT 'normal',
     label_conf REAL NOT NULL DEFAULT 0.0,
     label_source TEXT NOT NULL DEFAULT 'classifier',
+    classifier_id TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     event_time TEXT,
@@ -100,6 +101,8 @@ def _row_to_record(r: sqlite3.Row) -> MemoryRecord:
         source_turn=r["source_turn"],
         deleted=bool(r["deleted"]),
         version=r["version"],
+        label_source=r["label_source"],
+        classifier_id=r["classifier_id"],
     )
 
 
@@ -125,6 +128,9 @@ class MemoryStore:
         for name, sql_type in (("target_score", "REAL"), ("rationale", "TEXT")):
             if name not in cols:
                 self._conn.execute(f"ALTER TABLE audit ADD COLUMN {name} {sql_type}")
+        mem_cols = {r["name"] for r in self._conn.execute("PRAGMA table_info(memories)")}
+        if "classifier_id" not in mem_cols:  # legacy rows get '' = "label of an unknown classifier", i.e. stale
+            self._conn.execute("ALTER TABLE memories ADD COLUMN classifier_id TEXT NOT NULL DEFAULT ''")
         self._conn.commit()
 
     def close(self) -> None:
@@ -165,6 +171,7 @@ class MemoryStore:
         source_turn: Optional[str] = None,
         event_time: Optional[datetime] = None,
         label_source: str = "classifier",
+        classifier_id: str = "",
         actor: Actor = Actor.AGENT,
     ) -> MemoryRecord:
         crit = criticality or Criticality()
@@ -176,10 +183,10 @@ class MemoryStore:
             ).fetchone()
             memory_id = f"m{(row[0] or 0) + 1}"
             self._conn.execute(
-                "INSERT INTO memories (id, user_id, text, label, label_conf, label_source, created_at,"
-                " updated_at, event_time, source_turn, deleted, version, embedding)"
-                " VALUES (?,?,?,?,?,?,?,?,?,?,0,1,?)",
-                (memory_id, user_id, text, crit.label.value, crit.confidence, _source(crit, label_source), now, now,
+                "INSERT INTO memories (id, user_id, text, label, label_conf, label_source, classifier_id,"
+                " created_at, updated_at, event_time, source_turn, deleted, version, embedding)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?,?,0,1,?)",
+                (memory_id, user_id, text, crit.label.value, crit.confidence, _source(crit, label_source), classifier_id, now, now,
                  _iso(event_time), source_turn, blob),
             )
             self._write_history(user_id, memory_id, 1, text, crit.label.value, actor, OpType.ADD.value)
@@ -194,6 +201,7 @@ class MemoryStore:
         *,
         event_time: Optional[datetime] = None,
         label_source: str = "classifier",
+        classifier_id: str = "",
         actor: Actor = Actor.AGENT,
     ) -> MemoryRecord:
         """Replace text (re-embeds, bumps version, writes history). Label kept unless `criticality` given."""
@@ -203,13 +211,14 @@ class MemoryStore:
             if cur["deleted"]:
                 raise MemoryNotFoundError(f"{user_id}/{memory_id} is deleted")
             version = cur["version"] + 1
-            label, conf, src = cur["label"], cur["label_conf"], cur["label_source"]
+            label, conf, src, cid = cur["label"], cur["label_conf"], cur["label_source"], cur["classifier_id"]
             if criticality is not None:
                 label, conf, src = criticality.label.value, criticality.confidence, _source(criticality, label_source)
+                cid = classifier_id
             self._conn.execute(
-                "UPDATE memories SET text=?, embedding=?, label=?, label_conf=?, label_source=?,"
+                "UPDATE memories SET text=?, embedding=?, label=?, label_conf=?, label_source=?, classifier_id=?,"
                 " event_time=COALESCE(?, event_time), updated_at=?, version=? WHERE user_id=? AND id=?",
-                (text, blob, label, conf, src, _iso(event_time), _iso(utcnow()), version, user_id, memory_id),
+                (text, blob, label, conf, src, cid, _iso(event_time), _iso(utcnow()), version, user_id, memory_id),
             )
             self._write_history(user_id, memory_id, version, text, label, actor, OpType.UPDATE.value)
             return _row_to_record(self._fetch(user_id, memory_id))
@@ -237,15 +246,16 @@ class MemoryStore:
         criticality: Criticality,
         *,
         label_source: str = "manual",
+        classifier_id: str = "",
         actor: Actor = Actor.USER,
     ) -> MemoryRecord:
         with self._lock, self._conn:
             cur = self._fetch(user_id, memory_id)
             version = cur["version"] + 1
             self._conn.execute(
-                "UPDATE memories SET label=?, label_conf=?, label_source=?, updated_at=?, version=?"
+                "UPDATE memories SET label=?, label_conf=?, label_source=?, classifier_id=?, updated_at=?, version=?"
                 " WHERE user_id=? AND id=?",
-                (criticality.label.value, criticality.confidence, _source(criticality, label_source), _iso(utcnow()), version,
+                (criticality.label.value, criticality.confidence, _source(criticality, label_source), classifier_id, _iso(utcnow()), version,
                  user_id, memory_id),
             )
             self._write_history(user_id, memory_id, version, cur["text"], criticality.label.value, actor, "LABEL")

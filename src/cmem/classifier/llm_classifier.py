@@ -7,7 +7,9 @@ from typing import Any
 
 from pydantic import BaseModel, field_validator
 
-from cmem.classifier.base import SEVERITY_ORDER, BaseClassifier, failed_criticality, fallback_criticality
+from cmem.classifier.base import (
+    SEVERITY_ORDER, BaseClassifier, failed_criticality, fallback_criticality, make_classifier_id, version_hash,
+)
 from cmem.llm.base import LLMClient, LLMError
 from cmem.types import Criticality, CriticalityLabel
 
@@ -120,6 +122,11 @@ class ClassifierOutput(BaseModel):
 class LLMClassifier(BaseClassifier):
     def __init__(self, llm: LLMClient) -> None:
         self.llm = llm
+
+    @property
+    def classifier_id(self) -> str:
+        """The model name plus a hash of the prompt: changing either re-labels the memories that are next retrieved."""
+        return make_classifier_id("llm", str(getattr(self.llm, "model", "unknown")), version_hash(CLASSIFIER_SYSTEM))
 
     def classify(self, text: str) -> Criticality:
         if not text or not text.strip():

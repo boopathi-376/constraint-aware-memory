@@ -1,6 +1,7 @@
 """Criticality classifier interface (see docs/taxonomy.md for label definitions)."""
 from __future__ import annotations
 
+import hashlib
 from abc import ABC, abstractmethod
 from typing import Protocol, Sequence, runtime_checkable
 
@@ -27,6 +28,22 @@ def failed_criticality() -> Criticality:
     return Criticality(label=CriticalityLabel.UNKNOWN, confidence=0.0)
 
 
+def version_hash(*parts: str) -> str:
+    """Short stable fingerprint of what defines a classifier's behaviour (rules, prompt, weights): it changes when they do."""
+    return hashlib.sha256("\x00".join(parts).encode("utf-8")).hexdigest()[:10]
+
+
+def make_classifier_id(kind: str, model: str, version: str) -> str:
+    """`type:model:version`, stored with every label so a label made by another classifier can be recognised and refreshed."""
+    return f"{kind}:{model}:{version}"
+
+
+def classifier_id_of(classifier: object) -> str:
+    """The id of any classifier (duck-typed ones without `classifier_id` get their class name)."""
+    cid = getattr(classifier, "classifier_id", None)
+    return cid if isinstance(cid, str) and cid else make_classifier_id(type(classifier).__name__.lower(), "unversioned", "0")
+
+
 @runtime_checkable
 class CriticalityClassifier(Protocol):
     def classify(self, text: str) -> Criticality: ...
@@ -41,6 +58,10 @@ class BaseClassifier(ABC):
 
     failures: int = 0
 
+    @property
+    def classifier_id(self) -> str:
+        return make_classifier_id(type(self).__name__.lower(), "unversioned", "0")
+
     @abstractmethod
     def classify(self, text: str) -> Criticality: ...
 
@@ -50,6 +71,10 @@ class BaseClassifier(ABC):
 
 class NullClassifier(BaseClassifier):
     """Labels nothing (normal, confidence 0.0): used by the unprotected baseline system."""
+
+    @property
+    def classifier_id(self) -> str:
+        return make_classifier_id("null", "none", "1")
 
     def classify(self, text: str) -> Criticality:
         return fallback_criticality()
