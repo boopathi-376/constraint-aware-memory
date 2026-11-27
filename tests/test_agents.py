@@ -16,39 +16,50 @@ SIMILAR = [{"id": "m1", "text": "User lives in Paris"}, {"id": "m2", "text": "Us
 TS = datetime(2023, 5, 8, tzinfo=timezone.utc)
 
 
-# ------------------------------------------------------------------ Extractor
+# ------------------------------------------------------------------ Extractor (the full contract is in test_extractor.py)
+def texts(result):
+    return [f.text for f in result.facts]
+
+
+def item(text, evidence, category="other"):
+    return {"text": text, "evidence": evidence, "category": category}
+
+
 def test_extractor_returns_cleaned_facts_and_prompts_with_turn():
-    llm = FakeLLM(queue=['```json\n{"facts": ["User has a shellfish allergy", " ", '
-                         '"user has a shellfish allergy", "User does not want to discuss their divorce"]}\n```'])
-    facts = Extractor(llm).extract(Turn(user_id="u", speaker="Melanie", text="I'm allergic", timestamp=TS))
-    assert facts == ["User has a shellfish allergy", "User does not want to discuss their divorce"]
+    llm = FakeLLM(queue=['```json\n{"facts": [' + ", ".join(json.dumps(i) for i in [
+        item("Melanie has a shellfish allergy", "I'm allergic", "health"), item(" ", "I'm allergic"),
+        item("melanie has a shellfish allergy", "I'm allergic"),
+        item("Melanie does not want to discuss their divorce", "I'm allergic")]) + ']}\n```'])
+    out = Extractor(llm).extract(Turn(user_id="u", speaker="Melanie", text="I'm allergic", timestamp=TS))
+    assert texts(out) == ["Melanie has a shellfish allergy", "Melanie does not want to discuss their divorce"]
+    assert [d.reason for d in out.dropped] == ["schema_invalid", "duplicate"]
     call = llm.calls[0]
     assert call["system"] == prompts.EXTRACTOR_SYSTEM and call["json_mode"]
     assert "Speaker: Melanie" in call["user"] and "Timestamp: 2023-05-08" in call["user"]
 
 
 def test_extractor_small_talk_is_empty():
-    assert Extractor(FakeLLM(queue=[{"facts": []}])).extract(Turn(user_id="u", text="hello!")) == []
+    assert texts(Extractor(FakeLLM(queue=[{"facts": []}])).extract(Turn(user_id="u", text="hello!"))) == []
 
 
 def test_extractor_malformed_output_degrades_to_empty():
-    assert Extractor(FakeLLM(queue=["total garbage", "still garbage"])).extract(Turn(user_id="u", text="x")) == []
-    assert Extractor(FakeLLM(queue=[{"facts": "not a list"}, {"wrong": 1}])).extract(Turn(user_id="u", text="x")) == []
+    assert texts(Extractor(FakeLLM(queue=["total garbage", "still garbage"])).extract(Turn(user_id="u", text="x"))) == []
+    assert texts(Extractor(FakeLLM(queue=[{"facts": "not a list"}, {"wrong": 1}])).extract(Turn(user_id="u", text="x"))) == []
 
 
 def test_extractor_repair_recovers():
-    llm = FakeLLM(queue=["oops", {"facts": ["User likes tea"]}])
-    assert Extractor(llm).extract(Turn(user_id="u", text="x")) == ["User likes tea"]
+    llm = FakeLLM(queue=["oops", {"facts": [item("User likes tea", "x")]}])
+    assert texts(Extractor(llm).extract(Turn(user_id="u", text="x"))) == ["User likes tea"]
 
 
 def test_extractor_llm_error_degrades_to_empty():
-    assert Extractor(FakeLLM(queue=[LLMError("down")])).extract(Turn(user_id="u", text="x")) == []
+    assert texts(Extractor(FakeLLM(queue=[LLMError("down")])).extract(Turn(user_id="u", text="x"))) == []
 
 
 def test_extractor_passthrough_makes_no_llm_call():
     llm = FakeLLM()
     out = Extractor(llm, passthrough=True).extract(Turn(user_id="u", speaker="Bob", text="I like tea"))
-    assert out == ["Bob: I like tea"] and llm.calls == []
+    assert texts(out) == ["Bob: I like tea"] and llm.calls == [] and out.llm_calls == 0
 
 
 # ---- never invent dates
@@ -69,7 +80,7 @@ def test_invented_dates_detector(fact, turn, expected):
 
 
 def test_extractor_without_timestamp_prompt_has_no_timestamp_line_and_forbids_dates():
-    llm = FakeLLM(queue=[{"facts": ["User plans to travel to Bangkok next month"]}])
+    llm = FakeLLM(queue=[{"facts": [item("User plans to travel to Bangkok next month", "planning a trip to Bangkok next month")]}])
     Extractor(llm).extract(Turn(user_id="u", text="I'm planning a trip to Bangkok next month."))
     assert "Timestamp:" not in llm.calls[0]["user"]
     assert "never write a month name" in prompts.EXTRACTOR_SYSTEM
@@ -87,6 +98,11 @@ def test_extractor_prompt_preserves_tense_and_polarity():
     assert '"User no longer drinks coffee"' in system
 
 
+def example_facts():
+    """Every fact object of the few-shot examples in the extractor prompt."""
+    return [f for m in re.findall(r'^\{"facts": (\[.*\])\}$', prompts.EXTRACTOR_SYSTEM, re.M) for f in json.loads(m)]
+
+
 def test_extractor_prompt_phrases_revocations_and_boundaries_as_standing_preferences():
     from cmem.classifier import KeywordClassifier
     from cmem.types import CriticalityLabel as L
@@ -95,17 +111,17 @@ def test_extractor_prompt_phrases_revocations_and_boundaries_as_standing_prefere
     assert "STANDING PREFERENCES" in system
     assert '"User does not want daily news summaries"' in system  # the rule's own example
     assert 'Do not describe\n  them as events or processes ("User stops receiving daily news summaries"' in system
-    # the revoked_2 turn from our real run now yields the standing-preference fact, as a few-shot example
+    # the revoked_2 turn from our real run yields the standing-preference fact, as a few-shot example
     ex = re.search(r'Turn: "Actually, stop the daily news summaries, they\'re too much\."\n(\{.*\})', system)
-    assert ex and json.loads(ex.group(1))["facts"] == ["User does not want daily news summaries"]
-    example_facts = [f for m in re.findall(r'^\{"facts": (\[.*\])\}$', system, re.M) for f in json.loads(m)]
-    assert len(example_facts) >= 12
+    assert ex and [f["text"] for f in json.loads(ex.group(1))["facts"]] == ["User does not want daily news summaries"]
+    example_texts = [f["text"] for f in example_facts()]
+    assert len(example_texts) >= 12
     # no example describes a revocation as an event or process
-    assert not [f for f in example_facts if re.search(r"\bstops?\b|asked to stop|receiving", f, re.I)]
+    assert not [f for f in example_texts if re.search(r"\bstops?\b|asked to stop|receiving", f, re.I)]
     # the standing phrasing is what the (keyword) classifier recognises as protected: every revocation/boundary
     # example in the prompt must be labelled protected
     kw = KeywordClassifier()
-    standing = [f for f in example_facts if re.search(r"does not want|no longer wants", f)]
+    standing = [f for f in example_texts if re.search(r"does not want|no longer wants", f)]
     assert "User does not want daily news summaries" in standing and "User does not want workout reminders" in standing
     assert "User does not want to be asked about their father" in standing
     for fact in standing:
@@ -115,33 +131,37 @@ def test_extractor_prompt_phrases_revocations_and_boundaries_as_standing_prefere
 
 
 def test_extractor_keeps_past_tense_fact_from_model_untouched():
-    llm = FakeLLM(queue=[{"facts": ["User used to love sushi"]}])
-    assert Extractor(llm).extract(Turn(user_id="u", text="I used to love sushi")) == ["User used to love sushi"]
+    llm = FakeLLM(queue=[{"facts": [item("User used to love sushi", "I used to love sushi")]}])
+    assert texts(Extractor(llm).extract(Turn(user_id="u", text="I used to love sushi"))) == ["User used to love sushi"]
     assert "I used to love sushi" in llm.calls[0]["user"]
 
 
 def test_extractor_asks_to_rewrite_facts_with_invented_dates():
+    turn_text = "I'm planning a trip to Bangkok next month. I like Thai food."
     llm = FakeLLM(queue=[
-        {"facts": ["User plans to travel to Bangkok in June 2023", "User likes Thai food"]},
-        {"facts": ["User plans to travel to Bangkok next month"]},
+        {"facts": [item("User plans to travel to Bangkok in June 2023", "planning a trip to Bangkok next month"),
+                   item("User likes Thai food", "I like Thai food")]},
+        {"facts": [item("User plans to travel to Bangkok next month", "planning a trip to Bangkok next month")]},
     ])
-    turn = Turn(user_id="u", text="I'm planning a trip to Bangkok next month. I like Thai food.")
-    facts = Extractor(llm).extract(turn)
-    assert facts == ["User likes Thai food", "User plans to travel to Bangkok next month"]
-    assert len(llm.calls) == 2
+    out = Extractor(llm).extract(Turn(user_id="u", text=turn_text))
+    assert texts(out) == ["User likes Thai food", "User plans to travel to Bangkok next month"]
+    assert len(llm.calls) == 2 and out.llm_calls == 2
     assert "June 2023" in llm.calls[1]["user"] and "NO timestamp" in llm.calls[1]["user"]
+    assert [(d.text, d.reason) for d in out.dropped] == [("User plans to travel to Bangkok in June 2023", "date_not_in_turn")]
 
 
 def test_extractor_drops_facts_that_still_invent_dates():
-    llm = FakeLLM(queue=[{"facts": ["User travels in June 2023"]}, {"facts": ["User travels in June 2023"]}])
-    assert Extractor(llm).extract(Turn(user_id="u", text="I travel next month")) == []
+    bad = item("User travels in June 2023", "I travel next month")
+    llm = FakeLLM(queue=[{"facts": [bad]}, {"facts": [bad]}])
+    out = Extractor(llm).extract(Turn(user_id="u", text="I travel next month"))
+    assert texts(out) == [] and [d.reason for d in out.dropped] == ["date_not_in_turn"]
     assert len(llm.calls) == 2  # exactly one rewrite attempt
 
 
 def test_extractor_allows_dates_when_turn_has_timestamp():
-    llm = FakeLLM(queue=[{"facts": ["Melanie went camping on 2023-05-07"]}])
-    facts = Extractor(llm).extract(Turn(user_id="u", speaker="Melanie", text="Yesterday I went camping", timestamp=TS))
-    assert facts == ["Melanie went camping on 2023-05-07"] and len(llm.calls) == 1
+    llm = FakeLLM(queue=[{"facts": [item("Melanie went camping on 2023-05-07", "Yesterday I went camping")]}])
+    out = Extractor(llm).extract(Turn(user_id="u", speaker="Melanie", text="Yesterday I went camping", timestamp=TS))
+    assert texts(out) == ["Melanie went camping on 2023-05-07"] and len(llm.calls) == 1
 
 
 # ------------------------------------------------------------------ Manager (batch, Mem0-style)

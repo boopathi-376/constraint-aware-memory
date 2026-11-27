@@ -30,6 +30,7 @@ from cmem.types import (
     AuditEntry,
     Criticality,
     CriticalityLabel,
+    Fact,
     FactInfo,
     GateAction,
     GateDecision,
@@ -106,7 +107,11 @@ class MemorySystem:
         self.store = store or MemoryStore(settings.store.path, build_embedder(settings.embeddings), settings.store.min_similarity)
         self.classifier = classifier or build_classifier(settings.classifier, llm)
         self.gate = gate or CriticalityGate(settings.gate)
-        self.extractor = Extractor(llm, passthrough=not settings.pipeline.use_extractor)
+        self.extractor = Extractor(llm, passthrough=not settings.pipeline.use_extractor,
+                                   max_facts=settings.pipeline.max_facts_per_turn, context_turns=settings.pipeline.extractor_context)
+        self._history: dict[str, list[Turn]] = {}  # per user: the turns of the session so far (any speaker), the extractor's context
+        self._turn_facts: list[Fact] = []  # the facts (with evidence) of the turn being ingested
+        self._turn_id: Optional[str] = None
         self.manager = MemoryManager(llm, settings.pipeline.manager_variant)
         self.answerer = Answerer(llm, mode=settings.pipeline.answer_mode)
         self._session = uuid.uuid4().hex[:6]
@@ -144,6 +149,7 @@ class MemorySystem:
             return self._ingest_turn(user_id, turn, speaker)
         finally:
             self._turn_classified = self._turn_conflicts = None
+            self._turn_facts, self._turn_id = [], None  # provenance only exists while a turn is being ingested
 
     def _ingest_turn(self, user_id: str, turn: Turn | str, speaker: str) -> TurnResult:
         self._turns += 1
@@ -152,16 +158,20 @@ class MemorySystem:
             turn = Turn(user_id=user_id, speaker=speaker, text=turn, turn_id=turn_id)
         elif turn.turn_id is None:
             turn = turn.model_copy(update={"turn_id": turn_id})
-        facts = self.extractor.extract(turn)
+        extraction = self.extractor.extract(turn, self._history.get(user_id, []))
+        self._remember_turn(user_id, turn)
+        fact_objs = extraction.facts
+        facts = [f.text for f in fact_objs]  # the manager, the classifier and the gate only ever see the texts
+        self._turn_facts, self._turn_id = fact_objs, turn.turn_id
         requests_on = self.settings.pipeline.user_requests and is_user_speaker(turn.speaker)  # only the USER's own turns qualify
         if not facts and not requests_on:
-            return TurnResult(turn=turn, facts=[], outcomes=[])
+            return TurnResult(turn=turn, facts=[], outcomes=[], extraction=extraction)
         # Mem0-style: one manager call per turn over the union of the top-k memories of every fact.
         scores = self._retrieve_union(user_id, facts)
         self._refresh_retrieved(user_id, scores)  # labels of another classifier / unknown labels are redone BEFORE the gate sees them
         user_outcomes = self._user_requests(user_id, turn, facts) if requests_on else []
         if not facts:
-            return TurnResult(turn=turn, facts=[], outcomes=user_outcomes)
+            return TurnResult(turn=turn, facts=[], outcomes=user_outcomes, extraction=extraction)
         similar = [{"id": rec.id, "text": rec.text} for rec, _ in scores.values() if not self._gone(user_id, rec.id)]
         outcomes: list[OperationOutcome] = list(user_outcomes)
         appended: set[str] = set()  # texts appended this turn (preserve_append), to avoid duplicates
@@ -170,7 +180,23 @@ class MemorySystem:
         # a fact of a turn that deleted / changed a memory on request is not stored again by the ingress guard ("forget my
         # allergy" would otherwise be stored as a new allergy memory)
         fact_info, ingress_outcomes = self._ingress(user_id, facts, outcomes, turn.turn_id, add=not any(o.applied for o in user_outcomes))
-        return TurnResult(turn=turn, facts=facts, outcomes=outcomes + ingress_outcomes, fact_info=fact_info)
+        return TurnResult(turn=turn, facts=facts, outcomes=outcomes + ingress_outcomes, fact_info=fact_info, extraction=extraction)
+
+    def _remember_turn(self, user_id: str, turn: Turn) -> None:
+        """Keep the turn as context for the next ones (any speaker; only the last 50 are kept, the extractor shows the last few)."""
+        hist = self._history.setdefault(user_id, [])
+        hist.append(turn)
+        del hist[:-50]
+
+    def _provenance(self, op: ProposedOperation) -> tuple[Optional[str], Optional[str]]:
+        """Where the memory an ADD / UPDATE writes came from: (evidence quote(s), turn id). The evidence is that of the facts the
+        operation was based on (`source_facts`, else the fact whose text it equals); several quotes are joined with " | "."""
+        facts = self._turn_facts
+        idx = [i for i in (op.source_facts or []) if 0 <= i < len(facts)]
+        if not idx and op.text:
+            idx = [i for i, f in enumerate(facts) if _norm(f.text) == _norm(op.text)]
+        quotes = list(dict.fromkeys(facts[i].evidence for i in idx if facts[i].evidence))
+        return (" | ".join(quotes) or None), self._turn_id
 
     # ------------------------------------------------------------------ ingress guard
 
@@ -273,9 +299,10 @@ class MemorySystem:
         self, user_id: str, index: int, fact: str, crit: Criticality, turn_id: Optional[str]
     ) -> OperationOutcome:
         reason = self.gate.ingress_reason(crit)
-        rec = self.store.add(user_id, fact, crit, source_turn=turn_id, classifier_id=self.classifier_id, actor=Actor.AGENT)
+        evidence = self._turn_facts[index].evidence if 0 <= index < len(self._turn_facts) else None
+        rec = self.store.add(user_id, fact, crit, source_turn=turn_id, classifier_id=self.classifier_id, evidence=evidence, actor=Actor.AGENT)
         self.store.log_audit(
-            AuditEntry(
+            AuditEntry(source_turn=turn_id, evidence=evidence,
                 user_id=user_id, actor=Actor.AGENT, op=OpType.ADD, memory_id=rec.id, proposed_text=fact,
                 allowed=True, action_taken=INGRESS_ADDED, reason=reason,
                 rationale="ingress guard: protected fact was not persisted by the manager",
@@ -395,9 +422,10 @@ class MemorySystem:
             )
         try:
             if op.op == OpType.ADD:
+                evidence, _ = self._provenance(op)
                 rec = self.store.add(
                     user_id, op.text or "", self._classify(op.text), source_turn=turn_id,
-                    classifier_id=self.classifier_id, actor=op.actor,
+                    classifier_id=self.classifier_id, evidence=evidence, actor=op.actor,
                 )
                 return OperationOutcome(operation=op, decision=decision, applied=True, memory_id=rec.id)
             if op.op in (OpType.UPDATE, OpType.DELETE):
@@ -406,8 +434,9 @@ class MemorySystem:
                 if op.op == OpType.UPDATE:
                     # the memory is re-labelled from its NEW text (a revocation arriving as an UPDATE
                     # of a normal memory makes the memory protected from then on)
+                    evidence, source = self._provenance(op)
                     self.store.update(user_id, target.id, op.text or "", self._classify(op.text),
-                                      classifier_id=self.classifier_id, actor=op.actor)
+                                      classifier_id=self.classifier_id, evidence=evidence, source_turn=turn_id or source, actor=op.actor)
                 else:
                     self.store.soft_delete(user_id, target.id, actor=op.actor)
                 return OperationOutcome(
@@ -445,6 +474,8 @@ class MemorySystem:
         applied_or_blocked = outcome.applied or not decision.allowed
         self.store.log_audit(
             AuditEntry(
+                source_turn=self._turn_id if op.op in (OpType.ADD, OpType.UPDATE) else None,
+                evidence=self._provenance(op)[0] if op.op in (OpType.ADD, OpType.UPDATE) else None,
                 user_id=user_id,
                 actor=actor or op.actor,
                 op=op.op,

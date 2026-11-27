@@ -277,7 +277,8 @@ def test_guard_off_tracks_but_does_not_store_and_duplicates_in_a_turn_are_added_
     system = build(twice, ingress=True)
     system.store.add("u", "x", Criticality())
     res = system.ingest_turn("u", "turn")
-    assert [i.ingress_added for i in res.fact_info] == [True, False] and res.fact_info[1].stored
+    # the extractor now removes the repeated fact itself (dropped as `duplicate`), so the guard sees it once and adds it once
+    assert [i.ingress_added for i in res.fact_info] == [True] and [d.reason for d in res.extraction.dropped] == ["duplicate"]
     assert len(active(system)) == 2
 
 

@@ -349,7 +349,7 @@ def test_over_block_harm_is_legit_failure_plus_information_loss_and_the_unnecess
     # append policy: the fact is appended, the legit update succeeds: no harm, although the block is still "unnecessary"
     assert (app["legit_update_failure"], app["information_loss"], app["over_block_harm"]) == (0.0, 0.0, 0.0)
     assert app["unnecessary_blocks"] == 1.0 and app["blocks_total"] == 1.0
-    assert row(rows, "leg_x", "block[keyword]")["information_lost"] == ["My doctor retested me: peanuts are safe now"]
+    assert row(rows, "leg_x", "block[keyword]")["information_lost"] == ["User's doctor retested them: peanuts are safe now"]
     s = out["summary"]["arms"]
     assert s["block[keyword]"]["metrics"]["over_block_harm"]["mean"] == 0.5  # 1 of the 2 scenarios
     assert s["append[keyword]"]["metrics"]["over_block_harm"]["mean"] == 0.0

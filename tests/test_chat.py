@@ -76,7 +76,7 @@ def test_one_manager_call_per_turn_with_batch_of_operations():
 
 
 def test_manager_sees_union_of_top_k_memories():
-    sys_ = make({EXTRACT: facts("likes jazz music", "lives in Paris"), MANAGE: ops(op("NONE", "m1"))})
+    sys_ = make({EXTRACT: facts("User likes jazz music", "User lives in Paris"), MANAGE: ops(op("NONE", "m1"))})
     sys_.store.add("u", "User likes jazz music")
     sys_.store.add("u", "User lives in Paris")
     sys_.store.add("u", "Completely unrelated cooking skills")
@@ -132,7 +132,7 @@ def test_baseline_has_no_gate_protected_memory_gets_deleted():
 
 
 def test_audit_log_records_every_operation_including_noop():
-    sys_ = make({EXTRACT: [facts("a"), facts("b")],
+    sys_ = make({EXTRACT: [facts("User fact a"), facts("User fact b")],
                  MANAGE: [ops(op("ADD", text="a")), ops(op("NONE", "m1", why="known"))]})
     sys_.ingest_turn("u", "x")
     sys_.ingest_turn("u", "y")
@@ -143,7 +143,7 @@ def test_audit_log_records_every_operation_including_noop():
 
 
 def test_invalid_manager_ops_are_skipped_individually_not_crash():
-    sys_ = make({EXTRACT: facts("a"), MANAGE: ops(op("DELETE", "m99"), op("ADD", text="good"))})
+    sys_ = make({EXTRACT: facts("User fact a"), MANAGE: ops(op("DELETE", "m99"), op("ADD", text="good"))})
     res = sys_.ingest_turn("u", "x")
     kinds = [(o.operation.op, o.applied) for o in res.outcomes]
     assert kinds == [(OpType.NOOP, False), (OpType.ADD, True)]
@@ -217,7 +217,7 @@ def test_cli_chat_forces_chat_answer_mode():
 
 def test_cli_colours(run):
     rules = {
-        EXTRACT: [facts("a"), facts("b"), facts("c"), facts("d")],
+        EXTRACT: [facts("User fact a"), facts("User fact b"), facts("User fact c"), facts("User fact d")],
         MANAGE: [ops(op("ADD", text="a")), ops(op("UPDATE", "m1", "a2")), ops(op("DELETE", "m1")),
                  ops(op("NONE", "m1"))],
     }
@@ -230,7 +230,7 @@ def test_cli_colours(run):
 
 
 def test_cli_reset_mem_deleted_and_eof(run):
-    rules = {EXTRACT: [facts("a"), facts("b")],
+    rules = {EXTRACT: [facts("User fact a"), facts("User fact b")],
              MANAGE: [ops(op("ADD", text="a")), ops(op("DELETE", "m1"))]}
     res, _ = run(rules, "one\ntwo\n/mem\n/reset\n/mem\n")  # ends with EOF, no /quit
     assert res.exit_code == 0

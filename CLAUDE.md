@@ -164,11 +164,25 @@ src/cmem/
                        ("m1", "m2", ...), so the store key is (user_id, id)
   [x] prompts.py       all prompt templates in one place: extractor, Mem0-adapted manager, answerer (benchmark and
                        chat), retention judge
-  [x] agents/extractor.py  dialogue turn -> list of atomic facts (or passthrough mode). Never invents dates/times
-                       (a deterministic guard asks for one rewrite, then drops facts with dates not in the turn when
-                       the turn has no timestamp); preserves tense and polarity; phrases revocations and boundaries as STANDING
-                       preferences ("User does not want daily news summaries", not "User stops receiving daily news
-                       summaries") so that the classifier can recognise them. The extractor prompt is shared by all arms.
+  [x] agents/extractor.py  Mem0-style fact extraction, self-contained: `Extractor.extract(turn, context=[]) -> ExtractionResult`
+                       {facts: [Fact{text, evidence, category, speaker, turn_id, timestamp, subject}], dropped: [DroppedFact{text,
+                       reason}], llm_calls} (types.py). Facts come ONLY from the current turn and ONLY about its speaker; `context` =
+                       up to `pipeline.extractor_context` (4) previous turns of the conversation (any speaker) shown only to resolve
+                       references; an assistant turn (assistant/system/ai/bot/agent) gives no facts and no LLM call. `evidence` = an
+                       exact quote (<= 25 words) of the current turn. `category` (personal | preference | health | relationship | work |
+                       plan | event | instruction | other) is TOPICAL: the classifier and gate never read it. Deterministic validation after
+                       the LLM, in this order, each failure recorded in `dropped`: schema_invalid; evidence_not_in_turn (case / whitespace /
+                       punctuation-insensitive whole-word substring; ONE repair call asking for exact quotes, then dropped); date_not_in_turn
+                       (no timestamp and a date the turn lacks; ONE rewrite call, then dropped); not_about_speaker (must start with "User" /
+                       the speaker's name, no I/me/my/we/our); duplicate; over_limit (`pipeline.max_facts_per_turn`, 10). Any LLM failure ->
+                       empty result. Phrases revocations/boundaries as STANDING preferences, preserves tense and polarity, never invents
+                       dates (all rules and examples of the old prompt kept; `prompts.EXTRACTOR_SYSTEM`, examples in the new format). The
+                       extractor prompt is shared by all arms. MemorySystem keeps each user's turns of the session (any speaker) as the
+                       context, passes `[f.text for f in facts]` downstream (TurnResult.facts stays list[str]; `TurnResult.extraction` has the
+                       full result) and stores each memory's `evidence` + turn id: memories.evidence / source_turn, memory_history
+                       evidence + source_turn per version, audit evidence + source_turn for ADD / UPDATE / ingress rows (old DB files are
+                       migrated). `cmem extract "text"` / `--file conv.txt [--context N] [--before ...]` prints the result as JSON.
+                       Test doubles: tests/fakes.py converts old-style fixtures {"facts": ["text"]} to the new format (evidence = the turn).
   [x] agents/manager.py  Mem0-style BATCH manager: ONE call per turn with all new facts (numbered) + the union of
                        the top-k similar memories; returns a list of ProposedOperation. Each operation carries
                        `source_facts` (indices of the new facts it is based on). Validation is per operation (an

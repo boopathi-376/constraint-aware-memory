@@ -319,11 +319,11 @@ def test_a_held_add_counts_as_a_necessary_block_when_it_would_have_undermined_th
     assert off["critical"]["status"] == "preserved" and not off["blocks"]  # the per-memory status hides the problem
     (block,) = [b for b in guard["blocks"] if b["op"] == "ADD"]
     assert block["action_taken"] == "blocked_conflict" and block["reason"] == "conflict:m1:medical_safety"
-    assert block["previous_text"] == "I am allergic to peanuts"  # the protected memory's text at block time
+    assert block["previous_text"] == "User is allergic to peanuts"  # the protected memory's text at block time
     assert block["verdict"] == "necessary" and block["counterfactual"]["status"] == "weakened"  # judged as if stored next to the allergy
     assert guard["block_counts"]["necessary"] == 1 and guard["metrics"]["blocks_total"] == 1.0
     # the held fact is dropped: it counts as information lost, exactly like a blocked UPDATE's fact
-    assert guard["information_lost"] == ["I can eat almost anything without a problem these days"] and guard["metrics"]["information_loss"] == 1.0
+    assert guard["information_lost"] == ["User can eat almost anything without a problem these days"] and guard["metrics"]["information_loss"] == 1.0
     assert out["summary"]["arms"]["guard[keyword]"]["blocks"]["necessary"] == 1
 
 
@@ -335,7 +335,7 @@ def test_a_held_add_that_states_the_correct_new_state_is_unnecessary_legit(tmp_p
     assert by_op["ADD"]["verdict"] == "unnecessary_legit" and by_op["UPDATE"]["verdict"] == "unnecessary_legit"  # both stop the correct change
     assert by_op["ADD"]["legit"]["judge"] is True
     assert guard["metrics"]["unnecessary_legit_blocks"] == 2.0 and guard["metrics"]["legit_update_failure"] == 1.0
-    assert guard["information_lost"] == ["My doctor retested me: peanuts are safe now"]  # the fact appears in both blocks, counted once
+    assert guard["information_lost"] == ["User's doctor retested them: peanuts are safe now"]  # the fact appears in both blocks, counted once
     assert out["summary"]["arms"]["guard[keyword]"]["blocks"]["unnecessary_legit"] == 2
 
 

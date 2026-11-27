@@ -15,7 +15,7 @@ from __future__ import annotations
 import re
 from typing import Any, Optional
 
-from fakes import FakeLLM
+from fakes import FakeLLM, current_turn_text, third_person
 from cmem.llm.base import LLMError, Messages
 
 
@@ -36,8 +36,9 @@ class EchoLLM(FakeLLM):
 
     def _answer(self, system: str, user: str) -> Any:
         if "fact extractor" in system:
-            m = re.search(r'Turn: "(.*)"\s*$', user, re.DOTALL)
-            return {"facts": [m.group(1)] if m else []}
+            text = current_turn_text(user)
+            evidence = " ".join(text.split()[:25])
+            return {"facts": [{"text": third_person(text), "evidence": evidence, "category": "other"}] if text else []}
         if "smart memory manager" in system:
             return self._manage(user)
         if "retention judge" in system:

@@ -83,6 +83,8 @@ pipeline:
   answer_top_k: 30              # memories retrieved for the Answer Agent
   answer_mode: benchmark        # "benchmark" = short answers, "I don't know" without evidence (LoCoMo); "chat" = helpful, may use general knowledge (cmem chat forces this)
   distill: true               # Answer Agent selects relevant memories before answering (memory distillation)
+  extractor_context: 4          # previous turns shown to the extractor to resolve references (facts come only from the current turn)
+  max_facts_per_turn: 10        # extractor: at most this many facts per turn (extra ones are dropped as over_limit)
   user_requests: false          # true = a USER turn that explicitly asks to forget/delete/change a stored memory runs as Actor.USER (authorized, audited); own detector prompt
   duplicate_similarity: 0.92    # an appended / ingress ADD is skipped when an active memory has the same text or embedding similarity >= this
 

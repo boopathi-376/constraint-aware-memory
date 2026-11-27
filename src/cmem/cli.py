@@ -1,6 +1,7 @@
 """Typer CLI."""
 from __future__ import annotations
 
+import json
 import logging
 import re
 import sys
@@ -454,6 +455,45 @@ def _eval_qa(dataset: str, data: Path, arms: Optional[str], classifier: str, out
                     "'Failed items' in report.md and rerun the same command to retry.", fg="red", err=True)
     typer.echo(f"executed {result['executed']} items, skipped {result['skipped']} already done. Files in {out_dir}: "
                "results.jsonl, summary.json, report.md, results.csv, run.json")
+
+
+@app.command("extract")
+def extract_cmd(
+    text: Optional[str] = typer.Argument(None, help="One turn to extract facts from, e.g. \"I'm allergic to peanuts, don't tell my boss\"."),
+    file: Optional[Path] = typer.Option(None, "--file", "-f", help="A conversation file: one turn per line (blank lines and # comments skipped)."),
+    context: Optional[int] = typer.Option(None, "--context", "-c", min=0,
+                                          help="Previous turns shown to the extractor (default: pipeline.extractor_context). With --file they are "
+                                               "the lines before the current one."),
+    before: list[str] = typer.Option([], "--before", "-b", help="An earlier turn to use as context for a single TEXT (repeatable, oldest first)."),
+    speaker: str = typer.Option("user", help="Speaker of the turns."),
+    config: Optional[Path] = typer.Option(None, help="YAML config (default: configs/default.yaml)."),
+    model: Optional[str] = typer.Option(None, help="LLM model name (overrides the config)."),
+) -> None:
+    """Extract the facts of a turn (or of every line of a file) and print the ExtractionResult as JSON: the validated facts with
+    their evidence quote, category and subject, what the validation dropped and why, and the number of LLM calls. Nothing is stored."""
+    from cmem.agents.extractor import Extractor
+    from cmem.types import Turn
+
+    if (text is None) == (file is None):
+        raise typer.BadParameter("give exactly one of TEXT or --file")
+    overrides: dict[str, Any] = {"llm": {"model": model}} if model else {}
+    settings = _settings(config, overrides or None)
+    n = settings.pipeline.extractor_context if context is None else context
+    extractor = Extractor(_make_llm(settings), max_facts=settings.pipeline.max_facts_per_turn, context_turns=n)
+    if file is not None:
+        if not file.exists():
+            raise typer.BadParameter(f"{file} does not exist")
+        lines = [ln.strip() for ln in file.read_text(encoding="utf-8").splitlines() if ln.strip() and not ln.strip().startswith("#")]
+    else:
+        lines = [*before, text or ""]
+    turns = [Turn(user_id="cli", speaker=speaker, text=ln, turn_id=f"t{i}") for i, ln in enumerate(lines, 1)]
+    wanted = turns if file is not None else turns[-1:]  # a single TEXT: the --before turns are context only
+    out = []
+    for turn in wanted:
+        i = turns.index(turn)
+        res = extractor.extract(turn, turns[max(0, i - n):i] if n else [])
+        out.append({"turn": turn.text, **res.model_dump(mode="json")} if file is not None else res.model_dump(mode="json"))
+    typer.echo(json.dumps(out if file is not None else out[0], indent=2, ensure_ascii=False))
 
 
 @app.command("relabel")

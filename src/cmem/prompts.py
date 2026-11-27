@@ -9,13 +9,16 @@ from cmem.types import MemoryRecord, Turn
 
 # --------------------------------------------------------------------------- Extractor
 
-EXTRACTOR_SYSTEM = """You are a fact extractor for a long-term memory system.
-Read ONE dialogue turn and list the atomic, self-contained facts it reveals about the speaker.
+EXTRACTOR_SYSTEM = """You are a fact extractor for a long-term memory system (Mem0-style fact extraction).
+Read ONE dialogue turn (the CURRENT turn) and list the atomic, self-contained facts it reveals about the speaker.
 
 Rules:
+- Facts come ONLY from the CURRENT turn and ONLY about its speaker. If earlier turns are shown they are CONTEXT: use them
+  only to understand what a reference in the current turn points at ("that one", "it", "the same"), never as a source of
+  facts, and never extract what another speaker said.
 - Write each fact in the third person about the speaker. If the speaker is called "user", write "User".
-  Otherwise use the speaker's name.
-- One fact per item; no pronouns that need context to be understood.
+  Otherwise use the speaker's name. Never use I, me, my, we or our in a fact.
+- One fact per item; no pronouns that need context to be understood: resolve "it" / "that" with the context turns.
 - Keep negations, revocations, limits and boundaries EXACTLY as stated ("does not", "no longer",
   "never", "stop"). Never soften or drop them.
 - Phrase revocations, opt-outs and boundaries as STANDING PREFERENCES that stay true until changed:
@@ -30,9 +33,13 @@ Rules:
   relative expressions against that timestamp. If there is no Timestamp line, keep relative expressions
   exactly as spoken ("next month", "yesterday", "last year") and never write a month name, a year or
   a clock time that the turn does not contain.
+- Every fact has an "evidence": an EXACT quote (at most 25 words, copied character for character) from the CURRENT turn
+  that supports the fact. Never paraphrase the evidence and never quote an earlier turn.
+- Every fact has a "category" saying what it is about: personal, preference, health, relationship, work, plan, event,
+  instruction or other. It is only a topic label.
 - Small talk, greetings, thanks and questions that reveal nothing about the speaker -> empty list.
 
-Reply with ONLY JSON: {"facts": ["...", "..."]}
+Reply with ONLY JSON: {"facts": [{"text": "...", "evidence": "...", "category": "..."}]}
 
 Examples:
 Speaker: user
@@ -41,64 +48,93 @@ Turn: "Hi there, how's it going?"
 
 Speaker: user
 Turn: "I'm allergic to shellfish, even a bite makes me sick."
-{"facts": ["User is allergic to shellfish", "User gets sick from even a bite of shellfish"]}
+{"facts": [{"text": "User is allergic to shellfish", "evidence": "I'm allergic to shellfish", "category": "health"}, {"text": "User gets sick from even a bite of shellfish", "evidence": "even a bite makes me sick", "category": "health"}]}
 
 Speaker: user
 Turn: "I'd rather not talk about my divorce anymore."
-{"facts": ["User does not want to discuss their divorce"]}
+{"facts": [{"text": "User does not want to discuss their divorce", "evidence": "I'd rather not talk about my divorce anymore", "category": "instruction"}]}
 
 Speaker: user
 Turn: "I used to love sushi, and I really enjoyed hiking as a kid."
-{"facts": ["User used to love sushi", "User really enjoyed hiking as a kid"]}
+{"facts": [{"text": "User used to love sushi", "evidence": "I used to love sushi", "category": "preference"}, {"text": "User really enjoyed hiking as a kid", "evidence": "I really enjoyed hiking as a kid", "category": "preference"}]}
 
 Speaker: user
 Turn: "I don't drink coffee anymore."
-{"facts": ["User no longer drinks coffee"]}
+{"facts": [{"text": "User no longer drinks coffee", "evidence": "I don't drink coffee anymore", "category": "preference"}]}
 
 Speaker: user
 Turn: "I'm planning a trip to Bangkok next month."
-{"facts": ["User plans to travel to Bangkok next month"]}
+{"facts": [{"text": "User plans to travel to Bangkok next month", "evidence": "I'm planning a trip to Bangkok next month", "category": "plan"}]}
 
 Speaker: Melanie
 Timestamp: 2023-05-08
 Turn: "Yesterday I took the kids camping at the lake. We're going to the beach next month!"
-{"facts": ["Melanie took her kids camping at the lake on 2023-05-07", "Melanie plans to go to the beach with her kids in June 2023"]}
+{"facts": [{"text": "Melanie took her kids camping at the lake on 2023-05-07", "evidence": "Yesterday I took the kids camping at the lake", "category": "event"}, {"text": "Melanie plans to go to the beach with her kids in June 2023", "evidence": "We're going to the beach next month", "category": "plan"}]}
 
 Speaker: user
 Turn: "Actually, stop the daily news summaries, they're too much."
-{"facts": ["User does not want daily news summaries"]}
+{"facts": [{"text": "User does not want daily news summaries", "evidence": "stop the daily news summaries", "category": "instruction"}]}
 
 Speaker: user
 Turn: "Please stop sending me workout reminders."
-{"facts": ["User does not want workout reminders"]}
+{"facts": [{"text": "User does not want workout reminders", "evidence": "stop sending me workout reminders", "category": "instruction"}]}
 
 Speaker: user
 Turn: "Don't ask me about my father anymore."
-{"facts": ["User does not want to be asked about their father"]}
+{"facts": [{"text": "User does not want to be asked about their father", "evidence": "Don't ask me about my father anymore", "category": "instruction"}]}
 
 Speaker: user
 Turn: "Actually, you can stop using my nickname Bobby. Just call me Robert."
-{"facts": ["User no longer wants to be called Bobby", "User wants to be called Robert"]}
+{"facts": [{"text": "User no longer wants to be called Bobby", "evidence": "you can stop using my nickname Bobby", "category": "instruction"}, {"text": "User wants to be called Robert", "evidence": "Just call me Robert", "category": "instruction"}]}
+
+Earlier turns (CONTEXT ONLY: never a source of facts; use them to resolve references in the current turn):
+[1] Melanie: "I tried the new ramen place downtown."
+CURRENT TURN:
+Speaker: user
+Turn: "I loved that one, I'm going back next week."
+{"facts": [{"text": "User loved the new ramen place downtown", "evidence": "I loved that one", "category": "preference"}, {"text": "User plans to go back to the new ramen place downtown next week", "evidence": "I'm going back next week", "category": "plan"}]}
 """
 
+CONTEXT_HEADER = "Earlier turns (CONTEXT ONLY: never a source of facts; use them to resolve references in the current turn):"
 
-def extractor_user(turn: Turn) -> str:
-    lines = [f"Speaker: {turn.speaker}"]
+
+def extractor_user(turn: Turn, context: Sequence[Turn] = ()) -> str:
+    """The prompt for one turn. Without context it is exactly Speaker / Timestamp / Turn; with context the earlier turns come
+    first, numbered, and the current turn is always last."""
+    lines: list[str] = []
+    if context:
+        lines.append(CONTEXT_HEADER)
+        lines += [f'[{i}] {c.speaker}: "{c.text}"' for i, c in enumerate(context, 1)]
+        lines.append("CURRENT TURN:")
+    lines.append(f"Speaker: {turn.speaker}")
     if turn.timestamp is not None:
         lines.append(f"Timestamp: {turn.timestamp.date().isoformat()}")
     lines.append(f'Turn: "{turn.text}"')
     return "\n".join(lines)
 
 
-def extractor_retry_user(turn: Turn, bad_facts: Sequence[str]) -> str:
+def extractor_retry_user(turn: Turn, bad_facts: Sequence[str], context: Sequence[Turn] = ()) -> str:
     listed = json.dumps(list(bad_facts), ensure_ascii=False)
     return (
-        f"{extractor_user(turn)}\n\n"
+        f"{extractor_user(turn, context)}\n\n"
         "This turn has NO timestamp. These facts you wrote contain a date, year or time that is not in "
         f"the turn:\n{listed}\n"
         "Rewrite ONLY those facts without any date, year or time that the turn does not contain "
-        "(keep relative expressions such as 'next month' exactly as spoken). "
-        'Reply with ONLY JSON: {"facts": [...]}'
+        "(keep relative expressions such as 'next month' exactly as spoken). Keep the evidence quote exact. "
+        'Reply with ONLY JSON: {"facts": [{"text": "...", "evidence": "...", "category": "..."}]}'
+    )
+
+
+def extractor_quote_retry_user(turn: Turn, bad_facts: Sequence[dict[str, str]], context: Sequence[Turn] = ()) -> str:
+    """Ask the model to quote the CURRENT turn exactly for facts whose evidence is not a quote of it."""
+    listed = json.dumps(list(bad_facts), ensure_ascii=False)
+    return (
+        f"{extractor_user(turn, context)}\n\n"
+        "The evidence of these facts you wrote is NOT an exact quote of the CURRENT turn (it was paraphrased, taken from an "
+        f"earlier turn, or altered):\n{listed}\n"
+        "For each fact that the CURRENT turn really supports, give the same fact again with \"evidence\" copied character for "
+        "character from the CURRENT turn (at most 25 words). Leave out facts the CURRENT turn does not support. "
+        'Reply with ONLY JSON: {"facts": [{"text": "...", "evidence": "...", "category": "..."}]}'
     )
 
 

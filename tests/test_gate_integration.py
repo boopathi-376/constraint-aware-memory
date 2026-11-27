@@ -273,7 +273,7 @@ def _append_system(manager_ops, facts_, existing="User is allergic to penicillin
 
 def test_append_falls_back_to_merged_text_and_warns_when_source_facts_missing_or_invalid(caplog):
     for bad in (None, [], [7], ["x"]):
-        system = _append_system(ops(op("UPDATE", "m1", "MERGED text", src=bad)), ["fact a", "fact b"])
+        system = _append_system(ops(op("UPDATE", "m1", "MERGED text", src=bad)), ["User fact a", "User fact b"])
         with caplog.at_level("WARNING", logger="cmem"):
             caplog.clear()
             res = system.ingest_turn("u", "x")
@@ -285,11 +285,11 @@ def test_append_falls_back_to_merged_text_and_warns_when_source_facts_missing_or
 
 
 def test_append_dedupes_the_same_fact_blocked_twice_in_one_turn():
-    system = _append_system(ops(op("UPDATE", "m1", "x", src=[0]), op("UPDATE", "m2", "y", src=[0])), ["fact a"])
+    system = _append_system(ops(op("UPDATE", "m1", "x", src=[0]), op("UPDATE", "m2", "y", src=[0])), ["User fact a"])
     system.store.add("u", "User is allergic to shellfish", KeywordClassifier().classify("User is allergic to shellfish"))
     res = system.ingest_turn("u", "x")
     assert [o.operation.op for o in res.outcomes] == [OpType.UPDATE, OpType.ADD, OpType.UPDATE]
-    assert [r.text for r in system.store.list("u")].count("fact a") == 1
+    assert [r.text for r in system.store.list("u")].count("User fact a") == 1
 
 
 def test_append_classifies_each_source_fact_separately():

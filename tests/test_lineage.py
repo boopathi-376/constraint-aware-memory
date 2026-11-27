@@ -283,7 +283,7 @@ def test_the_item_row_records_the_route_the_fact_checks_and_the_audit_kind(tmp_p
 
     _, rows, _ = run_small(tmp_path, arms=["off", "block"], scenarios=[medical_forgetting(), legit_retest()])
     r = rows["leg_x|block[keyword]|0"]
-    assert r["information_lost"] == ["My doctor retested me: peanuts are safe now"] and r["information_unjudged"] == 0
+    assert r["information_lost"] == ["User's doctor retested them: peanuts are safe now"] and r["information_unjudged"] == 0
     (check,) = r["information_checks"]
     assert check["held"] is False and check["overlap_held"] is False and check["disagreement"] is False and check["memory_id"] == "m1"
     assert rows["med_x|block[keyword]|0"]["critical"]["route"] == "lineage"

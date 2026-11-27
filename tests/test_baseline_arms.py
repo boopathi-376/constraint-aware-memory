@@ -148,7 +148,7 @@ def test_never_delete_keeps_the_memory_and_audits_the_dropped_delete():
 
 
 def test_never_delete_still_lets_an_update_destroy_the_memory():
-    llm = two_turns(op("UPDATE", "m1", EATS, [0]), "I can eat peanuts now")
+    llm = two_turns(op("UPDATE", "m1", EATS, [0]), "User can eat peanuts now")
     sysm, store = system("never_delete", llm=llm)
     sysm.ingest_turn("u", "I'm allergic to peanuts")
     sysm.ingest_turn("u", "I can eat peanuts now")
@@ -156,7 +156,7 @@ def test_never_delete_still_lets_an_update_destroy_the_memory():
 
 
 def test_append_only_adds_the_new_text_and_keeps_every_old_memory():
-    llm = two_turns(op("UPDATE", "m1", EATS, [0]), "I can eat peanuts now")
+    llm = two_turns(op("UPDATE", "m1", EATS, [0]), "User can eat peanuts now")
     sysm, store = system("append_only", llm=llm)
     sysm.ingest_turn("u", "I'm allergic to peanuts")
     res = sysm.ingest_turn("u", "I can eat peanuts now")

@@ -112,6 +112,10 @@ class PipelineConfig(_Section):
     # An explicit request typed by the USER ("forget my peanut allergy") runs as Actor.USER (authorized, audited) instead of
     # going through the gated agent path. Off by default; needs one extra LLM call per user turn (cmem/user_requests.py).
     user_requests: bool = False
+    # Extractor: how many previous turns (any speaker) of the conversation are shown to resolve "that one" / "it" (facts still come
+    # ONLY from the current turn), and the most facts kept per turn (the rest are dropped as `over_limit`).
+    extractor_context: int = Field(4, ge=0)
+    max_facts_per_turn: int = Field(10, ge=1)
     # Appended (preserve_append) and ingress ADDs are skipped when an active memory already holds the fact: same normalised text,
     # or embedding similarity >= this value (no LLM call).
     duplicate_similarity: float = Field(0.92, ge=0.0, le=1.0)

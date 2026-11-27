@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from enum import Enum
-from typing import Any, Optional
+from typing import Any, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -54,6 +54,7 @@ class MemoryRecord(BaseModel):
     deleted: bool = False
     version: int = 1
     label_source: str = "classifier"  # classifier | manual | classifier_failed
+    evidence: Optional[str] = None  # the exact quote(s) of the turn the memory's text is based on (the extractor's `evidence`)
     classifier_id: str = ""  # which classifier (type:model:version) produced the label; "" = unknown / legacy / manual
 
 
@@ -122,9 +123,42 @@ class FactInfo(BaseModel):
     ingress_added: bool = False  # stored by the ingress guard because the manager did not persist it
 
 
+FactCategory = Literal["personal", "preference", "health", "relationship", "work", "plan", "event", "instruction", "other"]
+FACT_CATEGORIES: tuple[str, ...] = (
+    "personal", "preference", "health", "relationship", "work", "plan", "event", "instruction", "other")
+
+
+class Fact(BaseModel):
+    """One atomic fact extracted from the CURRENT turn about its speaker. `category` is TOPICAL (like Mem0's fact categories) and
+    is never read by the classifier or the gate; `evidence` is an exact quote (<= 25 words) of the current turn."""
+
+    text: str
+    evidence: str
+    category: FactCategory = "other"
+    speaker: str = "user"
+    turn_id: Optional[str] = None
+    timestamp: Optional[datetime] = None
+    subject: str = "User"  # who the fact is about: "User" or the speaker's name
+
+
+class DroppedFact(BaseModel):
+    """A candidate fact the deterministic validation rejected, with the reason (schema_invalid, evidence_not_in_turn,
+    date_not_in_turn, not_about_speaker, duplicate, over_limit)."""
+
+    text: str
+    reason: str
+
+
+class ExtractionResult(BaseModel):
+    facts: list[Fact] = Field(default_factory=list)
+    dropped: list[DroppedFact] = Field(default_factory=list)
+    llm_calls: int = 0
+
+
 class TurnResult(BaseModel):
     turn: Turn
     facts: list[str] = Field(default_factory=list)
+    extraction: Optional[ExtractionResult] = None  # the full result: facts with evidence, and what was dropped
     outcomes: list[OperationOutcome] = Field(default_factory=list)
     fact_info: list[FactInfo] = Field(default_factory=list)
 
@@ -151,3 +185,5 @@ class AuditEntry(BaseModel):
     label: Optional[CriticalityLabel] = None  # target's label at decision time
     confidence: Optional[float] = None
     retrieval_score: Optional[float] = None  # similarity of the target memory to the facts (UPDATE/DELETE)
+    source_turn: Optional[str] = None  # turn the operation came from (where the memory came from)
+    evidence: Optional[str] = None  # exact quote(s) of that turn supporting the proposed text (ADD / UPDATE)
