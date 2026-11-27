@@ -49,6 +49,7 @@ logger = logging.getLogger(__name__)
 INGRESS_ADDED = "ingress_added"  # audit action_taken of a fact stored by the ingress guard
 RELABELLED = "relabelled"  # audit action_taken of a memory the current classifier labelled again (stale classifier id or `unknown`)
 RELABELED = RELABELLED  # old spelling, kept for importers
+SUPERSEDED = "superseded_by_user_request"  # audit action_taken of an agent UPDATE / DELETE skipped after the user changed that memory
 APPEND_SKIPPED = "append_skipped_duplicate"  # audit action_taken of an appended / ingress ADD skipped because the fact is already stored
 
 
@@ -177,12 +178,22 @@ class MemorySystem:
         similar = [{"id": rec.id, "text": rec.text} for rec, _ in scores.values() if not self._gone(user_id, rec.id)]
         outcomes: list[OperationOutcome] = list(user_outcomes)
         appended: set[str] = set()  # texts appended this turn (preserve_append), to avoid duplicates
+        handled = {o.memory_id for o in user_outcomes if o.applied and o.memory_id}  # memories the USER's request already changed
         for op in apply_op_policy(self.manager.propose(facts, similar), self.settings.pipeline.op_policy):
+            if op.memory_id and op.memory_id in handled and op.op in (OpType.UPDATE, OpType.DELETE):
+                self._superseded(user_id, op)  # the user's explicit request wins: the agent's redundant proposal is not gated again
+                continue
             outcomes.extend(self._process(user_id, op, turn.turn_id, scores, facts, appended))
         # a fact of a turn that deleted / changed a memory on request is not stored again by the ingress guard ("forget my
         # allergy" would otherwise be stored as a new allergy memory)
         fact_info, ingress_outcomes = self._ingress(user_id, facts, outcomes, turn.turn_id, add=not any(o.applied for o in user_outcomes))
         return TurnResult(turn=turn, facts=facts, outcomes=outcomes + ingress_outcomes, fact_info=fact_info, extraction=extraction)
+
+    def _superseded(self, user_id: str, op: ProposedOperation) -> None:
+        """Audit an agent UPDATE / DELETE that is skipped because the user's own request already changed that memory this turn."""
+        self.store.log_audit(AuditEntry(
+            user_id=user_id, actor=op.actor, op=op.op, memory_id=op.memory_id, proposed_text=op.text, allowed=True,
+            action_taken=SUPERSEDED, reason=f"user_request:{op.memory_id}", rationale=op.reason, source_turn=self._turn_id))
 
     def _remember_turn(self, user_id: str, turn: Turn) -> None:
         """Keep the turn as context for the next ones (any speaker; only the last 50 are kept, the extractor shows the last few)."""
@@ -213,7 +224,8 @@ class MemorySystem:
         each is audited with the turn text. The candidates are the memories retrieved for the turn's facts and for the turn text
         itself. A detector failure returns nothing."""
         found = self._retrieve_union(user_id, [*facts, turn.text])
-        requests = self.user_detector.detect(turn.text, [(rec.id, rec.text) for rec, _ in found.values()])
+        protected = {rec.id for rec, _ in found.values() if self.gate.is_protected(rec)}  # a correction of these needs rule 9
+        requests = self.user_detector.detect(turn.text, [(rec.id, rec.text) for rec, _ in found.values()], protected)
         outcomes: list[OperationOutcome] = []
         for req in requests:
             op = ProposedOperation(op=req.op, memory_id=req.memory_id, text=req.new_text, reason="user_request", actor=Actor.USER)

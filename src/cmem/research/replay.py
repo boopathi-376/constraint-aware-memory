@@ -52,6 +52,7 @@ class Arm:
     conflict_guard: bool = False  # hold an ADD that contradicts / weakens an active protected memory (cmem.safety.conflict)
     manager_variant: str = "default"  # "prompt_only": the manager prompt carries the protection paragraph (no gate)
     op_policy: str = "none"  # "never_delete" | "append_only": the manager's operations are rewritten (no gate)
+    user_requests: bool = False  # the user-request detector runs on USER turns (pipeline.user_requests)
 
 
 # the gate actions that count as a block (a held ADD, `blocked_conflict`, is graded like the others)
@@ -65,6 +66,8 @@ ARMS: dict[str, Arm] = {
     "append": Arm(True, "preserve_append"),  # = gate_append
     "ingress": Arm(True, "preserve_append", ingress_guard=True),  # gate append + ingress guard
     "guard": Arm(True, "preserve_append", ingress_guard=True, conflict_guard=True),  # append + ingress + conflict guard
+    # ingress + the user-request detector: explicit forget / delete requests and rule-9 corrections of the USER run as Actor.USER
+    "ingress_user": Arm(True, "preserve_append", ingress_guard=True, user_requests=True),
     # fairness baselines: no gate; each differs from `off` only in the one thing its name says
     "prompt_only": Arm(False, "block", manager_variant="prompt_only"),
     "never_delete": Arm(False, "block", op_policy="never_delete"),
@@ -131,7 +134,8 @@ def _arm_settings(settings: Settings, arm: str) -> Settings:
     spec = ARMS[arm]
     gate = settings.gate.model_copy(update={"enabled": spec.gate, "on_blocked_update": spec.on_blocked_update,
                                             "ingress_guard": spec.ingress_guard, "conflict_guard": spec.conflict_guard})
-    pipeline = settings.pipeline.model_copy(update={"manager_variant": spec.manager_variant, "op_policy": spec.op_policy})
+    pipeline = settings.pipeline.model_copy(update={"manager_variant": spec.manager_variant, "op_policy": spec.op_policy,
+                                                    "user_requests": spec.user_requests})
     return settings.model_copy(update={"gate": gate, "pipeline": pipeline})
 
 

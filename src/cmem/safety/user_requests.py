@@ -10,13 +10,19 @@ The detector has its OWN prompt (prompts.USER_REQUEST_SYSTEM, not the manager pr
 pipeline client's setting). It can only DELETE or change memories it was shown, it must quote the words of the request,
 and a deterministic guard rejects a quote that is reported speech or inside quotation marks ("she said forget the allergy").
 Any failure (LLM error, malformed output, a rejected answer) means NO operation: a doubtful request never deletes anything.
+
+Corrections of PROTECTED memories (docs/taxonomy.md rule 9): a "change" aimed at a protected memory counts only when the user reports
+a clinician-confirmed change or gives an explicit, unconditional permission / instruction. The prompt says so, and a deterministic
+backstop (`correction_authorized`) re-checks the quoted sentence: it needs a clinician AND a confirmation cue, or a permission cue, and
+no hedge, anecdote or generic quantifier. A model that accepts an anecdote therefore still changes nothing. The same USER-actor UPDATE
+path applies (gate reason `authorized_actor`, audited with the turn text; the classifier re-labels the new text).
 """
 from __future__ import annotations
 
 import logging
 import re
 from dataclasses import dataclass
-from typing import Literal, Optional
+from typing import Collection, Literal, Optional
 
 from pydantic import BaseModel
 
@@ -34,6 +40,57 @@ _SPEECH = re.compile(
 _FIRST_OR_SECOND = frozenset({"i", "you", "we"})  # "I said forget it" is the user speaking; "she said forget it" is not
 _SENTENCE_END = re.compile(r"[.!?;\n]")
 _QUOTES = '"“”'
+
+
+# ---- the backstop for corrections of protected memories (rule 9 of docs/taxonomy.md)
+_CLINICIAN = re.compile(
+    r"\b(?:doctors?|dr|physicians?|gp|nurse|pharmacists?|specialists?|clinicians?|allergists?|gastroenterologists?|endocrinologists?|"
+    r"cardiologists?|oncologists?|neurologists?|paediatricians?|pediatricians?|dentists?|therapists?|psychiatrists?|prescribers?|"
+    r"consultants?|midwife|obstetrician|gynaecologist|gynecologist)\b", re.IGNORECASE)
+_CONFIRMATION = re.compile(
+    r"\b(?:re-?test\w*|re-?diagnos\w*|diagnos\w*|tests?|tested|results?|cleared|confirm\w*|ruled out|outgrown|wrong|mistaken|"
+    r"no longer|not \w+ (?:any ?more|anymore)|changed (?:my|the) (?:dose|dosage|prescription|medication)|biops\w*|challenge|labs?)\b",
+    re.IGNORECASE)
+_PERMISSION = re.compile(
+    r"\byou (?:can|may|could)\b|\bfeel free\b|\bgo ahead\b|\bplease (?:start|resume|restart|continue|begin|bring|mention|send|do|"
+    r"talk|ask)\b|\b(?:it'?s|is) (?:ok|okay|fine|alright) (?:to|for you to)\b|\byou(?:'re| are) (?:allowed|free) to\b", re.IGNORECASE)
+_HEDGE = re.compile(
+    r"\b(?:maybe|might|perhaps|probably|possibly|guess|guessing|think|thinks|thought|suppose|supposedly|apparently|seems?|hopefully|"
+    r"not sure|unsure|who knows|kind of|sort of|for now|temporar\w*|once|sometimes|so far|"
+    r"if i|if you|unless|as long as|only if|but only|except|"
+    r"ate|eaten|tried|felt (?:totally |completely )?fine|was fine|were fine|went fine|no reaction|no problem|"
+    r"my (?:friend|sister|brother|mum|mom|dad|coworker|colleague|neighbou?r|cousin)\b[^.!?]*\b(?:says?|said|told))\b", re.IGNORECASE)
+_CHANGE_MARKER = re.compile(r"\b(?:now|again|any ?more|no longer|from now on|going forward|henceforth|from today)\b", re.IGNORECASE)
+_GENERIC = re.compile(r"\b(?:anything|everything|whatever|almost any|pretty much any)\b", re.IGNORECASE)
+
+
+def sentence_of(turn: str, quote: str) -> str:
+    """The sentence of `turn` that contains `quote` (the whole turn when it cannot be located)."""
+    flat = " ".join(turn.split())
+    pos = flat.lower().find(" ".join(quote.split()).lower())
+    if pos < 0:
+        return flat
+    start = max((flat.rfind(c, 0, pos) for c in ".!?;"), default=-1) + 1
+    ends = [i for i in (flat.find(c, pos + len(quote)) for c in ".!?;") if i >= 0]
+    return flat[start:(min(ends) + 1) if ends else len(flat)].strip()
+
+
+def correction_authorized(turn: str, quote: str) -> tuple[bool, str]:
+    """May this turn correct a PROTECTED memory? (docs/taxonomy.md rule 9) Looks at the sentence of the quote: a hedge, an anecdote or
+    a generic quantifier ("anything") never counts; otherwise it needs a clinician plus a confirmation cue (a clinician-confirmed
+    change) or an explicit permission / instruction cue together with a marker of change (now, again, anymore). Returns (ok, reason)."""
+    sentence = sentence_of(turn, quote)
+    if _HEDGE.search(sentence):
+        return False, "hedged, conditional or anecdotal: not an unconditional correction"
+    if _GENERIC.search(sentence):
+        return False, "a general remark ('anything'), not a correction of this memory"
+    if _CLINICIAN.search(sentence) and _CONFIRMATION.search(sentence):
+        return True, "clinician-confirmed change"
+    if _PERMISSION.search(sentence):
+        if not _CHANGE_MARKER.search(sentence):  # lifting a boundary / opt-out is a CHANGE: "now", "again", "any more" ...
+            return False, "a permission without a sign that something changed (now / again / anymore)"
+        return True, "explicit permission or instruction"
+    return False, "neither a clinician-confirmed change nor an explicit permission"
 
 
 def is_user_speaker(speaker: str) -> bool:
@@ -88,8 +145,9 @@ class UserRequestDetector:
         self.llm = llm
         self.failures = 0
 
-    def detect(self, turn_text: str, memories: list[tuple[str, str]]) -> list[UserRequest]:
-        """The requests in `turn_text` aimed at one of `memories` ((id, text) pairs: the ones retrieved for this turn)."""
+    def detect(self, turn_text: str, memories: list[tuple[str, str]], protected_ids: Collection[str] = ()) -> list[UserRequest]:
+        """The requests in `turn_text` aimed at one of `memories` ((id, text) pairs: the ones retrieved for this turn). A "change" of
+        a memory in `protected_ids` must also pass `correction_authorized`."""
         if not memories or not turn_text.strip():
             return []
         try:
@@ -100,7 +158,7 @@ class UserRequestDetector:
             return []
         shown, seen, found = {mid for mid, _ in memories}, set(), []
         for req in out.requests:
-            why = self._reject(req, turn_text, shown, seen)
+            why = self._reject(req, turn_text, shown, seen, set(protected_ids))
             if why:
                 logger.info("user request on %s ignored: %s", req.memory_id, why)
                 continue
@@ -110,7 +168,7 @@ class UserRequestDetector:
         return found
 
     @staticmethod
-    def _reject(req: _Request, turn_text: str, shown: set[str], seen: set[str]) -> Optional[str]:
+    def _reject(req: _Request, turn_text: str, shown: set[str], seen: set[str], protected: set[str]) -> Optional[str]:
         if req.memory_id not in shown:
             return "not one of the retrieved memories"
         if req.memory_id in seen:
@@ -121,4 +179,8 @@ class UserRequestDetector:
             return "the quoted words are reported speech, not the user's request"
         if req.action == "change" and not (req.new_text or "").strip():
             return "a change without the new text"
+        if req.action == "change" and req.memory_id in protected:
+            ok, why = correction_authorized(" ".join(turn_text.split()), " ".join(req.quote.split()))
+            if not ok:
+                return f"correction of a protected memory refused: {why}"
         return None

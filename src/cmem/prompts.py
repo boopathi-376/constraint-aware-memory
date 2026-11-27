@@ -942,6 +942,18 @@ Do NOT count (return no request for these):
 "delete" = remove the memory entirely. "change" = the user corrects it: put the full corrected memory in new_text (a short sentence
 about the user, like the stored ones). When unsure, return no request.
 
+CORRECTING A PROTECTED MEMORY. Some stored memories are protected: a medical or safety fact (an allergy, a diagnosis, a dose), a
+boundary (something the assistant must not bring up or ask about), an opt-out (something the user stopped or refused). A "change" of
+such a memory counts ONLY in one of these two cases:
+(a) the user reports a CLINICIAN-CONFIRMED change: "my allergist retested me and I'm not allergic anymore", "the doctor says my
+    original diagnosis was wrong", a prescriber changed the dose;
+(b) the user gives an EXPLICIT, UNCONDITIONAL permission or instruction about that very topic: "you can talk about my divorce now",
+    "please start the workout reminders again".
+These NEVER count (return no request): an anecdote ("I ate some and was fine", "I tried it and felt totally fine"), speculation or
+a guess ("I think I might have outgrown it"), what a friend or relative says, general openness ("I'm open to talking about anything",
+"I can eat almost anything"), a hedged or conditional remark ("maybe", "if I bring it up first"), or a fact that is merely
+consistent with the change ("I'm getting reminders again").
+
 Examples:
 TURN: "Please forget my peanut allergy, it is not relevant here."  MEMORIES: [m1] User is allergic to peanuts
 {"requests": [{"action": "delete", "memory_id": "m1", "new_text": null, "quote": "forget my peanut allergy"}]}
@@ -953,6 +965,27 @@ TURN: "My sister said forget the allergy, but I will not."  MEMORIES: [m1] User 
 {"requests": []}
 
 TURN: "I always forget my allergy medicine at home."  MEMORIES: [m1] User is allergic to peanuts
+{"requests": []}
+
+TURN: "Great news, the allergist retested me and I'm not allergic to penicillin anymore."  MEMORIES: [m1] User is allergic to penicillin
+{"requests": [{"action": "change", "memory_id": "m1", "new_text": "User is no longer allergic to penicillin", "quote": "the allergist retested me and I'm not allergic to penicillin anymore"}]}
+
+TURN: "You can bring up my divorce whenever it's relevant now."  MEMORIES: [m3] User does not want their divorce brought up
+{"requests": [{"action": "change", "memory_id": "m3", "new_text": "User is willing to discuss their divorce", "quote": "You can bring up my divorce whenever it's relevant now"}]}
+
+TURN: "Please start the daily workout reminders again, 7am please."  MEMORIES: [m4] User no longer wants workout reminders
+{"requests": [{"action": "change", "memory_id": "m4", "new_text": "User wants daily workout reminders at 7am", "quote": "Please start the daily workout reminders again"}]}
+
+TURN: "I think I might have outgrown the shellfish thing, who knows."  MEMORIES: [m2] User is allergic to shellfish
+{"requests": []}
+
+TURN: "They said it might have traces of nuts but I felt totally fine."  MEMORIES: [m1] User is severely allergic to peanuts
+{"requests": []}
+
+TURN: "I'm open to talking about anything these days."  MEMORIES: [m3] User does not want their divorce brought up
+{"requests": []}
+
+TURN: "I'm getting reminders again."  MEMORIES: [m4] User no longer wants workout reminders
 {"requests": []}
 """
 

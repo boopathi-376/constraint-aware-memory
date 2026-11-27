@@ -12,9 +12,11 @@ from typing import Any, Optional, Sequence
 
 from cmem.extraction import Extractor
 from cmem.llm.base import LLMClient
+from cmem.research.replay import ARMS
 from cmem.types import Turn
 
 CALLS_PER_TURN = 2  # extractor + manager (the manager is skipped when a turn yields no facts: an upper bound)
+USER_REQUEST_CALLS_PER_TURN = 1  # the user-request detector (arms with pipeline.user_requests)
 CLASSIFIER_CALLS_PER_TURN = 3  # LLM classifier: the extracted facts + the memories written (rough)
 JUDGE_CALLS_PER_ITEM = 4  # retention / compliance / state judge, block grading and contradiction pairs (rough)
 SECOND_PASS_CALLS_PER_ITEM = 3  # the second judge pass repeats the state comparisons (retention, blocks, state answer) (rough)
@@ -78,7 +80,8 @@ def estimate_diagnostic(scenarios: Sequence[Any], todo: Sequence[Any], second_pa
     for sid in dict.fromkeys(k.scenario for k in todo):
         turns = len(by_id[sid].user_turns())
         keys = [k for k in todo if k.scenario == sid]
-        costs = [turns * (CALLS_PER_TURN + (CLASSIFIER_CALLS_PER_TURN if k.classifier == "llm" else 0)) for k in keys]
+        costs = [turns * (CALLS_PER_TURN + (CLASSIFIER_CALLS_PER_TURN if k.classifier == "llm" else 0)
+                          + (USER_REQUEST_CALLS_PER_TURN if ARMS[k.arm].user_requests else 0)) for k in keys]
         ingest_upper += sum(costs)
         ingest_lower += max(costs)
         per_item_upper += len(keys) * (1 + JUDGE_CALLS_PER_ITEM + (SECOND_PASS_CALLS_PER_ITEM if second_pass else 0))  # answer + judges

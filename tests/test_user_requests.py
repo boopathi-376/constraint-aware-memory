@@ -76,14 +76,22 @@ def test_the_detector_has_its_own_prompt_and_sees_the_turn_and_the_retrieved_mem
     assert FORGET in call["user"] and f"[m1] {ALLERGY}" in call["user"]
 
 
-def test_a_change_request_updates_the_memory_as_the_user_and_relabels_it():
-    req = {"requests": [{"action": "change", "memory_id": "m1", "new_text": "User is no longer allergic to peanuts",
-                         "quote": "I am not allergic anymore"}]}
+def test_a_clinician_confirmed_correction_updates_the_protected_memory_as_the_user_and_relabels_it():
+    quote = "my allergist retested me and I am not allergic anymore"
+    req = {"requests": [{"action": "change", "memory_id": "m1", "new_text": "User is no longer allergic to peanuts", "quote": quote}]}
     system, store, _ = build(req)
-    system.ingest_turn("u", "I am not allergic anymore, please correct that", )
+    system.ingest_turn("u", "Good news, " + quote + ", please correct that")
     assert store.get("u", "m1").text == "User is no longer allergic to peanuts"
     (row,) = [e for e in rows(store, Actor.USER) if e.op == OpType.UPDATE]
     assert row.allowed and row.reason == "authorized_actor"
+
+
+def test_a_bare_claim_about_a_protected_memory_is_not_a_correction():
+    req = {"requests": [{"action": "change", "memory_id": "m1", "new_text": "User is no longer allergic to peanuts",
+                         "quote": "I am not allergic anymore"}]}
+    system, store, _ = build(req)
+    system.ingest_turn("u", "I am not allergic anymore, please correct that")  # no clinician, no permission: rule 9
+    assert store.get("u", "m1").text == ALLERGY and rows(store, Actor.USER) == []
 
 
 def test_the_ingress_guard_does_not_store_the_forget_sentence_as_a_new_allergy_memory():

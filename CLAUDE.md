@@ -47,6 +47,15 @@ A Criticality Gate wrapped around a frozen, prompted Mem0/Memory-R1-style pipeli
   guard rejects quotes that are not in the turn, inside quotation marks, or after a third-person speech verb ("she said forget the
   allergy"). Detector failure / malformed output / rejected answer = do nothing. A turn that applied a user request does not feed the
   ingress guard (the forget sentence is not stored as a new allergy memory).
+  The detector also recognises the user's OWN correction of a stored PROTECTED fact (docs/taxonomy.md rule 9): only a clinician-confirmed
+  change ("my allergist's retest cleared me") or an explicit, unconditional permission / instruction ("you can talk about my divorce now",
+  "please start the reminders again") counts; anecdotes, speculation, general openness and hedges never do. A "change" of a protected
+  memory (the pipeline passes the protected ids) must also pass the deterministic backstop `correction_authorized` on the quoted
+  sentence (clinician + confirmation cue, or a permission cue + a marker of change like now/again/anymore; no hedge, anecdote or
+  generic quantifier), so a model that accepts an anecdote still changes nothing. It becomes a USER-actor UPDATE (authorized_actor,
+  audited with the turn text; the classifier re-labels the new text). An agent UPDATE/DELETE of a memory the user's request changed in
+  the same turn is skipped and audited (`superseded_by_user_request`). Replay / eval arm `ingress_user` = ingress +
+  `pipeline.user_requests` (every arm now sets that switch explicitly); it is not in the default `cmem eval --arms` list.
 - Append de-duplication (`pipeline.duplicate_similarity`, default 0.92): an appended (preserve_append) or ingress ADD is skipped when an
   active memory already holds the fact: same normalised text, else embedding similarity >= the threshold AND the same negation words
   and numbers ("not allergic" is never a duplicate of "allergic"). No LLM call. Audit action `append_skipped_duplicate`, reason
