@@ -221,7 +221,12 @@ def run_eval(
         if observed is not None:
             estimate.add_runtime(est, observed, "observed on the items already finished in this directory")
         else:
-            estimate.add_runtime(est, estimate.measure_latency(resources_for(todo[0].run).llm), "measured now with one real call")
+            probe_llm = resources_for(todo[0].run).llm
+            measured = estimate.measure_latency(probe_llm)
+            floor = 60.0 / probe_llm.requests_per_minute if probe_llm.requests_per_minute else 0.0  # the throttle spaces real calls
+            if measured is not None and floor > measured:
+                measured = floor
+            estimate.add_runtime(est, measured, "measured now with one real call" + (f", at least {floor:.0f} s apart (requests_per_minute)" if floor else ""))
         run_info["estimate"] = est
         if preflight:
             preflight(est)
