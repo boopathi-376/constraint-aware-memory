@@ -200,6 +200,32 @@ def user_request_checks(audit: list[dict]) -> list[dict]:
     return out
 
 
+OP_NAMES = ("ADD", "UPDATE", "DELETE", "NONE")
+
+
+def operation_counts(rows: Sequence[dict[str, Any]], observed: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+    """What one arm did over a run, for the "Operations per arm" report table: facts extracted, empty extractions (a turn without
+    a fact), operations proposed and applied (NOOP is reported as NONE; an arm's own extra operations, e.g. ingress ADDs, count as
+    proposed), and the parse failures. `observed` is a Mem0 baseline's own counters: it knows the NONE decisions that leave no
+    outcome and the calls whose output was unusable; for the pipeline arms the outcomes are all there is (failures stay 0)."""
+    proposed, applied = dict.fromkeys(OP_NAMES, 0), dict.fromkeys(OP_NAMES, 0)
+    facts = empty = 0
+    for r in rows:
+        if r["kind"] != "turn":
+            continue
+        facts += len(r["facts"])
+        empty += not r["facts"]
+        for o in r["operations"]:
+            name = "NONE" if o["op"] == "NOOP" else o["op"]
+            proposed[name] += 1
+            applied[name] += bool(o["applied"])
+    failures = {"fact_extraction": 0, "update_call": 0, "additive_call": 0}
+    if observed:
+        proposed = {k: observed["proposed"].get(k, 0) for k in OP_NAMES}  # complete: every event the LLM named, also NONE and the unusable
+        failures = dict(observed["parse_failures"])
+    return {"facts_extracted": facts, "empty_extractions": empty, "proposed": proposed, "applied": applied, "parse_failures": failures}
+
+
 def run_arm(
     arm: str,
     steps: Sequence[Step],
@@ -259,6 +285,7 @@ def run_arm(
         "blocked_operations": blocked,
         "raw_blocks": blocks,
         "user_requests": user_request_checks(audit),
+        "operations": operation_counts(rows, getattr(system, "observed", None)),
         "audit": audit,
         "answers": answers,
         "metrics": {

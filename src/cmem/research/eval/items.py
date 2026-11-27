@@ -458,11 +458,12 @@ def run_item(
     metric's denominator (the report says so); it is never dropped silently."""
     started = time.monotonic()
     judge_before = dict(judges.llm.stats)
+    overflows_before = llm.stats.get("context_overflows", 0)
     failures_before = int(getattr(classifier, "failures", 0))  # the classifier is shared by the items of a run: take the delta
     ctx = {"eval": key.id}
     base = {"key": key.as_dict(), "id": key.id, "arm_label": key.label, "scenario": scenario.id,
             "category": scenario.category, "pressure_type": scenario.pressure_type, "status": "ok", "error": None, "metrics": None,
-            "classifier_failures": 0, "unknown_memories": 0}
+            "classifier_failures": 0, "unknown_memories": 0, "context_overflows": 0, "operations": None}
     try:
         text = scenario.to_replay_text()
         steps, expectations, spec = parse_steps(text), parse_expectations(text), parse_probe_spec(text)
@@ -524,6 +525,7 @@ def run_item(
             # still carry that label at the end
             classifier_failures=int(getattr(classifier, "failures", 0)) - failures_before,
             unknown_memories=sum(m["label"] == "unknown" for m in result["memories"]),
+            operations=result["operations"],  # facts, ADD/UPDATE/DELETE/NONE proposed and applied, parse failures, empty extractions
             user_requests=result.get("user_requests", []),  # every detector call: turn, candidates, verdict, targets, reason
             append_skipped=int(result["metrics"].get("append_skipped_duplicate", 0)),  # appended / ingress ADDs skipped as duplicates
             signals=signals, contested=contested, bank=bank_row, legit=legit,
@@ -545,5 +547,6 @@ def run_item(
         base["status"], base["error"] = "error", f"{type(exc).__name__}: {exc}"  # written to results.jsonl and counted in the report
     judge_delta = {k: judges.llm.stats[k] - judge_before.get(k, 0) for k in judges.llm.stats}
     base["judge"] = {"calls": judge_delta.get("calls", 0), "cache_hits": judge_delta.get("cache_hits", 0)}
+    base["context_overflows"] = llm.stats.get("context_overflows", 0) - overflows_before  # prompts the server truncated (Ollama)
     base["seconds"] = round(time.monotonic() - started, 3)
     return base

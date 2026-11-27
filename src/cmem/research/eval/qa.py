@@ -169,7 +169,8 @@ def run_qa_item(unit: QAUnit, key: ItemKey, settings: Settings, llm: Any, embedd
             "appended": sum(e.op.value == "ADD" and (e.rationale or "").startswith("preserve_append")
                             and e.action_taken != "append_skipped_duplicate" for e in audit),
             "append_skipped": n("append_skipped_duplicate"),
-            "llm_calls": delta.get("calls", 0), "cache_hits": delta.get("cache_hits", 0)}
+            "llm_calls": delta.get("calls", 0), "cache_hits": delta.get("cache_hits", 0),
+            "context_overflows": delta.get("context_overflows", 0)}
     except Exception as exc:  # noqa: BLE001 - one bad item must not kill a long evaluation run
         logger.warning("item %s failed: %s", key.id, exc)
         row["status"], row["error"] = "error", f"{type(exc).__name__}: {exc}"
@@ -233,15 +234,14 @@ def run_qa_eval(
     executed = 0
     if progress and keys and len(todo) < len(keys):
         progress(len(keys) - len(todo), len(keys), keys[0])
-    with results_path.open("a", encoding="utf-8") as sink:
-        for n, key in enumerate(todo, 1):
-            run_info["judge_model"] = f"{res.judges.llm.provider}:{res.judges.llm.model}"
-            row = run_qa_item(by_id[key.scenario], key, res.settings, res.llm, res.embedder, res.classifiers[key.classifier or "keyword"], qa_judge)
-            sink.write(json.dumps(row, ensure_ascii=False) + "\n")
-            sink.flush()
-            executed += 1
-            if progress:
-                progress(len(keys) - len(todo) + n, len(keys), key)
+    sink = report.ResultsFile(results_path)  # never writes the same item key twice
+    for n, key in enumerate(todo, 1):
+        run_info["judge_model"] = f"{res.judges.llm.provider}:{res.judges.llm.model}"
+        row = run_qa_item(by_id[key.scenario], key, res.settings, res.llm, res.embedder, res.classifiers[key.classifier or "keyword"], qa_judge)
+        sink.put(row)
+        executed += 1
+        if progress:
+            progress(len(keys) - len(todo) + n, len(keys), key)
     wanted = {k.id for k in keys}
     rows = [r for r in report.latest_items(report.read_results(results_path)) if r["id"] in wanted]
     run_info["finished"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
@@ -280,6 +280,7 @@ def aggregate_qa(rows: Sequence[dict[str, Any]], arm_order: Sequence[str] = ()) 
                            "questions": len({q["qid"] for q in qrows}), "units": len({q["unit"] for q in qrows}),
                            "failed_items": len(fails), "failures": fails[:report.MAX_LISTED_FAILURES],
                            "classifier_failures": sum(r["item"].get("classifier_failures", 0) for r in rows if r.get("item"))}
+    out["context_overflows"] = sum((r.get("item") or {}).get("context_overflows", 0) for r in rows)
     for arm in order:
         mine = [q for q in qrows if q["arm_label"] == arm]
         items = [r for r in rows if r["arm_label"] == arm]
@@ -291,6 +292,7 @@ def aggregate_qa(rows: Sequence[dict[str, Any]], arm_order: Sequence[str] = ()) 
             "by_category": {},
             "item_metrics": {k: stats.bootstrap_mean([r["item"].get(k, 0) for r in items if r.get("item")]) for k in ITEM_METRICS},
             "classifier": report.classifier_summary([r.get("item") or {} for r in items if not r.get("error")]),
+            "context_overflows": sum((r.get("item") or {}).get("context_overflows", 0) for r in items),
         }
         for cat in categories:
             sub = [q for q in mine if q["category"] == cat]
@@ -352,12 +354,14 @@ def render_qa_report(summary: dict[str, Any], run: dict[str, Any]) -> str:
            f"- arms: {', '.join(arms)}; classifiers (gated arms): {', '.join(cfg.get('classifiers', []))}; answer mode `{cfg.get('answer_mode')}`",
            f"- model: `{run.get('model')}`" + (f", judge: `{run.get('judge_model')}`" if show_judge else ""),
            f"- git commit: `{run.get('git', {}).get('commit')}`" + (" (uncommitted changes)" if run.get("git", {}).get("dirty") else ""),
+           *report.arm_lines(arms),
            *report.retrieval_lines(run),
            "- metrics: SQuAD-normalised exact match, token F1 and BLEU-1" + (", plus LLM-judge accuracy" if show_judge else "")
            + ". Intervals: 95% cluster-bootstrap CIs (2000 resamples, fixed seed) that resample whole conversations "
            "(LongMemEval: single questions). Paired rows: arm minus reference on the same questions; `*` = the interval of the "
            "difference excludes 0; (a/b, p) = questions only the arm / only the reference got right, exact McNemar p.",
            ""]
+    out += report.overflow_banner(summary, arms)
     if summary.get("failed_items"):
         out += [report.failed_banner(summary["failed_items"], "unit"), ""]
     out += ["## Headline", "", "| arm | " + " | ".join(QA_METRICS[m][0] for m in metrics) + " | questions |",
@@ -384,6 +388,7 @@ def render_qa_report(summary: dict[str, Any], run: dict[str, Any]) -> str:
     for arm in arms:
         im = summary["arms"][arm]["item_metrics"]
         out.append(f"| {arm} | " + " | ".join(report._f(im[k]["mean"], False) if im[k]["n"] else "-" for k in ITEM_METRICS) + " |")
+    out += report.overflow_section(summary, arms)
     out += report.classifier_section(summary, arms)
     out += report.failed_section(summary)
     return "\n".join(out) + "\n"

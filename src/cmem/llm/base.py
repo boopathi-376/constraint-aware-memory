@@ -33,6 +33,14 @@ class TransientHTTPError(Exception):
         self.retry_after = retry_after
 
 
+OVERFLOW_FACTOR = 0.8  # the prompt must have been read as at least this share of chars/4 tokens, or the context overflowed
+
+
+def estimate_prompt_tokens(messages: "Messages") -> int:
+    """A rough token count of a prompt: characters / 4."""
+    return sum(len(m.get("content") or "") for m in messages) // 4
+
+
 MAX_RETRY_AFTER_S = 120.0  # never sleep longer than this on a server's say-so
 
 
@@ -105,14 +113,16 @@ class ResponseCache:
         seed: Optional[int],
         max_tokens: Optional[int] = None,
         base_url: Optional[str] = None,
+        num_ctx: Optional[int] = None,
     ) -> str:
         """Everything that can change a response is part of the key: a response cut off at `max_tokens` must not be served to
-        a client with a larger budget, and the same model name behind another `base_url` is another model."""
-        payload = json.dumps(
-            [provider, model, messages, json_mode, temperature, seed, max_tokens, base_url],
-            sort_keys=True,
-            ensure_ascii=False,
-        )
+        a client with a larger budget, the same model name behind another `base_url` is another model, and a response produced
+        with a smaller context window (`num_ctx`, Ollama) may have been generated from a truncated prompt. `num_ctx` is only added
+        when set, so the keys of clients without one (hosted APIs) are unchanged."""
+        parts: list[Any] = [provider, model, messages, json_mode, temperature, seed, max_tokens, base_url]
+        if num_ctx is not None:
+            parts.append(num_ctx)
+        payload = json.dumps(parts, sort_keys=True, ensure_ascii=False)
         return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
     def get(self, key: str) -> Optional[str]:
@@ -151,6 +161,7 @@ class LLMClient(ABC):
         sleep: Callable[[float], None] = time.sleep,
         requests_per_minute: Optional[float] = None,
         clock: Callable[[], float] = time.monotonic,
+        num_ctx: Optional[int] = None,
     ) -> None:
         if requests_per_minute is not None and requests_per_minute <= 0:
             raise ValueError("requests_per_minute must be positive (or None for no limit)")
@@ -158,6 +169,7 @@ class LLMClient(ABC):
         self.temperature = temperature
         self.seed = seed
         self.max_tokens = max_tokens
+        self.num_ctx = num_ctx
         self.max_retries = max_retries
         self.retry_backoff_s = retry_backoff_s
         self.cache = cache
@@ -174,7 +186,9 @@ class LLMClient(ABC):
             "retries": 0,
             "failures": 0,
             "repairs": 0,
+            "context_overflows": 0,
         }
+        self._local = threading.local()  # per thread: did the call in progress overflow the context window?
 
     def _bump(self, name: str) -> None:
         with self._stats_lock:
@@ -192,6 +206,25 @@ class LLMClient(ABC):
         if slot > now:
             self._sleep(slot - now)
 
+    def _cache_num_ctx(self) -> Optional[int]:
+        """The context window that belongs in the cache key (only a provider that has one, see OllamaClient)."""
+        return None
+
+    def check_context(self, messages: Messages, prompt_tokens: Optional[int]) -> bool:
+        """The overflow guard. A server that reports how many prompt tokens it actually read (Ollama: prompt_eval_count) and reads
+        fewer than a rough estimate of the prompt (chars / 4 * 0.8) has truncated it: log `context_overflow`, count it in
+        stats["context_overflows"] and flag the call so that its response is not cached. Returns True on an overflow."""
+        if prompt_tokens is None:
+            return False
+        estimate = estimate_prompt_tokens(messages) * OVERFLOW_FACTOR
+        if prompt_tokens >= estimate:
+            return False
+        logger.warning("context_overflow: the server read %d prompt tokens but the prompt is about %d (num_ctx=%s); "
+                       "the prompt was probably truncated", prompt_tokens, int(estimate / OVERFLOW_FACTOR), self.num_ctx)
+        self._bump("context_overflows")
+        self._local.overflow = True
+        return True
+
     @abstractmethod
     def _complete(self, messages: Messages, json_mode: bool) -> str:
         """One raw provider call. Raise LLMError for permanent failures, any other exception for transient."""
@@ -200,7 +233,8 @@ class LLMClient(ABC):
         key = None
         if self.cache is not None:
             key = ResponseCache.make_key(
-                self.provider, self.model, messages, json_mode, self.temperature, self.seed, self.max_tokens, self.base_url
+                self.provider, self.model, messages, json_mode, self.temperature, self.seed, self.max_tokens, self.base_url,
+                self._cache_num_ctx(),
             )
             cached = self.cache.get(key)
             if cached is not None:
@@ -212,6 +246,7 @@ class LLMClient(ABC):
             try:
                 self._throttle()  # every real attempt, retries included, counts against the rate limit
                 self._bump("calls")
+                self._local.overflow = False
                 text = self._complete(messages, json_mode)
             except LLMError:
                 self._bump("failures")
@@ -228,8 +263,8 @@ class LLMClient(ABC):
                     self._bump("retries")
                     self._sleep(delay)
                 continue
-            if self.cache is not None and key is not None:
-                self.cache.put(key, text)
+            if self.cache is not None and key is not None and not getattr(self._local, "overflow", False):
+                self.cache.put(key, text)  # a response read from a truncated prompt is never reused
             return text
 
         self._bump("failures")

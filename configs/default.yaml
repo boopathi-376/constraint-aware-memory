@@ -9,6 +9,7 @@ llm:
   seed: 42                      # fixed seed for reproducibility
   send_seed: true               # send the seed to openai_compat servers; false for servers that reject it (Gemini does)
   max_tokens: 512               # max tokens generated per call
+  num_ctx: 16384                # Ollama context window (options.num_ctx); part of the cache key; judge/generator inherit when null
   timeout_s: 120.0              # per-request timeout in seconds
   max_retries: 3                # retries with exponential backoff on transient errors
   retry_backoff_s: 1.0          # base backoff delay in seconds (a server's Retry-After, up to 120s, wins if longer)

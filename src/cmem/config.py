@@ -25,6 +25,7 @@ class LLMConfig(_Section):
     seed: int = 42
     send_seed: bool = True
     max_tokens: int = 512
+    num_ctx: int = Field(16384, gt=0)  # Ollama context window (options.num_ctx); the server default (2-4k) silently truncates long prompts
     timeout_s: float = 120.0
     max_retries: int = 3
     retry_backoff_s: float = 1.0
@@ -46,6 +47,7 @@ class _RoleConfig(_Section):
     # Per-role request settings (null = inherit from `llm`, except requests_per_minute, see _resolve_role). A judge on a
     # hosted free tier needs its own throttle and often more output tokens (reasoning models) than the local pipeline.
     max_tokens: Optional[int] = Field(None, gt=0)
+    num_ctx: Optional[int] = Field(None, gt=0)
     timeout_s: Optional[float] = Field(None, gt=0)
     max_retries: Optional[int] = Field(None, ge=0)
     retry_backoff_s: Optional[float] = Field(None, gt=0)
@@ -202,7 +204,7 @@ def _resolve_role(settings: Settings, role: _RoleConfig, base: Optional[LLMConfi
         "base_url": base_url,
         "api_key_env": role.api_key_env or base.api_key_env,
     }
-    for name in ("max_tokens", "timeout_s", "max_retries", "retry_backoff_s", "send_seed"):
+    for name in ("max_tokens", "num_ctx", "timeout_s", "max_retries", "retry_backoff_s", "send_seed"):
         if getattr(role, name) is not None:
             out[name] = getattr(role, name)
     # The pipeline's throttle belongs to the pipeline's endpoint: a role on ANOTHER endpoint does not inherit it (a local

@@ -92,6 +92,7 @@ class Mem0Crud(Mem0Baseline):
         try:
             cleaned = remove_code_blocks(response)
             if not cleaned.strip():
+                self.observed["parse_failures"]["fact_extraction"] += 1
                 return []
             try:
                 facts = json.loads(cleaned, strict=False)["facts"]
@@ -100,6 +101,7 @@ class Mem0Crud(Mem0Baseline):
             return normalize_facts(facts)
         except Exception as exc:  # noqa: BLE001 - main.py:548-550: any parse problem means no facts
             logger.error("Error in new_retrieved_facts: %s", exc)
+            self.observed["parse_failures"]["fact_extraction"] += 1
             return []
 
     def _retrieve(self, user_id: str, facts: list[str]) -> tuple[list[dict], dict[str, str]]:
@@ -130,6 +132,7 @@ class Mem0Crud(Mem0Baseline):
             response = ""
         try:
             if not response or not response.strip():
+                self.observed["parse_failures"]["update_call"] += 1
                 return {}
             try:
                 return json.loads(remove_code_blocks(response), strict=False)
@@ -137,6 +140,7 @@ class Mem0Crud(Mem0Baseline):
                 return json.loads(extract_json(response), strict=False)
         except Exception as exc:  # noqa: BLE001
             logger.error("Invalid JSON response: %s", exc)
+            self.observed["parse_failures"]["update_call"] += 1
             return {}
 
     def _execute(self, user_id: str, actions: dict, mapping: dict[str, str], turn_id: str) -> list[OperationOutcome]:
@@ -162,6 +166,8 @@ class Mem0Crud(Mem0Baseline):
         if not action_text:  # main.py:626-628
             return None
         event = resp.get("event")
+        if event in self.observed["proposed"]:
+            self.observed["proposed"][event] += 1
         if event == "ADD":
             return self._run(user_id, Mem0Operation("ADD", action_text), turn_id)
         if event == "UPDATE":

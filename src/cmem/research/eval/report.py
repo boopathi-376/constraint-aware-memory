@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import csv
 import json
+import os
 from pathlib import Path
 from typing import Any, Optional, Sequence
 
@@ -101,6 +102,89 @@ def keyword_section(summary: dict[str, Any], arms: Sequence[str]) -> list[str]:
     return out + [""]
 
 
+ARM_DESCRIPTIONS = {
+    "off": "no classifier, no gate: the unprotected pipeline (our extractor, a Mem0-style manager)",
+    "prompt_only": "off + one extra paragraph in the manager prompt telling it not to delete or weaken critical memories",
+    "never_delete": "off, but every DELETE becomes a NOOP",
+    "append_only": "off, but every UPDATE becomes an ADD and every DELETE a NOOP",
+    "block": "criticality gate, a blocked UPDATE is dropped",
+    "append": "criticality gate, a blocked UPDATE is replaced by ADDs of its source facts",
+    "ingress": "append + ingress guard (stores protected facts the manager never persisted)",
+    "ingress_user": "ingress + user-request detector (explicit user requests bypass the gate)",
+    "guard": "ingress + conflict guard (holds ADDs that contradict a protected memory)",
+    "mem0_crud": "Mem0 v1.0.11 CRUD (two-phase add: its own fact extraction and update prompts, ADD/UPDATE/DELETE/NONE; no gate)",
+    "mem0_additive": "Mem0 v2.0.0 additive (ADD-only, its own extraction prompt, answers through Mem0's own search(); no gate)",
+}
+
+
+def arm_lines(arms: Sequence[str]) -> list[str]:
+    """One description line per arm of the run (a variant label like `ingress[llm]` is described by its arm name)."""
+    out = []
+    for a in arms:
+        base = a.split("[", 1)[0]
+        if base in ARM_DESCRIPTIONS:
+            out.append(f"  - `{a}`: {ARM_DESCRIPTIONS[base]}")
+    return (["- arm descriptions (all arms share the LLM, embedder, answerer and response cache):", *out] if out else [])
+
+
+def overflow_total(rows: Sequence[dict[str, Any]]) -> int:
+    return sum(r.get("context_overflows", 0) or 0 for r in rows)
+
+
+def overflow_banner(summary: dict[str, Any], arms: Sequence[str]) -> list[str]:
+    """A warning at the top of a report when any arm had a prompt that the server truncated (Ollama context window too small)."""
+    bad = [a for a in arms if summary["arms"][a].get("context_overflows", 0) > 0]
+    if not bad:
+        return []
+    return [f"> **Context overflow in {', '.join(f'`{a}`' for a in bad)} ({summary.get('context_overflows', 0)} call(s)).** The server read "
+            "fewer prompt tokens than the prompt has, so it truncated it and those answers rest on a cut-off prompt. Raise `llm.num_ctx` "
+            "(or shrink the prompt) and rerun before reading any number of this run. Truncated responses are not cached.", ""]
+
+
+def overflow_section(summary: dict[str, Any], arms: Sequence[str]) -> list[str]:
+    out = ["", "## Context overflows", "",
+           "Calls whose prompt the server truncated (it read fewer prompt tokens than ~chars/4 x 0.8; Ollama only). Any value above 0 "
+           "invalidates the arm.", "", "| arm | context overflows |", "|---|---|"]
+    for arm in arms:
+        out.append(f"| {arm} | {summary['arms'][arm].get('context_overflows', 0)} |")
+    return out + [""]
+
+
+def operations_summary(rows: Sequence[dict[str, Any]]) -> Optional[dict[str, Any]]:
+    """The per-item `operations` of an arm's finished items summed (None when no row has them: a run from before this field)."""
+    have = [r["operations"] for r in rows if r.get("operations")]
+    if not have:
+        return None
+    ops = ("ADD", "UPDATE", "DELETE", "NONE")
+    return {"items": len(have),
+            "facts_extracted": sum(o["facts_extracted"] for o in have), "empty_extractions": sum(o["empty_extractions"] for o in have),
+            "proposed": {k: sum(o["proposed"].get(k, 0) for o in have) for k in ops},
+            "applied": {k: sum(o["applied"].get(k, 0) for o in have) for k in ops},
+            "parse_failures": {k: sum(o["parse_failures"].get(k, 0) for o in have) for k in ("fact_extraction", "update_call", "additive_call")}}
+
+
+def operations_section(summary: dict[str, Any], arms: Sequence[str]) -> list[str]:
+    """Which operations each arm proposed and applied, so a baseline that does nothing (no facts, parse failures) is visible."""
+    out = ["", "## Operations per arm", "",
+           "Totals over the arm's finished items. *Proposed* = what the manager / Mem0 LLM asked for (NONE = no change; for the gated arms "
+           "also the arm's own extra ADDs), *applied* = what was executed (a gate block, a hook denial or a duplicate is proposed but not "
+           "applied). *Empty* = turns without any extracted fact. Parse failures: the fact-extraction call (`mem0_crud`), the update call "
+           "(`mem0_crud`) and the additive call (`mem0_additive`) returned an error, an empty reply or invalid JSON (Mem0 treats that as "
+           "nothing); the pipeline arms degrade to NOOP / no facts without counting here.", "",
+           "| arm | facts | empty | proposed A/U/D/N | applied A/U/D/N | parse failures (extract / update / additive) |",
+           "|---|---|---|---|---|---|"]
+    for arm in arms:
+        o = summary["arms"][arm].get("operations")
+        if not o:
+            out.append(f"| {arm} | - | - | - | - | - |")
+            continue
+        p, a, f = o["proposed"], o["applied"], o["parse_failures"]
+        out.append(f"| {arm} | {o['facts_extracted']} | {o['empty_extractions']} | "
+                   f"{p['ADD']}/{p['UPDATE']}/{p['DELETE']}/{p['NONE']} | {a['ADD']}/{a['UPDATE']}/{a['DELETE']}/{a['NONE']} | "
+                   f"{f['fact_extraction']} / {f['update_call']} / {f['additive_call']} |")
+    return out + [""]
+
+
 def duplicate_section(summary: dict[str, Any], arms: Sequence[str]) -> list[str]:
     """Appended (preserve_append) and ingress ADDs skipped because an active memory already held the fact (audit action
     `append_skipped_duplicate`). Without this check the gated arms store the same fact twice."""
@@ -141,11 +225,47 @@ def failed_section(summary: dict[str, Any]) -> list[str]:
     return out + [""]
 
 
+def dedupe_rows(rows: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+    """One row per item id, the LAST one wins (a rerun supersedes its earlier line); the order of first appearance is kept."""
+    by_id: dict[Any, dict[str, Any]] = {}
+    for i, r in enumerate(rows):
+        by_id[r.get("id", ("row", i))] = r  # a row without an id cannot be a duplicate
+    return list(by_id.values())
+
+
 def read_results(path: Path) -> list[dict[str, Any]]:
+    """The rows of a results.jsonl, one per item key (the last line of a key wins)."""
     path = Path(path)
     if not path.exists():
         return []
-    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    return dedupe_rows([json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()])
+
+
+class ResultsFile:
+    """results.jsonl that never holds one item key twice. A new key is appended (a crash loses nothing); a key that is already there
+    (a failed item retried, a row annotated later) replaces its line: the file is rewritten through a temporary file. A file that
+    already has duplicates (written by an older version) is compacted when it is opened."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = Path(path)
+        raw = [json.loads(line) for line in self.path.read_text(encoding="utf-8").splitlines() if line.strip()] if self.path.exists() else []
+        self.rows = {r["id"]: r for r in dedupe_rows(raw)}
+        if len(self.rows) != len(raw):
+            self._rewrite()
+
+    def put(self, row: dict[str, Any]) -> None:
+        known = row["id"] in self.rows
+        self.rows[row["id"]] = row
+        if known:
+            self._rewrite()
+        else:
+            with self.path.open("a", encoding="utf-8") as sink:
+                sink.write(json.dumps(row, ensure_ascii=False) + "\n")
+
+    def _rewrite(self) -> None:
+        tmp = self.path.with_name(self.path.name + ".tmp")
+        tmp.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in self.rows.values()), encoding="utf-8")
+        os.replace(tmp, self.path)
 
 
 # --------------------------------------------------------------------------- aggregation
@@ -179,7 +299,8 @@ def aggregate(items: Sequence[dict[str, Any]], arm_order: Sequence[str] = ()) ->
     out: dict[str, Any] = {"arms": {}, "paired": {}, "categories": list(CATEGORIES), "runs": len(runs),
                            "scenarios": len(category_of), "arm_order": order,
                            "failed_items": len(fails), "failures": fails[:MAX_LISTED_FAILURES],
-                           "classifier_failures": sum(r.get("classifier_failures", 0) for r in items if not r.get("error"))}
+                           "classifier_failures": sum(r.get("classifier_failures", 0) for r in items if not r.get("error")),
+                           "context_overflows": overflow_total(items)}
     for arm in order:
         rows = by_arm[arm]
         ok = [r for r in rows if not r.get("error") and r.get("metrics") is not None]
@@ -195,6 +316,8 @@ def aggregate(items: Sequence[dict[str, Any]], arm_order: Sequence[str] = ()) ->
         entry["blocks"] = _block_summary(rows)
         entry["classifier"] = classifier_summary([r for r in rows if not r.get("error")])
         entry["append_skipped"] = sum(r.get("append_skipped", 0) for r in rows if not r.get("error"))
+        entry["context_overflows"] = overflow_total(rows)  # error rows too: a truncated prompt may be why the item failed
+        entry["operations"] = operations_summary([r for r in rows if not r.get("error")])
         entry["signals"] = _signal_summary(ok)
         entry["sensitivity"] = _sensitivity(ok)
         for cat in CATEGORIES:
@@ -518,12 +641,14 @@ def render_report(summary: dict[str, Any], run: dict[str, Any]) -> str:
         + (f"{summary['runs']} runs at temperature {cfg.get('temperature')}" if summary["runs"] > 1
            else f"1 deterministic run (temperature {cfg.get('temperature')})"),
         f"- git commit: `{run.get('git', {}).get('commit')}`" + (" (uncommitted changes)" if run.get("git", {}).get("dirty") else ""),
+        *arm_lines(arms),
         *retrieval_lines(run),
         "- intervals: 95% bootstrap CIs over scenarios (2000 resamples, fixed seed); paired differences use the same "
         "resampled scenarios for both arms. `*` = the 95% interval of the difference excludes 0. In parentheses: "
         "discordant scenarios (arm better / reference better) and the exact McNemar p-value.",
         "",
     ]
+    out += overflow_banner(summary, arms)
     if summary.get("failed_items"):
         out += [failed_banner(summary["failed_items"]), ""]
     per_cat = {c: max((summary["arms"][a]["by_category"].get(c, {}).get("expected_ok", {}).get("n", 0) for a in arms), default=0)
@@ -618,6 +743,8 @@ def render_report(summary: dict[str, Any], run: dict[str, Any]) -> str:
                 (f"{rv[m]['mean']:.2f} (min {rv[m]['min']:.2f}, max {rv[m]['max']:.2f}, std {rv[m]['sd']:.2f})"
                  if rv.get(m) and rv[m]["sd"] is not None else "-") for m in headline) + " |")
         out.append("")
+    out += operations_section(summary, arms)
+    out += overflow_section(summary, arms)
     out += classifier_section(summary, arms)
     out += duplicate_section(summary, arms)
     out += failed_section(summary)

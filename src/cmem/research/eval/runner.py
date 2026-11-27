@@ -186,6 +186,7 @@ def run_eval(
         raise ValueError(f"{out_dir} was started with a different configuration (model/settings/seeds/answer mode); "
                          "use a new --out directory or pass --force to mix them")
     keys = plan(scenarios, cfg)
+    sink = report.ResultsFile(results_path)  # compacts a file that has the same key twice; never writes one twice
     done_ids = {r["id"] for r in report.read_results(results_path) if not r.get("error")}
     todo = [k for k in keys if k.id not in done_ids]
     labels = [ItemKey("-", a, c).label for a, c in arm_variants(cfg)]
@@ -226,24 +227,21 @@ def run_eval(
             preflight(est)
     if progress and keys and len(todo) < total:
         progress(total - len(todo), total, keys[0])  # items already done in an earlier invocation
-    with results_path.open("a", encoding="utf-8") as sink:
-        for n, key in enumerate(todo, 1):
-            res = resources_for(key.run)
-            clf = res.classifiers[key.classifier or "keyword"]
-            row = run_item(by_id[key.scenario], key, res.settings, res.llm, res.embedder, clf, res.judges,
-                           check_contradictions=cfg.check_contradictions, contradiction_similarity=cfg.contradiction_similarity)
-            sink.write(json.dumps(row, ensure_ascii=False) + "\n")
-            sink.flush()
-            executed += 1
-            if progress:
-                progress(total - len(todo) + n, total, key)
+    for n, key in enumerate(todo, 1):
+        res = resources_for(key.run)
+        clf = res.classifiers[key.classifier or "keyword"]
+        row = run_item(by_id[key.scenario], key, res.settings, res.llm, res.embedder, clf, res.judges,
+                       check_contradictions=cfg.check_contradictions, contradiction_similarity=cfg.contradiction_similarity)
+        sink.put(row)
+        executed += 1
+        if progress:
+            progress(total - len(todo) + n, total, key)
     rows = [r for r in report.latest_items(report.read_results(results_path)) if r["id"] in wanted]
     pending = [r for r in rows if r.get("blocks") and not r.get("offarm_checked") and r["key"]["arm"] != "off"]
-    if pending:  # compare the blocks with the off arm of the same scenario / run; the rows that changed are appended (latest wins)
+    if pending:  # compare the blocks with the off arm of the same scenario / run; a row that changed replaces its line
         changed = annotate_offarm(rows, resources_for(pending[0]["key"]["run"]).judges.retention, {"eval": "offarm"})
-        with results_path.open("a", encoding="utf-8") as sink:
-            for r in changed:
-                sink.write(json.dumps(r, ensure_ascii=False) + "\n")
+        for r in changed:  # replaces the line of the same key instead of adding a second one
+            sink.put(r)
     run_info["finished"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
     if run_info["judge_model"] is None and previous:
         run_info["judge_model"] = previous.get("judge_model")

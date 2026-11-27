@@ -163,8 +163,9 @@ class Mem0Additive(Mem0Baseline):
                                           {"role": "user", "content": user_prompt}], json_mode=True)
         except Exception as exc:  # noqa: BLE001 - main.py:746-748: an LLM failure returns [] (and the messages are NOT saved)
             logger.error("LLM extraction failed: %s", exc)
+            self.observed["parse_failures"]["additive_call"] += 1
             return [], []
-        extracted = self._parse(response)
+        extracted = self._parse(response, self.observed)
         if not extracted:
             self._save(user_id, messages)
             return [], []
@@ -173,6 +174,7 @@ class Mem0Additive(Mem0Baseline):
         seen: set[str] = set()
         outcomes: list[OperationOutcome] = []
         for text in texts:
+            self.observed["proposed"]["ADD"] += 1  # proposed = extracted, applied = stored after the hash dedup
             h = md5(text)
             if h in existing_hashes or h in seen:  # main.py:800-802: a duplicate is skipped
                 continue
@@ -184,19 +186,24 @@ class Mem0Additive(Mem0Baseline):
         return texts, outcomes
 
     @staticmethod
-    def _parse(response: str) -> list:
-        """main.py:750-763."""
+    def _parse(response: str, observed: Optional[dict] = None) -> list:
+        """main.py:750-763. `observed`: an empty reply or invalid JSON is counted as a parse failure (a valid empty list is not)."""
+        def failed() -> list:
+            if observed is not None:
+                observed["parse_failures"]["additive_call"] += 1
+            return []
+
         try:
             response = remove_code_blocks(response)
             if not response or not response.strip():
-                return []
+                return failed()
             try:
                 return json.loads(response, strict=False).get("memory", [])
             except json.JSONDecodeError:
                 return json.loads(extract_json(response), strict=False).get("memory", [])
         except Exception as exc:  # noqa: BLE001
             logger.error("Error parsing extraction response: %s", exc)
-            return []
+            return failed()
 
     # ------------------------------------------------------------------ search()
     def search(self, user_id: str, query: str, top_k: int = SEARCH_TOP_K, threshold: float = SEARCH_THRESHOLD) -> list[tuple[MemoryRecord, float]]:

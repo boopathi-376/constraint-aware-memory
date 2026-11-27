@@ -86,6 +86,14 @@ A Criticality Gate wrapped around a frozen, prompted Mem0/Memory-R1-style pipeli
   and numbers ("not allergic" is never a duplicate of "allergic"). No LLM call. Audit action `append_skipped_duplicate`, reason
   `duplicate:<memory id>:text|sim:<value>`; the count is reported (replay `append_skipped_duplicate`, eval `append_skipped`, "Duplicate
   appends skipped" section; QA item metric). With the ingress guard off an already stored fact is settled silently as before.
+- Context window and run observability: `llm.num_ctx` (default 16384; `judge` / `judge2` / `generator` inherit when null) is sent as Ollama `options.num_ctx`
+  and is part of the response-cache key (only for a client that has one), so a response produced from a truncated prompt is never reused. Overflow
+  guard: when Ollama's `prompt_eval_count` is below chars/4 x 0.8 the client logs `context_overflow`, counts it (`stats["context_overflows"]`) and does
+  not cache that response; every result row has `context_overflows`, the report has a banner and a "Context overflows" table (also in the QA report).
+  Every item row carries `operations` (facts extracted, empty extractions, ADD/UPDATE/DELETE/NONE proposed and applied, Mem0 parse failures of the
+  fact / update / additive call; `Mem0Baseline.observed`, `replay.operation_counts`), shown as "Operations per arm"; report headers list one
+  description line per arm (`report.ARM_DESCRIPTIONS`). `results.jsonl` never holds an item key twice (`report.ResultsFile`: a retry or the off-arm
+  annotation replaces the line; `read_results` keeps the last row per key and an old file is compacted when opened).
 - Retrieval quality (config `store.min_similarity`, default 0.0 = no filter, tests unchanged): `MemoryStore.search` drops hits below it
   (manager, answerer, conflict and duplicate checks; an explicit larger `min_sim` wins). The default embedder `hashing` is lexical, so
   the manager is shown unrelated memories (similarity 0.06 was seen), which distorts EVERY arm and can inflate baseline failures.

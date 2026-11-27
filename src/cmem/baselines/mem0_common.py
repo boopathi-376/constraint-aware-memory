@@ -46,6 +46,15 @@ def turn_to_messages(turn: Turn) -> list[dict[str, str]]:
     return [{"role": "user", "content": f"{turn.speaker}: {turn.text}"}]
 
 
+PARSE_FAILURE_KEYS = ("fact_extraction", "update_call", "additive_call")
+
+
+def new_observed() -> dict:
+    """The counters of a Mem0 baseline that the outcomes do not show: operations the LLM proposed (also NONE, which writes nothing) and
+    the calls whose output could not be used (LLM error, empty reply or invalid JSON, which Mem0 itself treats as 'nothing')."""
+    return {"proposed": {"ADD": 0, "UPDATE": 0, "DELETE": 0, "NONE": 0}, "parse_failures": {k: 0 for k in PARSE_FAILURE_KEYS}}
+
+
 class Mem0Baseline:
     """Base class: a drop-in replacement of MemorySystem for the replay / evaluation code (`ingest_turn`, `ask`, `store`, `gate`)."""
 
@@ -65,6 +74,7 @@ class Mem0Baseline:
         self.classifier = classifier or NullClassifier()
         self.gate = gate or CriticalityGate(settings.gate.model_copy(update={"enabled": False}))
         self.answerer = Answerer(llm, mode=settings.pipeline.answer_mode)
+        self.observed = new_observed()  # read by research.replay.run_arm (`operations` of an item)
         self._session = uuid.uuid4().hex[:6]
         self._turns = 0
 

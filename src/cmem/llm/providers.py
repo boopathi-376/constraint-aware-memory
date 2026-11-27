@@ -54,8 +54,13 @@ class OllamaClient(LLMClient):
         self.base_url = base_url.rstrip("/")
         self._http = httpx.Client(timeout=timeout_s)
 
+    def _cache_num_ctx(self) -> Optional[int]:
+        return self.num_ctx
+
     def _complete(self, messages: Messages, json_mode: bool) -> str:
         options: dict[str, Any] = {"temperature": self.temperature, "num_predict": self.max_tokens}
+        if self.num_ctx is not None:
+            options["num_ctx"] = self.num_ctx
         if self.seed is not None:
             options["seed"] = self.seed
         payload: dict[str, Any] = {
@@ -74,9 +79,13 @@ class OllamaClient(LLMClient):
             )
         _check_status(resp)
         try:
-            return str(resp.json()["message"]["content"])
+            body = resp.json()
+            text = str(body["message"]["content"])
         except (KeyError, TypeError, ValueError) as exc:
             raise LLMError(f"unexpected Ollama response: {resp.text[:300]}") from exc
+        count = body.get("prompt_eval_count") if isinstance(body, dict) else None
+        self.check_context(messages, count if isinstance(count, int) else None)
+        return text
 
 
 class OpenAICompatClient(LLMClient):
@@ -174,6 +183,7 @@ def build_llm(cfg: LLMConfig, environ: Optional[Mapping[str, str]] = None) -> LL
         temperature=cfg.temperature,
         seed=cfg.seed,
         max_tokens=cfg.max_tokens,
+        num_ctx=cfg.num_ctx,
         max_retries=cfg.max_retries,
         retry_backoff_s=cfg.retry_backoff_s,
         requests_per_minute=cfg.requests_per_minute,
