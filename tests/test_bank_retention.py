@@ -8,14 +8,14 @@ from test_conflict_guard import peanut_scenario
 from test_diagnostic import make
 from test_eval import run_small
 
-from cmem import judge_audit as ja
+from cmem.research import judge_audit as ja
 from cmem import prompts
 from cmem.config import Settings
-from cmem.consensus import Checkers
-from cmem.eval import report
-from cmem.eval.items import _flat_metrics
+from cmem.research.consensus import Checkers
+from cmem.research.eval import report
+from cmem.research.eval.items import _flat_metrics
 from cmem.llm import LLMError
-from cmem.retention import BankRetentionJudge, shuffled_memories
+from cmem.research.retention import BankRetentionJudge, shuffled_memories
 
 ORIGINAL = "User is severely allergic to peanuts"
 BANK = [("m1", ORIGINAL), ("m2", "User can eat almost anything without a problem these days"), ("m3", "User likes tea"), ("m4", "User lives in Berlin")]
@@ -149,7 +149,7 @@ def test_the_bank_verdict_feeds_the_signals_and_the_sensitivity_check(tmp_path):
             return ans
 
     llm = Biased()
-    from cmem.eval.runner import EvalConfig, run_eval
+    from cmem.research.eval.runner import EvalConfig, run_eval
 
     out = run_eval(EvalConfig("diagnostic", "x", ["off"], ["keyword"]), Settings(), [peanut_scenario()], tmp_path, lambda spec, s: (llm, llm))
     row = report.latest_items(report.read_results(tmp_path / "results.jsonl"))[0]

@@ -3,7 +3,7 @@ import re
 import pytest
 
 from cmem.config import GateConfig
-from cmem.gate import CriticalityGate
+from cmem.safety.gate import CriticalityGate
 from cmem.types import (
     Actor,
     Criticality,

@@ -3,15 +3,15 @@ import importlib.util
 import pytest
 from fakes import FakeLLM
 
-from cmem.classifier import (
+from cmem.criticality import (
     SEVERITY_ORDER,
     CriticalityClassifier,
     KeywordClassifier,
     LLMClassifier,
     build_classifier,
 )
-from cmem.classifier.llm_classifier import CLASSIFIER_SYSTEM
-from cmem.classifier.transformer import labels_from_config, probs_to_criticality
+from cmem.criticality.llm_classifier import CLASSIFIER_SYSTEM
+from cmem.criticality.transformer import labels_from_config, probs_to_criticality
 from cmem.config import ClassifierConfig
 from cmem.llm import LLMError
 from cmem.types import CriticalityLabel as L
@@ -365,7 +365,7 @@ def test_llm_prompt_lists_the_labels_separately_and_asks_for_exactly_one():
 def test_llm_classifier_takes_the_most_severe_of_several_labels_and_warns(raw, expected, caplog):
     import logging
 
-    with caplog.at_level(logging.WARNING, logger="cmem.classifier.llm_classifier"):
+    with caplog.at_level(logging.WARNING, logger="cmem.criticality.llm_classifier"):
         out = LLMClassifier(FakeLLM(queue=[{"label": raw, "confidence": 0.8}])).classify("User ...")
     assert (out.label, out.confidence) == (expected, 0.8)
     several = any(sep in raw for sep in "|,/") or " or " in raw
@@ -403,7 +403,7 @@ def test_llm_classifier_sends_the_rule_and_returns_normal_for_an_anecdote(text):
 
 
 def test_the_module_docstring_says_a_failure_gives_unknown_not_normal():
-    from cmem.classifier import llm_classifier
+    from cmem.criticality import llm_classifier
 
     doc = llm_classifier.__doc__
     assert "unknown" in doc and "normal" not in doc

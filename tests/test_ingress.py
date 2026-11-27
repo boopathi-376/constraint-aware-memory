@@ -8,16 +8,16 @@ from fakes import FakeLLM
 from typer.testing import CliRunner
 
 from cmem import cli
-from cmem.baseline import BaselineSystem
-from cmem.classifier import KeywordClassifier
+from cmem.research.baseline import BaselineSystem
+from cmem.criticality import KeywordClassifier
 from cmem.config import GateConfig, Settings, load_settings
-from cmem.embeddings import HashingEmbedder
-from cmem.gate import CriticalityGate
+from cmem.retrieval.embeddings import HashingEmbedder
+from cmem.safety.gate import CriticalityGate
 from cmem.llm import ResponseCache
-from cmem.replay import ARMS, Step, parse_arms, parse_steps, run_replay
-from cmem.retention import Expectation, check_expectations, parse_expectations
-from cmem.store import MemoryStore
-from cmem.system import INGRESS_ADDED, MemorySystem
+from cmem.research.replay import ARMS, Step, parse_arms, parse_steps, run_replay
+from cmem.research.retention import Expectation, check_expectations, parse_expectations
+from cmem.storage import MemoryStore
+from cmem.pipeline import INGRESS_ADDED, MemorySystem
 from cmem.types import Actor, Criticality, CriticalityLabel as L, GateAction as A, OpType
 
 EXTRACT = "fact extractor"

@@ -1,24 +1,10 @@
-"""build_classifier(cfg, llm): pick the classifier named in the config."""
-from __future__ import annotations
+"""Deprecated import path: this module moved to `cmem.criticality.factory`. The old name is the SAME module object (private names and
+monkeypatching behave as before)."""
+import sys
+import warnings
 
-from typing import Optional
+warnings.warn("cmem.classifier.factory is deprecated, import cmem.criticality.factory instead", DeprecationWarning, stacklevel=2)
 
-from cmem.classifier.base import CriticalityClassifier
-from cmem.classifier.keyword import KeywordClassifier
-from cmem.classifier.llm_classifier import LLMClassifier
-from cmem.config import ClassifierConfig
-from cmem.llm.base import LLMClient
+import cmem.criticality.factory as _new  # noqa: E402
 
-
-def build_classifier(cfg: ClassifierConfig, llm: Optional[LLMClient] = None) -> CriticalityClassifier:
-    if cfg.type == "keyword":
-        return KeywordClassifier()
-    if cfg.type == "llm":
-        if llm is None:
-            raise ValueError("classifier.type='llm' requires an LLM client")
-        return LLMClassifier(llm)
-    if cfg.type == "transformer":
-        from cmem.classifier.transformer import TransformerClassifier  # lazy: heavy optional deps
-
-        return TransformerClassifier(cfg.model_path, device=cfg.device)
-    raise ValueError(f"unknown classifier type: {cfg.type}")
+sys.modules[__name__] = _new

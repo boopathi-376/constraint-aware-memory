@@ -6,7 +6,7 @@ import httpx
 import numpy as np
 
 from cmem.config import EmbeddingsConfig
-from cmem.embeddings import Embedder, HashingEmbedder, OllamaEmbedder, build_embedder
+from cmem.retrieval.embeddings import Embedder, HashingEmbedder, OllamaEmbedder, build_embedder
 
 
 def test_hashing_shape_dtype_norm():
@@ -27,7 +27,7 @@ def test_hashing_similarity_and_case_insensitivity():
 
 def test_hashing_deterministic_across_processes():
     code = (
-        "from cmem.embeddings import HashingEmbedder;"
+        "from cmem.retrieval.embeddings import HashingEmbedder;"
         "print(repr(HashingEmbedder(64).embed(['hello world foo'])[0][:8].tolist()))"
     )
     outs = {

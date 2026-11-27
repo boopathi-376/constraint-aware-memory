@@ -63,7 +63,7 @@ class JudgeConfig(_RoleConfig):
     model; use it to point the judge at a stronger model.
 
     The state comparisons of `cmem eval` (retention, legit_update block verdicts, state-answer probes) are judge-only
-    (see cmem.consensus): the judge above is the PRIMARY pass (its verdict is reported); `second_pass` adds a second judge pass
+    (see cmem.research.consensus): the judge above is the PRIMARY pass (its verdict is reported); `second_pass` adds a second judge pass
     (inputs in swapped order, or the `judge2` model when configured) and an item is contested only when the passes disagree or
     a call failed. `nli` records an NLI model's opinion, and keywords are recorded too: information columns only."""
 

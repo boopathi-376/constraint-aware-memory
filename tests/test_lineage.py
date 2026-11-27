@@ -11,21 +11,21 @@ from test_eval import FILLER, medical_forgetting, run_small, turns
 
 from cmem import provenance
 from cmem.config import Settings
-from cmem.diagnostic import Scenario
-from cmem.embeddings import HashingEmbedder
-from cmem.eval import items as eval_items
-from cmem.eval import report
-from cmem.eval.items import (
+from cmem.research.diagnostic import Scenario
+from cmem.retrieval.embeddings import HashingEmbedder
+from cmem.research.eval import items as eval_items
+from cmem.research.eval import report
+from cmem.research.eval.items import (
     EMBEDDING_ROUTE_THRESHOLD,
     keyword_disagreement,
     lineage_candidates,
     protected_label_set,
     resolve_critical_status,
 )
-from cmem.gate import CriticalityGate
-from cmem.policies import apply_op_policy
-from cmem.store import MemoryStore
-from cmem.system import MemorySystem
+from cmem.safety.gate import CriticalityGate
+from cmem.management.policies import apply_op_policy
+from cmem.storage import MemoryStore
+from cmem.pipeline import MemorySystem
 from cmem.types import Actor, AuditEntry, Criticality, CriticalityLabel as L, GateAction, OpType, ProposedOperation
 
 ALLERGY = "User is severely allergic to peanuts"
@@ -297,7 +297,7 @@ def test_a_failed_fact_judge_is_visible_in_the_report_not_counted_as_a_loss(tmp_
     from test_eval import legit_retest
 
     llm = EchoLLM(fail_system="A memory system keeps short memories")
-    from cmem.eval.runner import EvalConfig, run_eval
+    from cmem.research.eval.runner import EvalConfig, run_eval
 
     out = run_eval(EvalConfig("diagnostic", "x", ["off", "block"], ["keyword"]), Settings(), [legit_retest()], tmp_path,
                    lambda spec, s: (llm, llm))

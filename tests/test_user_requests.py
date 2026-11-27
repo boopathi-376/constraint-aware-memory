@@ -4,14 +4,14 @@ import pytest
 from fakes import FakeLLM
 
 from cmem import prompts
-from cmem.classifier import KeywordClassifier
+from cmem.criticality import KeywordClassifier
 from cmem.config import Settings
-from cmem.embeddings import HashingEmbedder
+from cmem.retrieval.embeddings import HashingEmbedder
 from cmem.llm import LLMError
-from cmem.store import MemoryStore
-from cmem.system import MemorySystem
+from cmem.storage import MemoryStore
+from cmem.pipeline import MemorySystem
 from cmem.types import Actor, Criticality, CriticalityLabel as L, OpType
-from cmem.user_requests import UserRequestDetector, is_user_speaker, reported_speech
+from cmem.safety.user_requests import UserRequestDetector, is_user_speaker, reported_speech
 
 EXTRACT, MANAGE, DETECT = "fact extractor", "smart memory manager", "explicit request, addressed to the assistant"
 ALLERGY = "User is severely allergic to peanuts"

@@ -6,8 +6,8 @@ import pytest
 from typer.testing import CliRunner
 
 from cmem import cli
-from cmem import diagnostic_review as dr
-from cmem.annotation import (
+from cmem.research import diagnostic_review as dr
+from cmem.research.annotation import (
     CATEGORY_LETTERS,
     Review,
     append_review,
@@ -23,7 +23,7 @@ from cmem.annotation import (
     review_order,
     review_path,
 )
-from cmem.diagnostic import CATEGORIES, Scenario, read_scenarios, write_scenarios
+from cmem.research.diagnostic import CATEGORIES, Scenario, read_scenarios, write_scenarios
 
 ROOT = Path(__file__).resolve().parents[1]
 

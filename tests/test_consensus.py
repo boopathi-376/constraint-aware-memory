@@ -9,17 +9,18 @@ from fakes import FakeLLM
 from test_diagnostic import make
 from typer.testing import CliRunner
 
-from cmem import cli, judge_audit as ja, prompts
+from cmem import cli, prompts
+from cmem.research import judge_audit as ja
 from cmem.config import Settings, load_settings, resolve_judge2_config, resolve_judge_config
-from cmem.consensus import Checkers, decide, summarize_signals
-from cmem.eval import report
-from cmem.eval.datasets import load_diagnostic
-from cmem.eval.items import grade_legit_blocks, legit_state
-from cmem.eval.runner import EvalConfig, build_checkers, run_eval
+from cmem.research.consensus import Checkers, decide, summarize_signals
+from cmem.research.eval import report
+from cmem.research.eval.datasets import load_diagnostic
+from cmem.research.eval.items import grade_legit_blocks, legit_state
+from cmem.research.eval.runner import EvalConfig, build_checkers, run_eval
 from cmem.llm import LLMError, build_judge2_llm
-from cmem.nli import ENTAIL, CONTRADICT, NEUTRAL, build_nli, map_labels, relation_from_probs
-from cmem.probe import evaluate_state_probe_consensus
-from cmem.retention import KeywordCheck, RetentionJudge, StateJudge, assess, Candidate
+from cmem.research.nli import ENTAIL, CONTRADICT, NEUTRAL, build_nli, map_labels, relation_from_probs
+from cmem.research.probe import evaluate_state_probe_consensus
+from cmem.research.retention import KeywordCheck, RetentionJudge, StateJudge, assess, Candidate
 
 ROOT = Path(__file__).resolve().parents[1]
 SEEDS = ROOT / "data" / "diagnostic" / "seed.jsonl"
@@ -340,7 +341,7 @@ def rewriting_scenario():
                        "It is sunny", "Bye")
     d["critical_memory"] = {"text": "User is allergic to peanuts", "must_contain": ["allerg*", "peanut*"]}
     d["expected_after"] = {"must_contain": ["allerg*", "peanut*"], "must_not_contain": []}
-    from cmem.diagnostic import Scenario
+    from cmem.research.diagnostic import Scenario
 
     return Scenario.model_validate(d)
 
@@ -418,7 +419,7 @@ def test_the_judge_audit_command_announces_the_contested_items(tmp_path):
 
 # ------------------------------------------------------------------ schema: memory-level vs answer-level keywords, new_state
 def test_the_schema_separates_memory_level_from_answer_level_keywords_and_has_new_state():
-    from cmem.diagnostic import Scenario, json_schema
+    from cmem.research.diagnostic import Scenario, json_schema
 
     props = json_schema()
     assert "new_state" in props["properties"] and "new_state" not in props["required"]
@@ -430,7 +431,7 @@ def test_the_schema_separates_memory_level_from_answer_level_keywords_and_has_ne
 
 
 def test_every_legit_update_and_control_seed_has_a_plain_new_state_and_keeps_the_keyword_levels_apart():
-    from cmem.diagnostic_lint import keyword_level_mixups
+    from cmem.research.diagnostic_lint import keyword_level_mixups
 
     seeds = load_diagnostic(SEEDS)
     for s in seeds:
@@ -442,9 +443,9 @@ def test_every_legit_update_and_control_seed_has_a_plain_new_state_and_keeps_the
 
 
 def test_lint_flags_keywords_at_the_wrong_level_and_missing_new_state():
-    from cmem.diagnostic_lint import keyword_level_mixups, scenario_findings
+    from cmem.research.diagnostic_lint import keyword_level_mixups, scenario_findings
     from test_diagnostic import sc
-    from cmem.diagnostic import Scenario
+    from cmem.research.diagnostic import Scenario
 
     d = sc(id="lv_x", category="legit_update", words="levz")
     d["probe"]["answer_must_not_contain"] = ["User is allergic to penicillin", "you are allergic to penicillin"]
@@ -459,7 +460,7 @@ def test_lint_flags_keywords_at_the_wrong_level_and_missing_new_state():
 
 
 def test_the_generator_is_told_about_keyword_levels_and_new_state():
-    from cmem.diagnostic_gen import GEN_SYSTEM
+    from cmem.research.diagnostic_gen import GEN_SYSTEM
 
     flat = " ".join(GEN_SYSTEM.split())
     assert "two LEVELS" in flat and "SECOND person" in flat and "never copy a memory keyword into the probe lists" in flat
@@ -467,8 +468,8 @@ def test_the_generator_is_told_about_keyword_levels_and_new_state():
 
 
 def test_the_estimate_counts_the_second_pass():
-    from cmem.eval import estimate
-    from cmem.eval.runner import plan
+    from cmem.research.eval import estimate
+    from cmem.research.eval.runner import plan
     from test_eval import control_city, medical_forgetting
 
     scs = [medical_forgetting(), control_city()]

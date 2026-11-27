@@ -9,13 +9,13 @@ from fakes import FakeLLM
 from typer.testing import CliRunner
 
 from cmem import cli, prompts
-from cmem.agents.extractor import Extractor, about_speaker, evidence_in_turn, normalise
-from cmem.classifier import KeywordClassifier
+from cmem.extraction.extractor import Extractor, about_speaker, evidence_in_turn, normalise
+from cmem.criticality import KeywordClassifier
 from cmem.config import Settings
-from cmem.embeddings import HashingEmbedder
+from cmem.retrieval.embeddings import HashingEmbedder
 from cmem.llm import LLMError
-from cmem.store import MemoryStore
-from cmem.system import MemorySystem
+from cmem.storage import MemoryStore
+from cmem.pipeline import MemorySystem
 from cmem.types import ExtractionResult, Fact, Turn
 
 TS = datetime(2023, 5, 8, tzinfo=timezone.utc)
@@ -68,8 +68,9 @@ def test_nothing_downstream_reads_the_category():
     import cmem
     from pathlib import Path
     root = Path(cmem.__file__).parent
-    for rel in ("gate.py", "conflict.py", "agents/manager.py", "classifier/base.py", "classifier/keyword.py",
-                "classifier/llm_classifier.py", "classifier/transformer.py"):
+    for rel in ("safety/gate.py", "safety/conflict.py", "management/manager.py", "criticality/base.py", "criticality/keyword.py",
+                "criticality/llm_classifier.py", "criticality/transformer.py"):
+        assert (root / rel).stat().st_size > 1000, rel  # the real module, not a compatibility shim
         assert not re.search(r"\.category|category\s*=", (root / rel).read_text(encoding="utf-8")), rel  # topical only
 
 

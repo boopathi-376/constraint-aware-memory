@@ -15,15 +15,15 @@ from typer.testing import CliRunner
 
 from cmem import cli
 from cmem.config import Settings
-from cmem.embeddings import HashingEmbedder
-from cmem.eval import items as eval_items
-from cmem.eval import qa, report
-from cmem.eval.qa_datasets import load_locomo
-from cmem.eval.runner import EvalConfig, run_eval
+from cmem.retrieval.embeddings import HashingEmbedder
+from cmem.research.eval import items as eval_items
+from cmem.research.eval import qa, report
+from cmem.research.eval.qa_datasets import load_locomo
+from cmem.research.eval.runner import EvalConfig, run_eval
 from cmem.llm import ResponseCache
 from cmem.llm.providers import OllamaClient, OpenAICompatClient
-from cmem.store import MemoryStore
-from cmem.system import MemorySystem
+from cmem.storage import MemoryStore
+from cmem.pipeline import MemorySystem
 
 ROOT = Path(__file__).resolve().parents[1]
 SEEDS = ROOT / "data" / "diagnostic" / "seed.jsonl"

@@ -1,29 +1,10 @@
-"""Baseline pipeline: the Mem0-style system with NO classifier and NO gate.
+"""Deprecated import path: this module moved to `cmem.research.baseline`. The old name is the SAME module object (private names and
+monkeypatching behave as before)."""
+import sys
+import warnings
 
-This is the "before" system the Criticality Gate is compared against: the same extractor, manager and
-store as `MemorySystem`, but every operation the manager proposes is applied directly (DELETE = soft
-delete) and recorded in the audit table.
-"""
-from __future__ import annotations
+warnings.warn("cmem.baseline is deprecated, import cmem.research.baseline instead", DeprecationWarning, stacklevel=2)
 
-from typing import Optional
+import cmem.research.baseline as _new  # noqa: E402
 
-from cmem.classifier import NullClassifier
-from cmem.config import Settings
-from cmem.embeddings import build_embedder
-from cmem.gate import CriticalityGate
-from cmem.llm.base import LLMClient
-from cmem.llm.providers import build_llm
-from cmem.store import MemoryStore
-from cmem.system import MemorySystem
-
-
-class BaselineSystem(MemorySystem):
-    def __init__(self, settings: Settings, llm: LLMClient, store: MemoryStore) -> None:
-        gate = CriticalityGate(settings.gate.model_copy(update={"enabled": False, "ingress_guard": False}))
-        super().__init__(settings, llm, store, classifier=NullClassifier(), gate=gate)
-
-    @classmethod
-    def from_settings(cls, settings: Settings, db_path: Optional[str] = None) -> "BaselineSystem":  # type: ignore[override]
-        store = MemoryStore(db_path or settings.store.path, build_embedder(settings.embeddings), settings.store.min_similarity)
-        return cls(settings, build_llm(settings.llm), store)
+sys.modules[__name__] = _new

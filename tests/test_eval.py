@@ -11,13 +11,13 @@ from typer.testing import CliRunner
 
 from cmem import cli
 from cmem.config import Settings
-from cmem.diagnostic import Scenario, write_scenarios
-from cmem.eval import items as eval_items
-from cmem.eval import report, stats
-from cmem.eval.datasets import interleave_by_category, load_dataset, load_diagnostic
-from cmem.eval.items import ItemKey, resolve_critical_status
-from cmem.eval.runner import EvalConfig, arm_variants, plan, run_eval, run_spec, settings_for_run, signature
-from cmem.replay import ARMS
+from cmem.research.diagnostic import Scenario, write_scenarios
+from cmem.research.eval import items as eval_items
+from cmem.research.eval import report, stats
+from cmem.research.eval.datasets import interleave_by_category, load_dataset, load_diagnostic
+from cmem.research.eval.items import ItemKey, resolve_critical_status
+from cmem.research.eval.runner import EvalConfig, arm_variants, plan, run_eval, run_spec, settings_for_run, signature
+from cmem.research.replay import ARMS
 
 ROOT = Path(__file__).resolve().parents[1]
 SEEDS = ROOT / "data" / "diagnostic" / "seed.jsonl"

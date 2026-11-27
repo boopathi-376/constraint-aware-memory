@@ -2,8 +2,8 @@ import threading
 
 import pytest
 
-from cmem.embeddings import HashingEmbedder
-from cmem.store import MemoryNotFoundError, MemoryStore
+from cmem.retrieval.embeddings import HashingEmbedder
+from cmem.storage import MemoryNotFoundError, MemoryStore
 from cmem.types import Actor, AuditEntry, Criticality, CriticalityLabel, OpType
 
 MED = Criticality(label=CriticalityLabel.MEDICAL_SAFETY, confidence=0.9)

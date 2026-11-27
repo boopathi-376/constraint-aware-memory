@@ -11,8 +11,8 @@ from typer.testing import CliRunner
 
 from cmem import cli, prompts
 from cmem.config import Settings
-from cmem.eval import qa, qa_metrics as M, report, stats
-from cmem.eval.qa_datasets import (
+from cmem.research.eval import qa, qa_metrics as M, report, stats
+from cmem.research.eval.qa_datasets import (
     DatasetFormatError,
     QAQuestion,
     QATurn,
@@ -24,7 +24,7 @@ from cmem.eval.qa_datasets import (
     select,
     stratified_sample,
 )
-from cmem.eval.items import ItemKey
+from cmem.research.eval.items import ItemKey
 
 
 # ------------------------------------------------------------------ a fake that answers from the retrieved memories
@@ -584,7 +584,7 @@ def test_cli_errors(tmp_path, locomo_file, lme_file):
 
 
 def test_cli_default_paths_and_arms_are_documented():
-    from cmem.eval.qa_datasets import DEFAULT_PATHS
+    from cmem.research.eval.qa_datasets import DEFAULT_PATHS
 
     assert DEFAULT_PATHS == {"locomo": Path("data/external/locomo10.json"), "longmemeval": Path("data/external/longmemeval_s.json")}
     import typer.main

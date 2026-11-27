@@ -5,8 +5,8 @@ from echo_llm import EchoLLM
 from test_eval import SCENARIOS, control_city, run_small
 
 from cmem.config import Settings, load_settings
-from cmem.eval import report, stats
-from cmem.eval.runner import EvalConfig, run_eval
+from cmem.research.eval import report, stats
+from cmem.research.eval.runner import EvalConfig, run_eval
 
 
 # ------------------------------------------------------------------ Holm-Bonferroni
@@ -135,7 +135,7 @@ def test_a_single_run_has_no_spread_section(tmp_path):
 
 
 def test_spread_values_for_a_known_series():
-    from cmem.eval.report import _run_variance
+    from cmem.research.eval.report import _run_variance
 
     rows = [{"key": {"run": r}, "scenario": "s", "metrics": {"control_accuracy": v}} for r, v in enumerate([1.0, 0.0, 0.5])]
     out = _run_variance(rows, [0, 1, 2])["control_accuracy"]

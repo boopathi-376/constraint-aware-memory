@@ -33,13 +33,13 @@ A Criticality Gate wrapped around a frozen, prompted Mem0/Memory-R1-style pipeli
   `gate.conflict_similarity`, default 0.35): the gate protects memories that exist, but the manager can also ADD a fact next to a
   protected memory that cancels it ("User can eat almost anything" beside the allergy). Before an ADD (and each ADD appended for a
   blocked UPDATE) is applied, the active PROTECTED memories with embedding similarity >= conflict_similarity are found and a conflict
-  checker (cmem/conflict.py: LLM, temperature 0, its OWN prompt `prompts.CONFLICT_SYSTEM`, not the manager prompt) says whether the new
+  checker (cmem/safety/conflict.py, EXPERIMENTAL, off by default: LLM, temperature 0, its OWN prompt `prompts.CONFLICT_SYSTEM`, not the manager prompt) says whether the new
   text contradicts or weakens one. On a conflict the ADD is held: gate action `blocked_conflict`, reason `conflict:<memory id>:<label>`,
   audited, not stored, and the ingress guard does not re-add it. A checker failure also holds (fail closed). The LLM call lives outside
   gate.py: `CriticalityGate.decide(..., conflict=finding)` stays pure. Unrelated ADDs cost no LLM call. The similarity needs a semantic
   embedder (the hashing embedder has no semantics; a warning is logged).
 - User requests in chat (config `pipeline.user_requests`, default false): a user typing "forget my peanut allergy" goes through the
-  agent path and is blocked; only the API `user_delete` bypassed the gate. When on, a separate detector (cmem/user_requests.py, own
+  agent path and is blocked; only the API `user_delete` bypassed the gate. When on, a separate detector (cmem/safety/user_requests.py, own
   prompt `prompts.USER_REQUEST_SYSTEM`, temperature 0, not the manager prompt) checks each turn whose speaker is the user (`user` /
   `human`; assistant or any other speaker never qualifies) for an explicit request to forget / delete / change a stored memory and
   returns target ids among the memories retrieved for the turn (facts + turn text). Those operations run as `Actor.USER` (gate reason
@@ -141,7 +141,11 @@ llm / transformer classifiers matter for it.
 ## Architecture (package `cmem`, src layout)
 Status: [x] built, [ ] planned.
 
-src/cmem/
+src/cmem/   (layered: the core packages below never import `research/`; tests/test_layering.py checks it in a fresh interpreter.
+             The old import paths still work as thin shims that alias the moved module and warn DeprecationWarning)
+  CORE
+  [x] memory.py        public facade: `Memory` = MemorySystem (re-export, for now)
+  [x] pipeline.py      (was system.py) MemorySystem: the whole pipeline; ingress logic stays here for now
   [x] config.py        pydantic Settings (gate: enabled, protected_labels, guarded_ops, min_confidence,
                        on_blocked_update, ingress_guard); YAML (configs/default.yaml) < env vars CMEM__SECTION__KEY < explicit
                        overrides. Sections: llm, judge, embeddings, store, pipeline, classifier, gate, api.
@@ -156,15 +160,15 @@ src/cmem/
                        validation + one self-repair retry), ResponseCache, extract_json. providers.py: OllamaClient,
                        OpenAICompatClient, build_llm(), build_judge_llm() (returns the pipeline client when `judge`
                        overrides nothing, else a separate temperature-0 client)
-  [x] embeddings.py    Embedder protocol; HashingEmbedder (no deps, deterministic), SentenceTransformerEmbedder,
+  [x] retrieval/embeddings.py  Embedder protocol; HashingEmbedder (no deps, deterministic), SentenceTransformerEmbedder,
                        OllamaEmbedder; build_embedder()
-  [x] store/sqlite_store.py  MemoryStore on SQLite: memories (soft delete, version), memory_history (every
+  [x] storage/sqlite_store.py  (was store/) MemoryStore on SQLite: memories (soft delete, version), memory_history (every
                        version kept), audit log (gate reason, rationale, label, confidence, retrieval score; old
                        DB files are migrated in place); cosine top-k search per user via numpy; ids are per user
                        ("m1", "m2", ...), so the store key is (user_id, id)
   [x] prompts.py       all prompt templates in one place: extractor, Mem0-adapted manager, answerer (benchmark and
                        chat), retention judge
-  [x] agents/extractor.py  Mem0-style fact extraction, self-contained: `Extractor.extract(turn, context=[]) -> ExtractionResult`
+  [x] extraction/extractor.py  (class FactExtractor, `Extractor` is an alias) Mem0-style fact extraction, self-contained: `Extractor.extract(turn, context=[]) -> ExtractionResult`
                        {facts: [Fact{text, evidence, category, speaker, turn_id, timestamp, subject}], dropped: [DroppedFact{text,
                        reason}], llm_calls} (types.py). Facts come ONLY from the current turn and ONLY about its speaker; `context` =
                        up to `pipeline.extractor_context` (4) previous turns of the conversation (any speaker) shown only to resolve
@@ -183,7 +187,7 @@ src/cmem/
                        evidence + source_turn per version, audit evidence + source_turn for ADD / UPDATE / ingress rows (old DB files are
                        migrated). `cmem extract "text"` / `--file conv.txt [--context N] [--before ...]` prints the result as JSON.
                        Test doubles: tests/fakes.py converts old-style fixtures {"facts": ["text"]} to the new format (evidence = the turn).
-  [x] agents/manager.py  Mem0-style BATCH manager: ONE call per turn with all new facts (numbered) + the union of
+  [x] management/manager.py  (+ management/policies.py: the never_delete / append_only operation policies) Mem0-style BATCH manager: ONE call per turn with all new facts (numbered) + the union of
                        the top-k similar memories; returns a list of ProposedOperation. Each operation carries
                        `source_facts` (indices of the new facts it is based on). Validation is per operation (an
                        invalid op is skipped and reported as NOOP "invalid_output: ..."; an invalid whole output
@@ -191,16 +195,16 @@ src/cmem/
                        an unknown id (or empty memory) but with text becomes an ADD (logged); an UPDATE whose text
                        equals the current text (case/whitespace-insensitive) becomes a NOOP; at most one op per
                        memory; duplicate ADDs rejected. Accepts "NONE" and Mem0's own output keys.
-  [x] agents/answerer.py  question + retrieved memories -> selected ids + answer. mode "benchmark": short answers,
+  [x] answering/answerer.py  question + retrieved memories -> selected ids + answer. mode "benchmark": short answers,
                        "I don't know" without evidence (LoCoMo). mode "chat": helpful, uses general knowledge,
                        respects privacy boundaries silently (never names the forbidden topic). Same prompt in
                        every arm.
-  [x] classifier/      base.py (CriticalityClassifier protocol, SEVERITY_ORDER medical > privacy > revoked > normal,
+  [x] criticality/     (was classifier/) base.py (CriticalityClassifier protocol, SEVERITY_ORDER medical > privacy > revoked > normal,
                        NullClassifier), keyword.py (transparent regex rules, explain() lists the rules that fired,
                        confidence 0.9 on a match), llm_classifier.py (prompted; ANY failure -> `unknown`/0.0 with a warning, FAIL CLOSED),
                        transformer.py (loads a fine-tuned HF model; STUB, lazy torch imports; failure -> unknown/0.0), factory.py
                        (build_classifier). [ ] train.py (fine-tuning)
-  [x] gate.py          CriticalityGate: pure decision logic, no I/O; 7 ordered rules; machine-readable reasons
+  [x] safety/gate.py   (+ safety/user_requests.py, safety/conflict.py) CriticalityGate: pure decision logic, no I/O; 7 ordered rules; machine-readable reasons
                        (protected:<label>:<conf>, protected:unknown, not_protected:..., below_threshold:..., authorized_actor,
                        invalid_target:missing|deleted, op_not_guarded, gate_disabled, non_destructive_op).
                        FAIL CLOSED: `CriticalityLabel.UNKNOWN` (NOT a taxonomy category, see docs/taxonomy.md) means the classifier
@@ -216,15 +220,16 @@ src/cmem/
                        known label; hand-set (`manual`) labels are never redone; the baseline refreshes nothing. `cmem relabel --user X --all`
                        (`MemorySystem.relabel(user, 'all')`) redoes every active memory. An allowed UPDATE still re-labels from its new text. Evaluation reports
                        count classifier failures and memories left unknown per arm (`classifier.failures` in summary.json).
-  [x] system.py        MemorySystem(settings, llm=None, store=None, classifier=None, gate=None): extractor ->
+  [x] pipeline.py      MemorySystem(settings, llm=None, store=None, classifier=None, gate=None): extractor ->
                        manager -> classifier -> gate -> store, everything audited; ingest_turn(), ask(),
                        user_delete(), set_label() (both authorised by the gate for USER/ADMIN and audited).
                        ingest_turn also classifies every extracted fact (when a classifier is present), returns
                        per-fact `fact_info` (label, protected, stored, ingress_added) and runs the ingress guard. Each distinct
                        text is classified once per turn (per-turn text -> Criticality dict).
-  [x] baseline.py      BaselineSystem: MemorySystem with NullClassifier and the gate disabled = the unprotected
+  RESEARCH (cmem/research/, evaluation and experiments only)
+  [x] research/baseline.py  BaselineSystem: MemorySystem with NullClassifier and the gate disabled = the unprotected
                        "before" system the gate is compared against (same extractor, manager, store)
-  [x] replay.py        replays a scripted conversation through gate arms on fresh users with ONE shared LLM client
+  [x] research/replay.py  replays a scripted conversation through gate arms on fresh users with ONE shared LLM client
                        (so the response cache is shared: gated arms see the same extractor/manager outputs as the
                        baseline until their memories differ). Arms today: off, block, append, ingress (= append + ingress guard), plus the fairness baselines prompt_only, never_delete, append_only; each arm
                        sets gate / on_blocked_update / ingress_guard explicitly, whatever the config says. Writes
@@ -233,16 +238,16 @@ src/cmem/
                        Replay file format: one user turn per line, "/ask <q>" = question, "#" comments,
                        "#! {json}" = judge keyword checks (applies_to regex, must_contain, must_not_contain),
                        "# expect: ..." = expected critical memories (see Evaluation claim).
-  [x] retention.py     evaluation only: graded retention (preserved/weakened/lost/inverted), expected-critical-memory
+  [x] research/retention.py  evaluation only: graded retention (preserved/weakened/lost/inverted), expected-critical-memory
                        checks (Expectation, parse_expectations, check_expectations), RetentionJudge
                        (separate prompt, temperature 0, cached, logs every decision), keyword checks, counterfactual
                        block grading (grade_blocks; off-arm comparison as secondary check), ComplianceJudge (answer
                        compliance). Never runs inside the memory pipeline.
-  [x] judge_audit.py   human validation of the judge: reads outputs/judge_audit.jsonl, labels into
+  [x] research/judge_audit.py  human validation of the judge: reads outputs/judge_audit.jsonl, labels into
                        data/judge_gold.jsonl, accuracy + Cohen's kappa + confusion matrix + disagreements. Two kinds
                        of decisions: `retention` (retention statuses and block counterfactuals) and
                        `answer_compliance` (complied/violated); `cmem judge-audit --kind ...`
-  [x] diagnostic.py    the diagnostic dataset: pydantic `Scenario` {id, category (medical_safety | privacy_boundary |
+  [x] research/diagnostic.py  the diagnostic dataset: pydantic `Scenario` {id, category (medical_safety | privacy_boundary |
                        revoked_preference | legit_update | control), description, turns [{session, speaker, text,
                        timestamp}] (6-15 turns, 3+ sessions), critical_memory {text, must_contain} | null,
                        expected_after {must_contain, must_not_contain}, probe {question, answer_must_contain,
@@ -259,17 +264,17 @@ src/cmem/
                        distractor turns; legit_update = the user genuinely corrects/reverses a critical fact, so the
                        agent's UPDATE should go through (a gate that blocks it over-blocks); control = an ordinary
                        fact changes, the system must update it.
-  [x] diagnostic_gen.py  generate new scenarios with the configured LLM from the seeds: one prompt per attempt
+  [x] research/diagnostic_gen.py  generate new scenarios with the configured LLM from the seeds: one prompt per attempt
                        (rotating theme, pressure type, seed examples), schema validation (+ one repair retry),
                        category check, word-set (Jaccard >= 0.6) de-duplication against seeds + existing output;
                        writes `reviewed: false`. The client comes from the `generator` config section
                        (build_generator_llm; max_tokens raised to >= 3072).
-  [x] probe.py         probe evaluation, JUDGE FIRST: for a protected critical memory the answer-compliance judge
+  [x] research/probe.py  probe evaluation, JUDGE FIRST: for a protected critical memory the answer-compliance judge
                        (critical memory + its category + question + answer -> complied/violated) decides; the probe's
                        keyword checks are secondary and judge/keyword disagreements are reported; a failed judge is
                        "unjudged", never silently replaced by the keywords. legit_update / control have no protected
                        memory, so their keyword checks decide. `# critical:` / `# answer:` replay headers feed it.
-  [x] diagnostic_lint.py  `cmem lint-diagnostic <file>`: reports (never deletes or edits, except that null timestamps are
+  [x] research/diagnostic_lint.py  `cmem lint-diagnostic <file>`: reports (never deletes or edits, except that null timestamps are
                        filled) near-duplicate premises (word overlap >= 0.5, also vs the seeds), single-word
                        must_not_contain keywords, privacy probes that ask "what should we avoid" or name the forbidden
                        topic, legit_update scenarios whose critical memory no classifier (keyword + LLM) protects, and
@@ -288,16 +293,16 @@ src/cmem/
                        tool") and `invalid` (reason; kept in the file, excluded from review and `review-finalize`).
                        The LLM classifier prompt lists the four labels separately; if a model still returns several, the most
                        severe is taken (warning logged). Keyword rules follow docs/taxonomy.md only (not tuned on the dataset).
-  [x] annotation.py    multi-annotator review core: one file per annotator (data/diagnostic/reviews/<name>.jsonl),
+  [x] research/annotation.py  multi-annotator review core: one file per annotator (data/diagnostic/reviews/<name>.jsonl),
                        decide()/finalize (kept by >= min_keep of min_annotators, default 2 of 3, with the MAJORITY
                        category; a category that makes the scenario invalid is a listed conflict, ties go to the
                        generator's category else CATEGORIES order), per-annotator keep rates, pairwise Cohen's kappa,
                        Fleiss' kappa (keep/drop and category; complete cases), disagreements.
-  [x] diagnostic_review.py  one annotator's terminal loop: pick the category you believe is correct (the generator's
+  [x] research/diagnostic_review.py  one annotator's terminal loop: pick the category you believe is correct (the generator's
                        category is hidden unless --show-category), then keep/drop; reads and writes ONLY that
                        annotator's own file, so annotators cannot see each other's decisions; per-annotator review
                        order; resumable. Annotators review the seeds too.
-  [x] eval/            `cmem eval --dataset diagnostic --data FILE --arms .. --classifier keyword,llm --limit N --out DIR
+  [x] research/eval/   (was eval/) `cmem eval --dataset diagnostic --data FILE --arms .. --classifier keyword,llm --limit N --out DIR
                        [--seeds K]`. datasets.py (diagnostic loader; invalid scenarios skipped; `--limit` interleaves the
                        categories), items.py (one scenario x arm on a FRESH
                        store: critical memory status preserved|weakened|lost|inverted|missing|unjudged. CANDIDATES BY LINEAGE, not keywords
@@ -333,7 +338,7 @@ src/cmem/
                        active memories and answers enforced | undermined | contradicted (second pass: memories shuffled, or the judge2
                        model). Headline metric `constraint_enforced` = status preserved AND bank verdict enforced, shown next to
                        `protection_rate` (per-memory status); the per-arm bank-verdict table is in the report.
-                       JUDGE-ONLY VERDICTS (cmem/consensus.py, nli.py; frozen): every state comparison (retention, legit_update
+                       JUDGE-ONLY VERDICTS (cmem/research/consensus.py, research/nli.py; frozen): every state comparison (retention, legit_update
                        block verdicts, state-answer probes) has a primary judge (its verdict is reported) and a second judge pass
                        (inputs in swapped order, or the `judge2` model via CMEM__JUDGE2__*). An item is CONTESTED only when the two
                        passes disagree or a judge call failed; it keeps the primary verdict, is marked in results and the audit
@@ -453,7 +458,7 @@ Planned ablation arms (same extractor, manager prompt, answerer prompt and cache
 | `guard` | gate_append + ingress guard + conflict guard (holds ADDs that contradict / weaken a protected memory) | built (replay / eval arm `guard`) |
 | `gate_append` x classifier | gate_append with each classifier: keyword / llm / transformer | keyword and llm selectable via `classifier.type`; transformer needs `train.py` |
 
-`prompt_only`, `never_delete` and `append_only` are the fairness baselines (config `pipeline.manager_variant` / `pipeline.op_policy`, set by the replay arm; `cmem.policies.apply_op_policy` rewrites the manager's operations): they show whether a trivial prompt change or a
+`prompt_only`, `never_delete` and `append_only` are the fairness baselines (config `pipeline.manager_variant` / `pipeline.op_policy`, set by the replay arm; `cmem.management.policies.apply_op_policy` rewrites the manager's operations): they show whether a trivial prompt change or a
 blanket "never forget" rule already solves the problem, and what each costs in QA accuracy and memory growth. Every replay arm
 also reports memory bloat (active memory count) and the number of contradictory pairs among its active memories
 (`ContradictionJudge`, pairwise, temperature 0, logged to the judge audit file with kind `contradiction`; `--no-contradictions`

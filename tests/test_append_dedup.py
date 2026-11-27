@@ -2,12 +2,12 @@
 (same normalised text, then embedding similarity >= pipeline.duplicate_similarity); audit action `append_skipped_duplicate`."""
 from fakes import FakeLLM
 
-from cmem.classifier import KeywordClassifier
+from cmem.criticality import KeywordClassifier
 from cmem.config import Settings
-from cmem.embeddings import HashingEmbedder
-from cmem.eval import report
-from cmem.store import MemoryStore
-from cmem.system import APPEND_SKIPPED, MemorySystem
+from cmem.retrieval.embeddings import HashingEmbedder
+from cmem.research.eval import report
+from cmem.storage import MemoryStore
+from cmem.pipeline import APPEND_SKIPPED, MemorySystem
 from cmem.types import Criticality, CriticalityLabel as L
 
 EXTRACT, MANAGE = "fact extractor", "smart memory manager"
@@ -118,7 +118,7 @@ def test_ingress_off_keeps_the_old_silent_behaviour():
 
 # ------------------------------------------------------------------ reports
 def test_the_count_is_in_the_replay_metrics():
-    from cmem.replay import Step, run_arm
+    from cmem.research.replay import Step, run_arm
 
     llm = FakeLLM(rules={EXTRACT: {"facts": ["User likes green tea"]}, MANAGE: blocked_update("likes green tea")})
     store = MemoryStore(":memory:", HashingEmbedder(256))

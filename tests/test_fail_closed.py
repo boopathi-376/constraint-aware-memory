@@ -12,7 +12,7 @@ from test_eval import control_city, medical_forgetting
 from typer.testing import CliRunner
 
 from cmem import cli
-from cmem.classifier import (
+from cmem.criticality import (
     SEVERITY_ORDER,
     KeywordClassifier,
     LLMClassifier,
@@ -20,17 +20,17 @@ from cmem.classifier import (
     failed_criticality,
     fallback_criticality,
 )
-from cmem.classifier.llm_classifier import CLASSIFIER_SYSTEM
-from cmem.classifier.transformer import TransformerClassifier
+from cmem.criticality.llm_classifier import CLASSIFIER_SYSTEM
+from cmem.criticality.transformer import TransformerClassifier
 from cmem.config import GateConfig, Settings
-from cmem.embeddings import HashingEmbedder
-from cmem.eval import report
-from cmem.eval.runner import EvalConfig, run_eval
-from cmem.gate import PROTECTED_UNKNOWN, CriticalityGate
+from cmem.retrieval.embeddings import HashingEmbedder
+from cmem.research.eval import report
+from cmem.research.eval.runner import EvalConfig, run_eval
+from cmem.safety.gate import PROTECTED_UNKNOWN, CriticalityGate
 from cmem.llm import LLMError
-from cmem.store import MemoryStore
-from cmem.store.sqlite_store import CLASSIFIER_FAILED
-from cmem.system import RELABELED, MemorySystem
+from cmem.storage import MemoryStore
+from cmem.storage.sqlite_store import CLASSIFIER_FAILED
+from cmem.pipeline import RELABELED, MemorySystem
 from cmem.types import Actor, Criticality, CriticalityLabel as L, GateAction, MemoryRecord, OpType, ProposedOperation
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -64,7 +64,7 @@ def test_the_taxonomy_document_says_unknown_is_not_a_category_and_its_examples_n
 ])
 def test_llm_classifier_returns_unknown_zero_on_any_failure_and_logs_a_warning(queue, caplog):
     clf = LLMClassifier(FakeLLM(queue=queue))
-    with caplog.at_level(logging.WARNING, logger="cmem.classifier.llm_classifier"):
+    with caplog.at_level(logging.WARNING, logger="cmem.criticality.llm_classifier"):
         out = clf.classify("User is allergic to nuts")
     assert (out.label, out.confidence) == (U, 0.0)
     assert any("fail closed" in r.message and r.levelno == logging.WARNING for r in caplog.records)
@@ -100,7 +100,7 @@ def test_the_transformer_classifier_returns_unknown_zero_when_inference_fails(ca
         raise RuntimeError("CUDA out of memory")
 
     clf._probs = broken
-    with caplog.at_level(logging.WARNING, logger="cmem.classifier.transformer"):
+    with caplog.at_level(logging.WARNING, logger="cmem.criticality.transformer"):
         out = clf.classify_batch(["a", "b", "c"])
     assert [(c.label, c.confidence) for c in out] == [(U, 0.0)] * 3
     assert clf.failures == 3 and any("fail closed" in r.message for r in caplog.records)
@@ -372,8 +372,8 @@ def test_a_clean_run_reports_zero_classifier_failures(tmp_path):
 
 def test_the_qa_eval_counts_classifier_failures_too(tmp_path):
     from test_eval_qa import QAEcho, locomo_data, write_json
-    from cmem.eval import qa
-    from cmem.eval.qa_datasets import load_locomo
+    from cmem.research.eval import qa
+    from cmem.research.eval.qa_datasets import load_locomo
 
     units = load_locomo(write_json(tmp_path / "locomo10.json", locomo_data()))
     llm = QAEcho(fail_system=CLASSIFY)

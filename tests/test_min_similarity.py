@@ -10,10 +10,10 @@ from typer.testing import CliRunner
 
 from cmem import cli
 from cmem.config import Settings, load_settings
-from cmem.embeddings import HASHING_WARNING, HashingEmbedder, describe_embeddings
-from cmem.eval import report
-from cmem.store import MemoryStore
-from cmem.system import MemorySystem
+from cmem.retrieval.embeddings import HASHING_WARNING, HashingEmbedder, describe_embeddings
+from cmem.research.eval import report
+from cmem.storage import MemoryStore
+from cmem.pipeline import MemorySystem
 from cmem.types import Criticality
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -131,7 +131,7 @@ def test_the_classifier_defaults_to_the_one_in_the_config(tmp_path, monkeypatch)
         seen["classifiers"] = cfg.classifiers
         raise RuntimeError("stop")
 
-    import cmem.eval.runner as runner
+    import cmem.research.eval.runner as runner
     monkeypatch.setattr(runner, "run_eval", fake_run_eval)
     data = ROOT / "data" / "diagnostic" / "seed.jsonl"
     CliRunner().invoke(cli.app, ["eval", "--data", str(data), "--config", str(ROOT / "configs" / "eval.yaml"), "--out", str(tmp_path / "o"), "--yes"])

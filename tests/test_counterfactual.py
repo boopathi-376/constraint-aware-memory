@@ -7,7 +7,7 @@ from typer.testing import CliRunner
 
 from cmem import cli, prompts
 from cmem.config import Settings
-from cmem.judge_audit import (
+from cmem.research.judge_audit import (
     KINDS,
     agreement_report,
     append_gold,
@@ -20,8 +20,8 @@ from cmem.judge_audit import (
     unique_decisions,
 )
 from cmem.llm import LLMError, ResponseCache
-from cmem.replay import Step, run_replay
-from cmem.retention import (
+from cmem.research.replay import Step, run_replay
+from cmem.research.retention import (
     ComplianceJudge,
     RetentionJudge,
     counterfactual_blocks,

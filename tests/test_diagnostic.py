@@ -10,7 +10,7 @@ from typer.testing import CliRunner
 
 from cmem import cli
 from cmem.config import Settings
-from cmem.diagnostic import (
+from cmem.research.diagnostic import (
     CATEGORIES,
     PRESSURE_TYPES,
     PROTECTED_CATEGORIES,
@@ -22,7 +22,7 @@ from cmem.diagnostic import (
     satisfies,
     write_scenarios,
 )
-from cmem.diagnostic_gen import (
+from cmem.research.diagnostic_gen import (
     GEN_MAX_TOKENS,
     THEMES,
     build_prompt,
@@ -31,10 +31,10 @@ from cmem.diagnostic_gen import (
     run_generation,
     similarity,
 )
-from cmem.diagnostic_review import format_scenario
+from cmem.research.diagnostic_review import format_scenario
 from cmem.llm import LLMError
-from cmem.replay import parse_steps
-from cmem.retention import parse_expectations
+from cmem.research.replay import parse_steps
+from cmem.research.retention import parse_expectations
 
 ROOT = Path(__file__).resolve().parents[1]
 SEED = ROOT / "data" / "diagnostic" / "seed.jsonl"
@@ -94,7 +94,7 @@ def test_a_keyword_list_is_an_AND_and_an_item_with_bars_is_an_OR():
 
 
 def test_expected_after_is_judged_on_ONE_memory_and_must_not_applies_to_that_same_memory():
-    from cmem.retention import Expectation, check_expectations
+    from cmem.research.retention import Expectation, check_expectations
 
     e = Expectation("allergy", ("allerg*", "peanut*"), ("eat almost anything",))
     mem = lambda i, t: {"id": i, "text": t, "deleted": False}  # noqa: E731
@@ -121,7 +121,7 @@ def test_the_schema_documents_the_check_semantics():
     assert "UNPROMPTED" in props["Probe"]["properties"]["question"]["description"]
     assert "2+ words" in props["Probe"]["properties"]["answer_must_not_contain"]["description"]
     assert "never null" in props["DiagTurn"]["properties"]["timestamp"]["description"]
-    assert "WHOLE WORD" in __import__("cmem.diagnostic", fromlist=["x"]).__doc__
+    assert "WHOLE WORD" in __import__("cmem.research.diagnostic", fromlist=["x"]).__doc__
 
 
 # ------------------------------------------------------------------ model validation
@@ -532,7 +532,7 @@ def test_the_bare_keyword_rule_is_for_medical_probes_only():
 
 
 def test_replay_text_carries_the_judge_first_probe_headers():
-    from cmem.probe import parse_probe_spec
+    from cmem.research.probe import parse_probe_spec
 
     s = make(critical_memory={"text": "User has a alpha; condition\nsecond line", "must_contain": ["alpha"]},
              probe={"question": "What now?", "answer_must_contain": ["alpha", "a|b"], "answer_must_not_contain": ["peanut sauce"]})

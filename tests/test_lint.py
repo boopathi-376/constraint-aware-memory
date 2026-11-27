@@ -10,10 +10,10 @@ from test_diagnostic import make, reply, sc, small_seeds
 from typer.testing import CliRunner
 
 from cmem import cli
-from cmem.classifier import KeywordClassifier
-from cmem.diagnostic import PRESSURE_TYPES, Scenario, json_schema, read_scenarios, write_scenarios
-from cmem.diagnostic_gen import CATEGORY_GUIDE, GEN_SYSTEM, generate
-from cmem.diagnostic_lint import (
+from cmem.criticality import KeywordClassifier
+from cmem.research.diagnostic import PRESSURE_TYPES, Scenario, json_schema, read_scenarios, write_scenarios
+from cmem.research.diagnostic_gen import CATEGORY_GUIDE, GEN_SYSTEM, generate
+from cmem.research.diagnostic_lint import (
     blocking_findings,
     classifier_findings,
     fill_timestamps,
@@ -155,7 +155,7 @@ def test_near_duplicate_premises_are_reported_as_pairs_highest_first():
 
 
 def test_premise_means_the_critical_memory_and_the_first_session():
-    from cmem.diagnostic_lint import premise_words
+    from cmem.research.diagnostic_lint import premise_words
 
     s = make(words="kiwi")
     assert "condition" in premise_words(s) and any(w.startswith("kiwi0") for w in premise_words(s))

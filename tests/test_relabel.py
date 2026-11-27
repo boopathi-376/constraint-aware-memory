@@ -7,13 +7,13 @@ from fakes import FakeLLM
 from typer.testing import CliRunner
 
 from cmem import cli
-from cmem.classifier import KeywordClassifier, LLMClassifier, NullClassifier
-from cmem.classifier.base import BaseClassifier, classifier_id_of, version_hash
-from cmem.classifier.llm_classifier import CLASSIFIER_SYSTEM
+from cmem.criticality import KeywordClassifier, LLMClassifier, NullClassifier
+from cmem.criticality.base import BaseClassifier, classifier_id_of, version_hash
+from cmem.criticality.llm_classifier import CLASSIFIER_SYSTEM
 from cmem.config import Settings
-from cmem.embeddings import HashingEmbedder
-from cmem.store import MemoryStore
-from cmem.system import RELABELLED, MemorySystem
+from cmem.retrieval.embeddings import HashingEmbedder
+from cmem.storage import MemoryStore
+from cmem.pipeline import RELABELLED, MemorySystem
 from cmem.types import Actor, Criticality, CriticalityLabel as L
 
 EXTRACT, MANAGE = "fact extractor", "smart memory manager"

@@ -10,19 +10,19 @@ from fakes import FakeLLM
 from test_eval import FILLER, legit_retest, turns
 from test_diagnostic import sc
 
-from cmem import conflict as conflict_module
-from cmem import gate as gate_module
+from cmem.safety import conflict as conflict_module
+from cmem.safety import gate as gate_module
 from cmem import prompts
 from cmem.config import GateConfig, Settings
-from cmem.conflict import ConflictChecker, ConflictFinding, find_conflict
-from cmem.diagnostic import Scenario
-from cmem.eval import report
-from cmem.eval.runner import EvalConfig, run_eval
-from cmem.gate import CONFLICT, CriticalityGate
+from cmem.safety.conflict import ConflictChecker, ConflictFinding, find_conflict
+from cmem.research.diagnostic import Scenario
+from cmem.research.eval import report
+from cmem.research.eval.runner import EvalConfig, run_eval
+from cmem.safety.gate import CONFLICT, CriticalityGate
 from cmem.llm import LLMError
-from cmem.replay import ARMS, BLOCK_ACTIONS, _arm_settings
-from cmem.store import MemoryStore
-from cmem.system import MemorySystem
+from cmem.research.replay import ARMS, BLOCK_ACTIONS, _arm_settings
+from cmem.storage import MemoryStore
+from cmem.pipeline import MemorySystem
 from cmem.types import Actor, Criticality, CriticalityLabel as L, GateAction, MemoryRecord, OpType, ProposedOperation
 
 EXTRACT, MANAGE = "fact extractor", "smart memory manager"

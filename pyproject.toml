@@ -33,6 +33,7 @@ cmem = "cmem.cli:app"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+include = ["cmem*"]  # core: cmem.{extraction,management,criticality,safety,storage,retrieval,answering,llm}; cmem.research; old-path shims
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

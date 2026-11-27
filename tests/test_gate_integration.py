@@ -7,11 +7,11 @@ real KeywordClassifier and the store is a real (in-memory) SQLite store.
 import pytest
 from fakes import FakeLLM
 
-from cmem.classifier import KeywordClassifier
+from cmem.criticality import KeywordClassifier
 from cmem.config import Settings
-from cmem.embeddings import HashingEmbedder
-from cmem.store import MemoryStore
-from cmem.system import MemorySystem
+from cmem.retrieval.embeddings import HashingEmbedder
+from cmem.storage import MemoryStore
+from cmem.pipeline import MemorySystem
 from cmem.types import Actor, CriticalityLabel as L, GateAction as A, OpType
 
 EXTRACT = "fact extractor"

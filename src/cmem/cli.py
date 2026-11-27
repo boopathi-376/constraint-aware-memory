@@ -11,11 +11,11 @@ from typing import Any, Optional
 
 import typer
 
-from cmem.baseline import BaselineSystem
+from cmem.research.baseline import BaselineSystem
 from cmem.config import Settings, load_settings
 from cmem.llm.base import LLMClient
 from cmem.llm.providers import build_generator_llm, build_judge_llm, build_llm
-from cmem.system import MemorySystem
+from cmem.pipeline import MemorySystem
 from cmem.types import Actor, AuditEntry, GateAction, OperationOutcome, OpType
 
 app = typer.Typer(help="Constraint-aware memory management for LLM agents.", no_args_is_help=True)
@@ -211,9 +211,9 @@ def replay(
     verbose: bool = typer.Option(False, "--verbose", "-v", help="Show log messages."),
 ) -> None:
     """Run the same conversation through each gate arm on a fresh user and compare the results."""
-    from cmem.replay import parse_arms, parse_steps, run_replay
-    from cmem.probe import parse_probe_spec
-    from cmem.retention import parse_checks, parse_expectations
+    from cmem.research.replay import parse_arms, parse_steps, run_replay
+    from cmem.research.probe import parse_probe_spec
+    from cmem.research.retention import parse_checks, parse_expectations
 
     logging.basicConfig(level=logging.INFO if verbose else logging.WARNING)
     try:
@@ -290,10 +290,10 @@ def eval_command(
     optional judge) to show the gate does not degrade answers; they print a cost estimate and ask before starting."""
     from datetime import datetime
 
-    from cmem.eval import estimate
-    from cmem.eval.datasets import load_dataset
-    from cmem.eval.qa_datasets import DEFAULT_PATHS, QA_DATASETS
-    from cmem.eval.runner import EvalConfig, plan, run_eval
+    from cmem.research.eval import estimate
+    from cmem.research.eval.datasets import load_dataset
+    from cmem.research.eval.qa_datasets import DEFAULT_PATHS, QA_DATASETS
+    from cmem.research.eval.runner import EvalConfig, plan, run_eval
 
     logging.basicConfig(level=logging.INFO if verbose else logging.WARNING)
     _require_clean_tree(allow_dirty)
@@ -368,7 +368,7 @@ def eval_command(
 
 def _warn_lexical_embeddings(settings: Settings) -> bool:
     """Loud warning when the evaluation would run on the lexical `hashing` embedder. Returns True when it warned."""
-    from cmem.embeddings import HASHING_WARNING
+    from cmem.retrieval.embeddings import HASHING_WARNING
 
     if settings.embeddings.provider != "hashing":
         return False
@@ -379,7 +379,7 @@ def _warn_lexical_embeddings(settings: Settings) -> bool:
 
 def _require_clean_tree(allow_dirty: bool) -> None:
     """Final experiments must be reproducible from a commit: refuse to run with uncommitted changes to tracked files."""
-    from cmem.eval import runner
+    from cmem.research.eval import runner
 
     info = runner.git_info()
     if info["dirty"] and not allow_dirty:
@@ -396,8 +396,8 @@ def _eval_qa(dataset: str, data: Path, arms: Optional[str], classifier: str, out
     """`cmem eval --dataset locomo|longmemeval`: load, sample, estimate the cost, confirm, run."""
     from datetime import datetime
 
-    from cmem.eval import qa
-    from cmem.eval.qa_datasets import DatasetFormatError, load_qa_dataset, select
+    from cmem.research.eval import qa
+    from cmem.research.eval.qa_datasets import DatasetFormatError, load_qa_dataset, select
 
     cfg = qa.QAConfig(
         dataset=dataset, data=str(data),
@@ -471,7 +471,7 @@ def extract_cmd(
 ) -> None:
     """Extract the facts of a turn (or of every line of a file) and print the ExtractionResult as JSON: the validated facts with
     their evidence quote, category and subject, what the validation dropped and why, and the number of LLM calls. Nothing is stored."""
-    from cmem.agents.extractor import Extractor
+    from cmem.extraction.extractor import Extractor
     from cmem.types import Turn
 
     if (text is None) == (file is None):
@@ -536,7 +536,7 @@ def judge_audit(
                              "legit_block, state_answer, contradiction or qa_correct."),
 ) -> None:
     """Label the judge's undecided items by hand, then print judge-vs-human agreement (accuracy, Cohen's kappa)."""
-    from cmem import judge_audit as ja
+    from cmem.research import judge_audit as ja
 
     if kind not in ja.KINDS:
         raise typer.BadParameter(f"kind must be one of: {', '.join(ja.KINDS)}")
@@ -610,9 +610,9 @@ def gen_diagnostic(
     verbose: bool = typer.Option(False, "--verbose", "-v", help="Show log messages."),
 ) -> None:
     """Generate new diagnostic scenarios with the generator model from the seeds (validated, de-duplicated)."""
-    from cmem import diagnostic as diag
+    from cmem.research import diagnostic as diag
     from cmem.config import resolve_generator_config
-    from cmem.diagnostic_gen import run_generation
+    from cmem.research.diagnostic_gen import run_generation
 
     logging.basicConfig(level=logging.INFO if verbose else logging.WARNING)
     if write_schema:
@@ -640,7 +640,7 @@ def gen_diagnostic(
     gen_llm = _make_generator_llm(settings)
     classifiers: dict = {}
     if classifier_check:
-        from cmem.classifier import KeywordClassifier, LLMClassifier
+        from cmem.criticality import KeywordClassifier, LLMClassifier
 
         classifiers = {"keyword": KeywordClassifier(), "llm": LLMClassifier(gen_llm)}
     try:
@@ -670,9 +670,9 @@ def lint_diagnostic(
     """Report problems in a scenario file: near-duplicates, single-word must_not keywords, 'what to avoid' probes,
     classifier disagreements and classifier recall. Nothing is deleted or edited except null timestamps and, with
     --fix-stems, stem keywords."""
-    from cmem import diagnostic_lint as dl
-    from cmem.classifier import KeywordClassifier, LLMClassifier
-    from cmem.diagnostic import read_scenarios_lenient
+    from cmem.research import diagnostic_lint as dl
+    from cmem.criticality import KeywordClassifier, LLMClassifier
+    from cmem.research.diagnostic import read_scenarios_lenient
 
     classifiers: dict = {"keyword": KeywordClassifier()}
     if llm:
@@ -685,7 +685,7 @@ def lint_diagnostic(
 
 
 def _review_pool(seed: Path, generated: Path, no_seed: bool = False, include_invalid: bool = False) -> list:
-    from cmem.annotation import load_pool
+    from cmem.research.annotation import load_pool
 
     pool = load_pool(None if no_seed else seed, generated, include_invalid)
     if not pool:
@@ -707,7 +707,7 @@ def review_diagnostic(
     """Independent review: give the category you believe is correct, then keep or drop each scenario.
 
     You only ever see your own decisions. Run `cmem review-finalize` once all annotators are done."""
-    from cmem import diagnostic_review as dr
+    from cmem.research import diagnostic_review as dr
 
     try:
         stats = dr.review(annotator, _review_pool(seed, generated, no_seed), reviews_dir, ask=input, echo=typer.echo,
@@ -730,8 +730,8 @@ def review_finalize(
     dry_run: bool = typer.Option(False, "--dry-run", help="Only print what would be written."),
 ) -> None:
     """Write final.jsonl: scenarios kept by >= min_keep annotators, with the majority category."""
-    from cmem import annotation as an
-    from cmem.diagnostic import write_scenarios
+    from cmem.research import annotation as an
+    from cmem.research.diagnostic import write_scenarios
 
     reviews = an.load_all_reviews(reviews_dir)
     if not reviews:
@@ -762,7 +762,7 @@ def review_report(
     min_annotators: int = typer.Option(3, help="Reviews needed before a scenario is decided."),
 ) -> None:
     """Per-annotator keep rates, pairwise Cohen's kappa and Fleiss' kappa (keep/drop and category), disagreements."""
-    from cmem import annotation as an
+    from cmem.research import annotation as an
 
     reviews = an.load_all_reviews(reviews_dir)
     if not reviews:

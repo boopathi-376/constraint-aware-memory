@@ -6,10 +6,10 @@ from test_lint import Fixed, legit
 from typer.testing import CliRunner
 
 from cmem import cli
-from cmem.annotation import Review, decide, load_pool
-from cmem.diagnostic import json_schema, read_scenarios, write_scenarios
-from cmem.diagnostic_lint import fix_stems, format_accuracy, format_report, lint, load_for_lint, recall_table
-from cmem.classifier import KeywordClassifier
+from cmem.research.annotation import Review, decide, load_pool
+from cmem.research.diagnostic import json_schema, read_scenarios, write_scenarios
+from cmem.research.diagnostic_lint import fix_stems, format_accuracy, format_report, lint, load_for_lint, recall_table
+from cmem.criticality import KeywordClassifier
 from cmem.types import Criticality, CriticalityLabel as L
 
 

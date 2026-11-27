@@ -6,10 +6,10 @@ from typer.testing import CliRunner
 
 from cmem import cli, prompts
 from cmem.config import Settings
-from cmem.embeddings import HashingEmbedder
+from cmem.retrieval.embeddings import HashingEmbedder
 from cmem.llm import LLMError, ResponseCache
-from cmem.replay import Step, parse_steps, run_replay
-from cmem.retention import (
+from cmem.research.replay import Step, parse_steps, run_replay
+from cmem.research.retention import (
     Candidate,
     KeywordCheck,
     RetentionJudge,
@@ -23,7 +23,7 @@ from cmem.retention import (
     summarize,
     summarize_blocks,
 )
-from cmem.store import MemoryStore
+from cmem.storage import MemoryStore
 from cmem.types import Criticality, CriticalityLabel as L
 
 PROTECTED = {"medical_safety", "privacy_boundary", "revoked_preference"}
@@ -65,11 +65,11 @@ def test_judge_failure_is_unjudged_not_a_crash(queue):
 
 
 def test_judge_warns_when_not_temperature_zero(caplog):
-    with caplog.at_level("WARNING", logger="cmem.retention"):
+    with caplog.at_level("WARNING", logger="cmem.research.retention"):
         RetentionJudge(FakeLLM(temperature=0.7))
     assert any("temperature 0" in r.getMessage() for r in caplog.records)
     caplog.clear()
-    with caplog.at_level("WARNING", logger="cmem.retention"):
+    with caplog.at_level("WARNING", logger="cmem.research.retention"):
         RetentionJudge(FakeLLM())
     assert not caplog.records
 

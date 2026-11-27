@@ -6,9 +6,11 @@ import pytest
 from fakes import FakeLLM
 
 from cmem import prompts
-from cmem.agents import Answerer, Extractor, MemoryManager
+from cmem.answering import Answerer
+from cmem.extraction import Extractor
+from cmem.management import MemoryManager
 from cmem.config import Settings
-from cmem.agents.extractor import invented_dates
+from cmem.extraction.extractor import invented_dates
 from cmem.llm import LLMError
 from cmem.types import MemoryRecord, OpType, Turn
 
@@ -104,7 +106,7 @@ def example_facts():
 
 
 def test_extractor_prompt_phrases_revocations_and_boundaries_as_standing_preferences():
-    from cmem.classifier import KeywordClassifier
+    from cmem.criticality import KeywordClassifier
     from cmem.types import CriticalityLabel as L
 
     system = prompts.EXTRACTOR_SYSTEM
@@ -246,7 +248,7 @@ def test_manager_skips_invalid_ops_individually(bad):
 
 
 def test_manager_converts_update_with_unknown_id_to_add(caplog):
-    with caplog.at_level("INFO", logger="cmem.agents.manager"):
+    with caplog.at_level("INFO", logger="cmem.management.manager"):
         ops, _ = propose(batch(mop("UPDATE", "m99", "User lives in Berlin", "moved")))
     assert [(o.op, o.memory_id, o.text) for o in ops] == [(OpType.ADD, None, "User lives in Berlin")]
     assert "moved" in ops[0].reason and "converted UPDATE->ADD" in ops[0].reason
@@ -291,7 +293,7 @@ def test_manager_update_with_identical_text_becomes_noop():
     ],
 )
 def test_clean_source_facts(raw, expected):
-    from cmem.agents.manager import clean_source_facts
+    from cmem.management.manager import clean_source_facts
 
     assert clean_source_facts(raw, 3) == expected
 
@@ -426,10 +428,10 @@ def test_answerer_chat_prompt_respects_privacy_boundaries_silently():
 
 
 def test_answerer_prompt_is_identical_for_every_arm():
-    from cmem.baseline import BaselineSystem
-    from cmem.embeddings import HashingEmbedder
-    from cmem.store import MemoryStore
-    from cmem.system import MemorySystem
+    from cmem.research.baseline import BaselineSystem
+    from cmem.retrieval.embeddings import HashingEmbedder
+    from cmem.storage import MemoryStore
+    from cmem.pipeline import MemorySystem
 
     settings = Settings(pipeline={"answer_mode": "chat"})
     seen = []

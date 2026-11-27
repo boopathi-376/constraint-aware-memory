@@ -6,15 +6,15 @@ from fakes import FakeLLM
 from typer.testing import CliRunner
 
 from cmem import cli, prompts
-from cmem.agents import MemoryManager
+from cmem.management import MemoryManager
 from cmem.config import Settings
 from cmem.llm import ResponseCache
-from cmem.policies import POLICIES, apply_op_policy
-from cmem.replay import ARMS, Step, render_markdown, run_replay
-from cmem.retention import ContradictionJudge, find_contradictions
-from cmem.store import MemoryStore
-from cmem.embeddings import HashingEmbedder
-from cmem.system import MemorySystem
+from cmem.management.policies import POLICIES, apply_op_policy
+from cmem.research.replay import ARMS, Step, render_markdown, run_replay
+from cmem.research.retention import ContradictionJudge, find_contradictions
+from cmem.storage import MemoryStore
+from cmem.retrieval.embeddings import HashingEmbedder
+from cmem.pipeline import MemorySystem
 from cmem.types import Actor, OpType, ProposedOperation
 
 EXTRACT = "fact extractor"

@@ -5,10 +5,10 @@ from fakes import FakeLLM
 from typer.testing import CliRunner
 
 from cmem import cli
-from cmem.baseline import BaselineSystem
+from cmem.research.baseline import BaselineSystem
 from cmem.config import Settings
-from cmem.embeddings import HashingEmbedder
-from cmem.store import MemoryStore
+from cmem.retrieval.embeddings import HashingEmbedder
+from cmem.storage import MemoryStore
 from cmem.types import AuditEntry, Criticality, CriticalityLabel, OpType
 
 EXTRACT = "fact extractor"
@@ -239,8 +239,8 @@ def test_cli_reset_mem_deleted_and_eof(run):
 
 
 def _gated(rules, policy):
-    from cmem.classifier import KeywordClassifier
-    from cmem.system import MemorySystem
+    from cmem.criticality import KeywordClassifier
+    from cmem.pipeline import MemorySystem
 
     settings = Settings(pipeline={"answer_mode": "chat"}, gate={"enabled": True, "on_blocked_update": policy})
     return MemorySystem(settings, FakeLLM(rules=rules), MemoryStore(":memory:", HashingEmbedder(256)),
@@ -290,8 +290,8 @@ def test_cli_gate_option_validation():
 
 
 def test_build_system_wires_each_gate_mode(tmp_path):
-    from cmem.baseline import BaselineSystem
-    from cmem.system import MemorySystem
+    from cmem.research.baseline import BaselineSystem
+    from cmem.pipeline import MemorySystem
 
     cfg = tmp_path / "c.yaml"
     cfg.write_text(f"llm:\n  cache_enabled: false\nstore:\n  path: {(tmp_path / 's.sqlite').as_posix()}\n",

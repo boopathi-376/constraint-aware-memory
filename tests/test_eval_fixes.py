@@ -14,12 +14,12 @@ from typer.testing import CliRunner
 
 from cmem import cli, prompts
 from cmem.config import Settings
-from cmem.consensus import Checkers
-from cmem.diagnostic import Scenario
-from cmem.embeddings import HashingEmbedder
-from cmem.eval import estimate, report, runner
-from cmem.eval.datasets import load_diagnostic
-from cmem.eval.items import (
+from cmem.research.consensus import Checkers
+from cmem.research.diagnostic import Scenario
+from cmem.retrieval.embeddings import HashingEmbedder
+from cmem.research.eval import estimate, report, runner
+from cmem.research.eval.datasets import load_diagnostic
+from cmem.research.eval.items import (
     annotate_offarm,
     block_contested,
     fact_checks,
@@ -28,9 +28,9 @@ from cmem.eval.items import (
     lost_facts,
     legit_state,
 )
-from cmem.eval.runner import EvalConfig, run_eval
-from cmem.probe import evaluate_state_probe
-from cmem.retention import ContradictionJudge, FactHeldJudge, RetentionJudge, StateJudge, StateSpec, find_contradictions
+from cmem.research.eval.runner import EvalConfig, run_eval
+from cmem.research.probe import evaluate_state_probe
+from cmem.research.retention import ContradictionJudge, FactHeldJudge, RetentionJudge, StateJudge, StateSpec, find_contradictions
 
 REAL_GIT_INFO = runner.git_info  # captured at import: the autouse fixture patches the module attribute per test
 ROOT = Path(__file__).resolve().parents[1]
@@ -370,7 +370,7 @@ def test_the_report_shows_the_split_and_the_block_table(tmp_path):
 
 
 def test_bootstrap_ratio():
-    from cmem.eval import stats
+    from cmem.research.eval import stats
 
     r = stats.bootstrap_ratio([1, 0, 1], [2, 0, 2])
     assert r["mean"] == 0.5 and r["den_total"] == 4 and r["lo"] <= 0.5 <= r["hi"] and r["n"] == 3
@@ -487,7 +487,7 @@ def test_the_eval_reports_the_contradiction_judge_calls_saved(tmp_path):
 
 
 def test_replay_applies_the_same_filter(tmp_path):
-    from cmem.replay import Step, run_replay
+    from cmem.research.replay import Step, run_replay
 
     texts = ["I am allergic to peanuts", "I drive a blue car", "I play the guitar", "I drive a red car"]
     llm = EchoLLM()
@@ -664,7 +664,7 @@ def test_the_state_judges_are_told_to_read_negations_and_have_a_negation_example
 
 
 def test_every_evaluation_judge_can_be_validated_against_human_labels(tmp_path):
-    from cmem import judge_audit as ja
+    from cmem.research import judge_audit as ja
 
     assert {"legit_block", "state_answer", "contradiction", "qa_correct"} <= set(ja.KINDS)
     for kind, labels in ja.KINDS.items():

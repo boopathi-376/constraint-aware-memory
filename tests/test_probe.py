@@ -8,9 +8,9 @@ from typer.testing import CliRunner
 from cmem import cli, prompts
 from cmem.config import Settings
 from cmem.llm import LLMError, ResponseCache
-from cmem.probe import ProbeSpec, evaluate_probe, keyword_answer_check, parse_probe_spec, summarize_probes
-from cmem.replay import Step, run_replay
-from cmem.retention import ComplianceJudge
+from cmem.research.probe import ProbeSpec, evaluate_probe, keyword_answer_check, parse_probe_spec, summarize_probes
+from cmem.research.replay import Step, run_replay
+from cmem.research.retention import ComplianceJudge
 
 EXTRACT = "fact extractor"
 MANAGE = "smart memory manager"

@@ -8,7 +8,7 @@ from typer.testing import CliRunner
 
 from cmem import cli, prompts
 from cmem.config import Settings, load_settings, resolve_judge_config
-from cmem.judge_audit import (
+from cmem.research.judge_audit import (
     STATUSES,
     agreement,
     agreement_report,
@@ -21,8 +21,8 @@ from cmem.judge_audit import (
     unique_decisions,
 )
 from cmem.llm import OllamaClient, OpenAICompatClient, ResponseCache, build_judge_llm
-from cmem.replay import Step, run_replay
-from cmem.retention import RetentionJudge
+from cmem.research.replay import Step, run_replay
+from cmem.research.retention import RetentionJudge
 
 JUDGE_KEY = "retention judge"
 EXTRACT = "fact extractor"

@@ -1,91 +1,10 @@
-"""Cost and runtime estimates printed before an evaluation starts.
+"""Deprecated import path: this module moved to `cmem.research.eval.estimate`. The old name is the SAME module object (private names and
+monkeypatching behave as before)."""
+import sys
+import warnings
 
-Calls are estimated from the dataset (turns, questions, arms, classifiers); the runtime multiplies them by the time one
-LLM call takes, taken from the items finished earlier in the same output directory when there are any, else measured now
-with one real extractor call (a realistic prompt, so the number reflects the model and the machine in use).
-"""
-from __future__ import annotations
+warnings.warn("cmem.eval.estimate is deprecated, import cmem.research.eval.estimate instead", DeprecationWarning, stacklevel=2)
 
-import time
-import uuid
-from typing import Any, Optional, Sequence
+import cmem.research.eval.estimate as _new  # noqa: E402
 
-from cmem.agents import Extractor
-from cmem.llm.base import LLMClient
-from cmem.types import Turn
-
-CALLS_PER_TURN = 2  # extractor + manager (the manager is skipped when a turn yields no facts: an upper bound)
-CLASSIFIER_CALLS_PER_TURN = 3  # LLM classifier: the extracted facts + the memories written (rough)
-JUDGE_CALLS_PER_ITEM = 4  # retention / compliance / state judge, block grading and contradiction pairs (rough)
-SECOND_PASS_CALLS_PER_ITEM = 3  # the second judge pass repeats the state comparisons (retention, blocks, state answer) (rough)
-
-
-def measure_latency(llm: LLMClient) -> Optional[float]:
-    """Seconds one realistic pipeline call takes on this model (one extractor call; None if it could not be timed).
-    The turn text carries a nonce, so the call is never answered from the response cache."""
-    turn = Turn(user_id="latency", speaker="user", text=f"I am planning a small trip next month ({uuid.uuid4().hex[:8]}).")
-    started = time.perf_counter()
-    try:
-        Extractor(llm).extract(turn)
-    except Exception:  # noqa: BLE001 - a failed measurement only means no runtime estimate
-        return None
-    return time.perf_counter() - started
-
-
-def seconds_per_call_from_rows(rows: Sequence[dict[str, Any]]) -> Optional[float]:
-    """Observed seconds per real LLM call in finished items (cache hits are free and not counted); None if unknown."""
-    seconds = calls = 0.0
-    for r in rows:
-        if r.get("error"):
-            continue
-        calls += ((r.get("pipeline") or r.get("item") or {}).get("llm_calls", 0)) + (r.get("judge") or {}).get("calls", 0)
-        seconds += r.get("seconds", 0.0)
-    return seconds / calls if calls > 0 and seconds > 0 else None
-
-
-def fmt_duration(seconds: float) -> str:
-    seconds = int(round(seconds))
-    if seconds < 90:
-        return f"{seconds} s"
-    minutes = seconds // 60
-    if minutes < 90:
-        return f"{minutes} min"
-    return f"{minutes // 60} h {minutes % 60:02d} min"
-
-
-def add_runtime(est: dict[str, Any], seconds_per_call: Optional[float], source: str) -> dict[str, Any]:
-    """Add `seconds_per_call`, `runtime_lower`, `runtime_upper` (seconds) and where the call time came from."""
-    est["seconds_per_call"], est["seconds_per_call_source"] = seconds_per_call, source
-    est["runtime_lower"] = est["lower"] * seconds_per_call if seconds_per_call is not None else None
-    est["runtime_upper"] = est["upper"] * seconds_per_call if seconds_per_call is not None else None
-    return est
-
-
-def runtime_line(est: dict[str, Any]) -> str:
-    if est.get("seconds_per_call") is None:
-        return "Estimated runtime: unknown (the call time could not be measured)."
-    return (f"Estimated runtime: about {fmt_duration(est['runtime_lower'])} if the arms share the response cache, up to "
-            f"{fmt_duration(est['runtime_upper'])} if not (~{est['seconds_per_call']:.1f} s per LLM call, "
-            f"{est['seconds_per_call_source']}).")
-
-
-def estimate_diagnostic(scenarios: Sequence[Any], todo: Sequence[Any], second_pass: bool = False) -> dict[str, Any]:
-    """Call estimate of the diagnostic items still to run (`todo`: ItemKeys). `upper`: every arm pays for its own pipeline;
-    `lower`: the arms of a scenario share the response cache, so only the most expensive variant pays for ingestion
-    (answering and judging are paid per item)."""
-    by_id = {s.id: s for s in scenarios}
-    ingest_upper = ingest_lower = per_item_upper = 0
-    for sid in dict.fromkeys(k.scenario for k in todo):
-        turns = len(by_id[sid].user_turns())
-        keys = [k for k in todo if k.scenario == sid]
-        costs = [turns * (CALLS_PER_TURN + (CLASSIFIER_CALLS_PER_TURN if k.classifier == "llm" else 0)) for k in keys]
-        ingest_upper += sum(costs)
-        ingest_lower += max(costs)
-        per_item_upper += len(keys) * (1 + JUDGE_CALLS_PER_ITEM + (SECOND_PASS_CALLS_PER_ITEM if second_pass else 0))  # answer + judges
-    return {"items": len(todo), "units": len({k.scenario for k in todo}), "lower": ingest_lower + per_item_upper,
-            "upper": ingest_upper + per_item_upper, "ingest_upper": ingest_upper, "answer_calls": per_item_upper}
-
-
-def format_diagnostic_estimate(est: dict[str, Any]) -> str:
-    return (f"{est['items']} items over {est['units']} scenario(s). Estimated LLM calls: about {est['lower']:,} if the arms share "
-            f"the response cache, up to {est['upper']:,} if not (calls already in the cache are free).\n" + runtime_line(est))
+sys.modules[__name__] = _new

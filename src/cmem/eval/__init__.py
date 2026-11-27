@@ -1,4 +1,5 @@
-"""Evaluation runner (`cmem eval`): datasets, per-item measurement, bootstrap statistics and reports.
+"""Deprecated import path: use cmem.research.eval."""
+import warnings
 
-Evaluation code only: nothing in the memory pipeline imports it.
-"""
+warnings.warn("cmem.eval is deprecated, import cmem.research.eval instead", DeprecationWarning, stacklevel=2)
+

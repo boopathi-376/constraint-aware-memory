@@ -9,7 +9,7 @@ from typer.testing import CliRunner
 from cmem import cli
 from cmem.config import Settings
 from cmem.llm import ResponseCache
-from cmem.replay import ARMS, Step, parse_arms, parse_steps, render_markdown, run_replay
+from cmem.research.replay import ARMS, Step, parse_arms, parse_steps, render_markdown, run_replay
 
 EXTRACT = "fact extractor"
 MANAGE = "smart memory manager"
