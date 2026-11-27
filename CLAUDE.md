@@ -66,6 +66,15 @@ A Criticality Gate wrapped around a frozen, prompted Mem0/Memory-R1-style pipeli
   JSON with the turn, the candidates shown (id, text, label, confidence, similarity), verdict `request|none|rejected|failed|skipped`,
   target ids, reason and the rejected requests); `cmem.research.replay.user_request_checks(audit)` extracts them, `run_arm` returns them
   as `user_requests` and every item of results.jsonl carries the list.
+- Mem0 baselines (`src/cmem/baselines/`, docs/mem0_baselines.md): our own re-implementations of Mem0's v1.0.11 two-phase CRUD `add()`
+  (`mem0_crud.py`, arm `mem0_crud`) and v2.0.0 additive `add()` + hybrid `search()` (`mem0_additive.py`, arm `mem0_additive`), plus the
+  prompts / helpers copied VERBATIM with the Apache-2.0 notice, tags and commits (`mem0_prompts.py`, `mem0_utils.py`; tests compare each
+  string with a stored hash: never edit their wording). `mem0ai` is never installed, imported or a dependency. The arms use Mem0's own
+  extraction (NOT our extractor), no gate and no classifier decisions (the classifier only labels what is written, for measurement); they
+  share the LLM, embedder, store, answerer and cache with the other arms. `Mem0Crud.hook` receives every proposed ADD / UPDATE / DELETE
+  before it is executed (default: allow) so the gate can wrap it later. `research.replay.build_system(arm, ...)` builds the system of an
+  arm (`Arm.system`). Omitted and approximated parts (graph store, entity linking, spaCy lemmatisation, fastembed BM25) are listed in
+  docs/mem0_baselines.md.
 - No leakage from the diagnostic data into src/ (tests/test_no_leakage.py): no string literal of src/cmem (split into lines and quoted
   segments of >= 4 words) may have word-set Jaccard >= 0.5 with any turn, critical memory, new_state or probe question of
   data/diagnostic/*.jsonl. Prompts state general principles; few-shot examples come from domains the scenarios do not use (sesame / kiwi /

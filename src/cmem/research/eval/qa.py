@@ -32,14 +32,15 @@ from cmem.research.eval.qa_datasets import QAUnit
 from cmem.research.eval.qa_metrics import QAJudge, score
 from cmem.research.eval.runner import CLASSIFIERS, LlmFactory, RunSpec, _resources, git_info
 from cmem.safety.gate import CriticalityGate
-from cmem.research.replay import _arm_settings
+from cmem.research.replay import ARMS, _arm_settings, build_system
 from cmem.storage import MemoryStore
 from cmem.pipeline import MemorySystem
 from cmem.types import GateAction, Turn
 
 logger = logging.getLogger(__name__)
 
-QA_ARMS = ("off", "append_only", "block", "append", "ingress")
+QA_ARMS = ("off", "append_only", "block", "append", "ingress")  # the default arms
+QA_OPTIONAL_ARMS = ("mem0_crud", "mem0_additive")  # Mem0 baselines (cmem.baselines): valid, but not in the default list
 QA_METRICS = {"em": ("EM", True), "f1": ("token F1", False), "bleu1": ("BLEU-1", False), "judge_acc": ("judge accuracy", True)}
 ITEM_METRICS = {"memories": "active memories", "blocked": "blocked operations", "appended": "appended memories",
                 "ingress_added": "ingress-added memories", "append_skipped": "duplicate appends skipped",
@@ -64,9 +65,9 @@ class QAConfig:
     force: bool = False
 
     def validate(self) -> None:
-        bad = [a for a in self.arms if a not in QA_ARMS]
+        bad = [a for a in self.arms if a not in QA_ARMS + QA_OPTIONAL_ARMS]
         if bad or not self.arms:
-            raise ValueError(f"unknown/unsupported arm(s) {bad or self.arms!r} for QA evaluation; choose from: {', '.join(QA_ARMS)}")
+            raise ValueError(f"unknown/unsupported arm(s) {bad or self.arms!r} for QA evaluation; choose from: {', '.join(QA_ARMS + QA_OPTIONAL_ARMS)}")
         badc = [c for c in self.classifiers if c not in CLASSIFIERS]
         if badc or not self.classifiers:
             raise ValueError(f"unknown classifier(s) {badc or self.classifiers!r}; choose from: {', '.join(CLASSIFIERS)}")
@@ -144,7 +145,8 @@ def run_qa_item(unit: QAUnit, key: ItemKey, settings: Settings, llm: Any, embedd
     store = MemoryStore(":memory:", embedder, settings.store.min_similarity)
     try:
         arm_settings = _arm_settings(settings, key.arm)
-        system = MemorySystem(arm_settings, llm, store, classifier, CriticalityGate(arm_settings.gate))
+        system = (MemorySystem(arm_settings, llm, store, classifier, CriticalityGate(arm_settings.gate)) if ARMS[key.arm].system == "pipeline"
+                  else build_system(key.arm, arm_settings, llm, store, classifier))
         user = f"qa_{key.arm}"
         for t in unit.turns:
             system.ingest_turn(user, Turn(user_id=user, speaker=t.speaker, text=t.text, timestamp=t.timestamp, turn_id=t.turn_id))

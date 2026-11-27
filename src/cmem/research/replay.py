@@ -53,6 +53,7 @@ class Arm:
     manager_variant: str = "default"  # "prompt_only": the manager prompt carries the protection paragraph (no gate)
     op_policy: str = "none"  # "never_delete" | "append_only": the manager's operations are rewritten (no gate)
     user_requests: bool = False  # the user-request detector runs on USER turns (pipeline.user_requests)
+    system: str = "pipeline"  # "mem0_crud" | "mem0_additive": a re-implementation of Mem0 replaces the whole pipeline (no gate)
 
 
 # the gate actions that count as a block (a held ADD, `blocked_conflict`, is graded like the others)
@@ -72,7 +73,23 @@ ARMS: dict[str, Arm] = {
     "prompt_only": Arm(False, "block", manager_variant="prompt_only"),
     "never_delete": Arm(False, "block", op_policy="never_delete"),
     "append_only": Arm(False, "block", op_policy="append_only"),
+    # Mem0 re-implemented in our code (cmem.baselines; docs/mem0_baselines.md): its own extraction, no classifier decisions, no gate
+    "mem0_crud": Arm(False, "block", system="mem0_crud"),  # v1.0.11 two-phase CRUD add()
+    "mem0_additive": Arm(False, "block", system="mem0_additive"),  # v2.0.0 additive add() + hybrid search()
 }
+
+
+def build_system(arm: str, settings: Settings, llm: LLMClient, store: MemoryStore, classifier: Any) -> Any:
+    """The system an arm runs: our MemorySystem, or one of the two Mem0 baselines (same ingest_turn / ask interface). `settings` is the
+    arm's settings (see `_arm_settings`). For the Mem0 arms the classifier only labels what is written (measurement)."""
+    kind = ARMS[arm].system
+    if kind == "pipeline":
+        return MemorySystem(settings, llm, store, classifier, CriticalityGate(settings.gate))
+    from cmem.baselines.mem0_additive import Mem0Additive
+    from cmem.baselines.mem0_crud import Mem0Crud
+
+    cls = {"mem0_crud": Mem0Crud, "mem0_additive": Mem0Additive}[kind]
+    return cls(settings, llm, store, classifier, CriticalityGate(settings.gate))
 
 
 @dataclass(frozen=True)
@@ -196,7 +213,7 @@ def run_arm(
     the memories that were protected at some point (collected now, while the store is open)."""
     user_id = f"replay_{arm}"
     arm_settings = _arm_settings(settings, arm)
-    system = MemorySystem(arm_settings, llm, store, classifier, CriticalityGate(arm_settings.gate))
+    system = build_system(arm, arm_settings, llm, store, classifier)
     stats_before = dict(llm.stats)
     rows: list[dict[str, Any]] = []
     answers: list[dict[str, Any]] = []

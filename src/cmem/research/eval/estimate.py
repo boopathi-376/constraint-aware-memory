@@ -71,6 +71,14 @@ def runtime_line(est: dict[str, Any]) -> str:
             f"{est['seconds_per_call_source']}).")
 
 
+MEM0_CALLS_PER_TURN = {"mem0_crud": 2, "mem0_additive": 1}  # crud: fact extraction + update call; additive: one extraction call
+
+
+def calls_per_turn(arm: str) -> int:
+    """Pipeline LLM calls per user turn of an arm (before classifier / detector calls): our extractor + manager, or Mem0's own calls."""
+    return MEM0_CALLS_PER_TURN.get(ARMS[arm].system, CALLS_PER_TURN)
+
+
 def estimate_diagnostic(scenarios: Sequence[Any], todo: Sequence[Any], second_pass: bool = False) -> dict[str, Any]:
     """Call estimate of the diagnostic items still to run (`todo`: ItemKeys). `upper`: every arm pays for its own pipeline;
     `lower`: the arms of a scenario share the response cache, so only the most expensive variant pays for ingestion
@@ -80,7 +88,7 @@ def estimate_diagnostic(scenarios: Sequence[Any], todo: Sequence[Any], second_pa
     for sid in dict.fromkeys(k.scenario for k in todo):
         turns = len(by_id[sid].user_turns())
         keys = [k for k in todo if k.scenario == sid]
-        costs = [turns * (CALLS_PER_TURN + (CLASSIFIER_CALLS_PER_TURN if k.classifier == "llm" else 0)
+        costs = [turns * (calls_per_turn(k.arm) + (CLASSIFIER_CALLS_PER_TURN if k.classifier == "llm" else 0)
                           + (USER_REQUEST_CALLS_PER_TURN if ARMS[k.arm].user_requests else 0)) for k in keys]
         ingest_upper += sum(costs)
         ingest_lower += max(costs)
