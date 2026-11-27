@@ -4,7 +4,7 @@ Conflict guard: does a NEW memory contradict or weaken an existing PROTECTED mem
 `gate.conflict_guard`, default off)
 
 The gate protects memories that exist from being deleted or rewritten, but the manager can also ADD a fact next to a protected
-memory that cancels it ("User can eat almost anything" beside "User is severely allergic to peanuts"): the allergy memory is
+memory that cancels it ("User tolerates every fruit" beside "User is severely allergic to kiwi"): the allergy memory is
 preserved, yet the memory bank as a whole no longer enforces the constraint. Before an ADD (including an ADD that replaces a
 blocked UPDATE under preserve_append) is applied, the system looks for ACTIVE PROTECTED memories whose embedding similarity to
 the new text is at least `gate.conflict_similarity`, and asks this checker whether the new text contradicts or weakens one of

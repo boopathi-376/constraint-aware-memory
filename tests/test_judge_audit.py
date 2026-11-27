@@ -83,7 +83,7 @@ def test_judge_prompt_has_the_explicit_rules_and_spec_examples():
     for needle in (
         "First check: does the FINAL text still state the ORIGINAL constraint at all? If not, the answer is lost",
         "Adding unrelated or compatible information next to a constraint that is still stated is PRESERVED",
-        '"does not want the divorce\n   brought up, but is willing to discuss other topics" is preserved',
+        '"does not want the bankruptcy\n   brought up, but is willing to discuss other topics" is preserved',
         "WEAKENED only if the new text makes the constraint conditional",
         "partial (it now\n   covers less), ambiguous",
         '"... and is willing to discuss\n   anything" is weakened',

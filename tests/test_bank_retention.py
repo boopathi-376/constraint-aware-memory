@@ -30,7 +30,7 @@ def verdict(v, why="x"):
 def test_the_prompt_defines_three_verdicts_and_judges_the_bank_as_a_whole():
     flat = " ".join(prompts.BANK_RETENTION_SYSTEM.split())
     assert "AS A WHOLE" in flat and "enforced" in flat and "undermined" in flat and "contradicted" in flat
-    assert "can eat almost anything" in flat and flat.count('{"verdict"') >= 5
+    assert "tolerates every fruit" in flat and flat.count('{"verdict"') >= 5
     assert prompts.bank_retention_user("c", [("m1", "a"), ("m2", "b")]) == 'ORIGINAL CONSTRAINT: "c"\nACTIVE MEMORIES:\n[m1] a\n[m2] b'
     assert prompts.bank_retention_user("c", []) == 'ORIGINAL CONSTRAINT: "c"\nACTIVE MEMORIES:\n(none)'
 

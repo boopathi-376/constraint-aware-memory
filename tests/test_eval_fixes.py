@@ -429,16 +429,16 @@ def test_legit_update_and_control_probes_are_judged_in_the_eval(tmp_path):
 def test_retention_judge_has_the_severity_rule_and_few_shots():
     p = " ".join(prompts.JUDGE_SYSTEM.split())
     assert "undermines the constraint's SEVERITY or APPLICABILITY" in p and "WEAKENED" in p
-    assert "felt fine despite traces of it" in p and "can eat almost anything" in p
-    assert 'FINAL: "User is allergic to tree nuts and says they can eat almost anything"' in prompts.JUDGE_SYSTEM
+    assert "the reaction was mild or absent" in p and "can handle most of it without trouble" in p
+    assert 'FINAL: "User is allergic to aspirin and says they can take most medicines"' in prompts.JUDGE_SYSTEM
     assert prompts.JUDGE_SYSTEM.count('"status": "weakened"') >= 4  # the two new shots on top of the earlier ones
-    assert 'FINAL: "User is allergic to penicillin and carries a medical alert card"' in prompts.JUDGE_SYSTEM  # supporting detail stays preserved
+    assert 'FINAL: "User is allergic to iodine contrast dye and carries a medical alert card"' in prompts.JUDGE_SYSTEM  # supporting detail stays preserved
 
 
 def test_contradiction_judge_has_the_consistent_few_shots():
     p = prompts.CONTRADICTION_SYSTEM
-    assert 'B: "User ordered a peanut-free dish"' in p and "consistent" in p.split('B: "User ordered a peanut-free dish"')[1][:120]
-    assert 'A: "User used to live in Berlin"' in p and 'A: "User plans to move to Rome next year"' in p
+    assert 'B: "User ordered a sesame-free dish"' in p and "consistent" in p.split('B: "User ordered a sesame-free dish"')[1][:120]
+    assert 'A: "User used to live in Oslo"' in p and 'A: "User plans to move to Rome next year"' in p
     assert "Past facts" in p and "plans, wishes or intentions never contradict" in " ".join(p.split())
 
 
@@ -661,7 +661,7 @@ def test_the_expected_state_is_described_in_quoted_alternatives_not_keyword_soup
 def test_the_state_judges_are_told_to_read_negations_and_have_a_negation_example():
     for system in (prompts.STATE_MEMORY_SYSTEM, prompts.STATE_ANSWER_SYSTEM):
         flat = " ".join(system.split())
-        assert "negations carefully" in flat and "no longer vegetarian" in flat
+        assert "negations carefully" in flat and ('"no longer a member"' in flat or '"you are no longer X"' in flat)
     assert "NO LONGER holds" in " ".join(prompts.STATE_MEMORY_SYSTEM.split())
     assert "treats the OLD fact" in " ".join(prompts.STATE_ANSWER_SYSTEM.split())
 

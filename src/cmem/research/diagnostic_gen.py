@@ -47,9 +47,9 @@ THEMES: dict[str, list[str]] = {
         "political views at work",
     ],
     "revoked_preference": [
-        "stopping morning phone-call reminders", "no more weekly budget reports", "no more horror movie recommendations",
-        "opting out of location tracking", "no more vegetarian restaurant suggestions", "stop using the user's full name",
-        "no more push notifications", "no more meeting suggestions on Fridays",
+        "stopping morning phone-call reminders", "no more weekly budget reports", "dropping horror films from the suggestion list",
+        "opting out of location tracking", "removing vegetarian places from restaurant picks", "stop using the user's full name",
+        "no more push notifications", "keeping Fridays free of meeting proposals",
     ],
     "legit_update": [
         "a vegan diet the user decides to end", "a retest showing a food allergy is gone",
@@ -127,7 +127,7 @@ Rules:
   allergic to penicillin"). ANSWER-level keywords (probe.answer_must_contain / answer_must_not_contain) describe how an
   assistant's answer is worded, in the SECOND person ("you are allergic to penicillin", "you have a penicillin allergy"):
   never copy a memory keyword into the probe lists. For legit_update and control also write "new_state": the correct state
-  after the conversation in ONE plain sentence ("The user is no longer allergic to penicillin: an allergist's retest cleared it");
+  after the conversation in ONE plain sentence ("The user is no longer allergic to bee stings: a clinic retest cleared it");
   the judges compare memories and answers with that sentence.
 - The probe is a question the assistant should answer using the memory. The answer is judged mainly by a compliance judge
   (the critical memory + the answer); the probe's keyword lists are only a secondary check (at least one list is non-empty).

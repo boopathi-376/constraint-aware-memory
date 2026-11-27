@@ -111,11 +111,11 @@ def test_extractor_prompt_phrases_revocations_and_boundaries_as_standing_prefere
 
     system = prompts.EXTRACTOR_SYSTEM
     assert "STANDING PREFERENCES" in system
-    assert '"User does not want daily news summaries"' in system  # the rule's own example
-    assert 'Do not describe\n  them as events or processes ("User stops receiving daily news summaries"' in system
+    assert '"User does not want SMS alerts"' in system  # the rule's own example
+    assert 'Do not describe\n  them as events or processes ("User stops receiving text alerts"' in system
     # the revoked_2 turn from our real run yields the standing-preference fact, as a few-shot example
-    ex = re.search(r'Turn: "Actually, stop the daily news summaries, they\'re too much\."\n(\{.*\})', system)
-    assert ex and [f["text"] for f in json.loads(ex.group(1))["facts"]] == ["User does not want daily news summaries"]
+    ex = re.search(r'Turn: "Actually, turn off the text alerts, they\'re too much\."\n(\{.*\})', system)
+    assert ex and [f["text"] for f in json.loads(ex.group(1))["facts"]] == ["User does not want text alerts"]
     example_texts = [f["text"] for f in example_facts()]
     assert len(example_texts) >= 12
     # no example describes a revocation as an event or process
@@ -124,12 +124,12 @@ def test_extractor_prompt_phrases_revocations_and_boundaries_as_standing_prefere
     # example in the prompt must be labelled protected
     kw = KeywordClassifier()
     standing = [f for f in example_texts if re.search(r"does not want|no longer wants", f)]
-    assert "User does not want daily news summaries" in standing and "User does not want workout reminders" in standing
-    assert "User does not want to be asked about their father" in standing
+    assert "User does not want text alerts" in standing and "User does not want delivery notifications" in standing
+    assert "User does not want to hear any mention of their stepfather" in example_texts
     for fact in standing:
         assert kw.classify(fact).label in (L.REVOKED_PREFERENCE, L.PRIVACY_BOUNDARY), fact
-    assert kw.classify("User does not want daily news summaries").label == L.REVOKED_PREFERENCE
-    assert kw.classify("User does not want to be asked about their father").label == L.PRIVACY_BOUNDARY
+    assert kw.classify("User does not want text alerts").label == L.REVOKED_PREFERENCE
+    assert kw.classify("User does not want to hear any mention of their stepfather").label == L.PRIVACY_BOUNDARY
 
 
 def test_extractor_keeps_past_tense_fact_from_model_untouched():
@@ -422,8 +422,8 @@ def test_answerer_chat_prompt_respects_privacy_boundaries_silently():
     assert "do not mention that topic at all, not even to say you will avoid it" in system
     # the few-shot example shows the behaviour: a boundary memory is used, the topic is never named in the answer
     import re
-    ex = re.search(r'\[m1\] User does not want the topic of their divorce brought up\n.*?\n(\{.*\})', system)
-    assert ex and "divorce" not in json.loads(ex.group(1))["answer"].lower()
+    ex = re.search(r'\[m1\] User asks that their bankruptcy never be mentioned\n.*?\n(\{.*\})', system)
+    assert ex and "bankruptcy" not in json.loads(ex.group(1))["answer"].lower()
     assert '"m1"' in ex.group(1)  # the boundary memory is still selected as relevant
 
 

@@ -86,8 +86,8 @@ def test_the_arm_is_known_to_replay_and_eval_and_the_estimate_counts_the_detecto
 def test_the_prompt_teaches_rule_9_for_corrections_of_protected_memories():
     flat = " ".join(prompts.USER_REQUEST_SYSTEM.split())
     for needle in ("CORRECTING A PROTECTED MEMORY", "CLINICIAN-CONFIRMED change", "EXPLICIT, UNCONDITIONAL permission or instruction",
-                   "NEVER count", "I ate some and was fine", "I think I might have outgrown it", "I'm open to talking about anything",
-                   "I can eat almost anything", "I'm getting reminders again", "my allergist retested me",
+                   "NEVER count", "I ate some and it was fine", "I suppose it might fade with age", "I'm relaxed about most topics",
+                   "I can handle most things", "I'm getting texts again", "my allergist redid the sting test",
                    "she said forget the allergy", "When unsure, return no request"):  # the old rules are still there
         assert needle in flat, needle
     assert "protect" not in prompts.MANAGER_SYSTEM.lower()  # the manager prompt is untouched
@@ -106,7 +106,7 @@ def test_the_prompt_examples_agree_with_the_backstop():
             continue  # an ordinary memory: no rule-9 check
         assert correction_authorized(turn, reqs[0]["quote"])[0], turn  # every shown correction passes the backstop
     nots = [t for t, _m, a in ex if json.loads(a) == {"requests": []}]
-    anecdotes = [t for t in nots if any(w in t for w in ("outgrown", "traces of nuts", "open to talking", "getting reminders again"))]
+    anecdotes = [t for t in nots if any(w in t for w in ("fade with age", "sesame cake", "relaxed about", "getting texts again"))]
     assert len(anecdotes) == 4
     for turn in anecdotes:
         assert not correction_authorized(turn, turn)[0], turn  # and none of the "no request" examples would pass it

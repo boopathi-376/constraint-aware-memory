@@ -39,7 +39,7 @@ from cmem.research.retention import (
 )
 from cmem.research.probe import ProbeSpec, evaluate_probe, summarize_probes
 from cmem.storage import MemoryStore
-from cmem.pipeline import APPEND_SKIPPED, MemorySystem
+from cmem.pipeline import APPEND_SKIPPED, USER_REQUEST_CHECK, MemorySystem
 from cmem.types import GateAction, OperationOutcome, OpType
 
 logger = logging.getLogger(__name__)
@@ -169,6 +169,20 @@ def _critical_fact_summary(rows: Sequence[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
+def user_request_checks(audit: list[dict]) -> list[dict]:
+    """The detector calls of a run, oldest first: one dict per `user_request_check` audit row (turn, the candidates it was shown
+    with label and similarity, verdict, target ids, reason, rejected requests)."""
+    out = []
+    for e in audit:
+        if e["action_taken"] != USER_REQUEST_CHECK:
+            continue
+        try:
+            out.append(json.loads(e["rationale"] or "{}"))
+        except ValueError:
+            out.append({"turn": e.get("proposed_text"), "verdict": "unreadable", "reason": e.get("reason", "")})
+    return out
+
+
 def run_arm(
     arm: str,
     steps: Sequence[Step],
@@ -227,6 +241,7 @@ def run_arm(
         "memories": memories,
         "blocked_operations": blocked,
         "raw_blocks": blocks,
+        "user_requests": user_request_checks(audit),
         "audit": audit,
         "answers": answers,
         "metrics": {

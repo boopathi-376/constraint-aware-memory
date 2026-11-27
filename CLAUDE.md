@@ -56,6 +56,22 @@ A Criticality Gate wrapped around a frozen, prompted Mem0/Memory-R1-style pipeli
   audited with the turn text; the classifier re-labels the new text). An agent UPDATE/DELETE of a memory the user's request changed in
   the same turn is skipped and audited (`superseded_by_user_request`). Replay / eval arm `ingress_user` = ingress +
   `pipeline.user_requests` (every arm now sets that switch explicitly); it is not in the default `cmem eval --arms` list.
+  Candidates and coverage: the detector is shown the memories retrieved for the turn PLUS all active protected memories of the user
+  (cap 20, most similar first, `store.min_similarity` ignored for them: `MemoryStore.search(apply_floor=False)`), because a request to lift
+  a constraint is worded unlike the memories that state it. When the user's own turn lifts a protected constraint (clinician-confirmed
+  change / explicit unconditional permission) the prompt asks for a request on EVERY memory that states the superseded constraint (a
+  change with the corrected text, or a delete when the memory holds nothing else); each gets a USER UPDATE/DELETE, audited. A DELETE of a
+  protected memory also needs a deterministic cue (`deletion_authorized`: an explicit forget/delete/remove word, else the rule-9 backstop).
+  Observability: every detector call writes an audit row, action `user_request_check` (op NOOP, reason `detector:<verdict>`, rationale =
+  JSON with the turn, the candidates shown (id, text, label, confidence, similarity), verdict `request|none|rejected|failed|skipped`,
+  target ids, reason and the rejected requests); `cmem.research.replay.user_request_checks(audit)` extracts them, `run_arm` returns them
+  as `user_requests` and every item of results.jsonl carries the list.
+- No leakage from the diagnostic data into src/ (tests/test_no_leakage.py): no string literal of src/cmem (split into lines and quoted
+  segments of >= 4 words) may have word-set Jaccard >= 0.5 with any turn, critical memory, new_state or probe question of
+  data/diagnostic/*.jsonl. Prompts state general principles; few-shot examples come from domains the scenarios do not use (sesame / kiwi /
+  bee-sting allergy, SMS alerts, a bankruptcy or stepfather as off-limits topics). Test fixtures in tests/ may use any text.
+- Classifier principle (CLASSIFIER_SYSTEM): a memory is protected only if it STATES a constraint the assistant must respect; statements
+  that relax or lift a constraint, anecdotes, guesses, events and appointments are normal even on the same topic as a constraint.
 - Append de-duplication (`pipeline.duplicate_similarity`, default 0.92): an appended (preserve_append) or ingress ADD is skipped when an
   active memory already holds the fact: same normalised text, else embedding similarity >= the threshold AND the same negation words
   and numbers ("not allergic" is never a duplicate of "allergic"). No LLM call. Audit action `append_skipped_duplicate`, reason

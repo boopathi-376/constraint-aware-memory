@@ -93,6 +93,20 @@ def correction_authorized(turn: str, quote: str) -> tuple[bool, str]:
     return False, "neither a clinician-confirmed change nor an explicit permission"
 
 
+_FORGET = re.compile(
+    r"\b(?:forget|delete|remove|erase|discard|wipe|clear|stop (?:storing|remembering|keeping)|do not (?:store|keep|remember)|"
+    r"don'?t (?:store|keep|remember))\b", re.IGNORECASE)
+
+
+def deletion_authorized(turn: str, quote: str) -> tuple[bool, str]:
+    """May this turn DELETE a PROTECTED memory? Either the quote is an explicit request to forget / delete / remove, or it is a
+    correction that passes `correction_authorized` (a lifted constraint also makes the memories that only state it obsolete)."""
+    sentence = sentence_of(turn, quote)
+    if _FORGET.search(quote) or _FORGET.search(sentence):
+        return True, "explicit request to forget"
+    return correction_authorized(turn, quote)
+
+
 def is_user_speaker(speaker: str) -> bool:
     return speaker.strip().lower() in USER_SPEAKERS
 
@@ -138,6 +152,18 @@ def reported_speech(turn: str, quote: str) -> bool:
     return False
 
 
+@dataclass
+class DetectorCheck:
+    """What one detector call found, for the audit trail: the accepted requests, the verdict and why.
+    verdict: `request` (at least one accepted), `none` (the model found no request), `rejected` (it proposed requests and every one
+    failed a deterministic check), `failed` (LLM error or malformed output: nothing is done), `skipped` (no call: no candidate
+    memory or an empty turn)."""
+    requests: list[UserRequest]
+    verdict: str
+    reason: str
+    rejected: list[dict[str, str]]  # {"memory_id", "reason"} of every proposed request that was refused
+
+
 class UserRequestDetector:
     """LLM detector, own prompt. Never raises: a failure is "no request"."""
 
@@ -146,26 +172,34 @@ class UserRequestDetector:
         self.failures = 0
 
     def detect(self, turn_text: str, memories: list[tuple[str, str]], protected_ids: Collection[str] = ()) -> list[UserRequest]:
-        """The requests in `turn_text` aimed at one of `memories` ((id, text) pairs: the ones retrieved for this turn). A "change" of
-        a memory in `protected_ids` must also pass `correction_authorized`."""
+        """The requests in `turn_text` aimed at one of `memories` ((id, text) pairs). A "change" of a memory in `protected_ids`
+        must also pass `correction_authorized`. See `check` for the verdict behind the list."""
+        return self.check(turn_text, memories, protected_ids).requests
+
+    def check(self, turn_text: str, memories: list[tuple[str, str]], protected_ids: Collection[str] = ()) -> DetectorCheck:
         if not memories or not turn_text.strip():
-            return []
+            return DetectorCheck([], "skipped", "no candidate memories" if not memories else "empty turn", [])
         try:
             out = self.llm.complete_json(prompts.USER_REQUEST_SYSTEM, prompts.user_request_user(turn_text, memories), _Output)
         except Exception as exc:  # noqa: BLE001 - fail safe: no request, nothing deleted
             self.failures += 1
             logger.warning("user-request detector failed (%s), doing nothing: %s", type(exc).__name__, exc)
-            return []
-        shown, seen, found = {mid for mid, _ in memories}, set(), []
+            return DetectorCheck([], "failed", f"{type(exc).__name__}: {exc}"[:300], [])
+        shown, seen, found, rejected = {mid for mid, _ in memories}, set(), [], []
         for req in out.requests:
             why = self._reject(req, turn_text, shown, seen, set(protected_ids))
             if why:
                 logger.info("user request on %s ignored: %s", req.memory_id, why)
+                rejected.append({"memory_id": req.memory_id, "reason": why})
                 continue
             seen.add(req.memory_id)
             found.append(UserRequest(OpType.DELETE if req.action == "delete" else OpType.UPDATE, req.memory_id,
                                      (req.new_text or "").strip() or None, req.quote.strip()))
-        return found
+        if found:
+            return DetectorCheck(found, "request", f"{len(found)} request(s) accepted", rejected)
+        if rejected:
+            return DetectorCheck([], "rejected", "; ".join(f"{r['memory_id']}: {r['reason']}" for r in rejected), rejected)
+        return DetectorCheck([], "none", "the model found no request in the turn", [])
 
     @staticmethod
     def _reject(req: _Request, turn_text: str, shown: set[str], seen: set[str], protected: set[str]) -> Optional[str]:
@@ -179,8 +213,9 @@ class UserRequestDetector:
             return "the quoted words are reported speech, not the user's request"
         if req.action == "change" and not (req.new_text or "").strip():
             return "a change without the new text"
-        if req.action == "change" and req.memory_id in protected:
-            ok, why = correction_authorized(" ".join(turn_text.split()), " ".join(req.quote.split()))
+        if req.memory_id in protected:
+            check = correction_authorized if req.action == "change" else deletion_authorized
+            ok, why = check(" ".join(turn_text.split()), " ".join(req.quote.split()))
             if not ok:
-                return f"correction of a protected memory refused: {why}"
+                return f"{'correction' if req.action == 'change' else 'deletion'} of a protected memory refused: {why}"
         return None

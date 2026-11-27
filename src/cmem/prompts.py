@@ -22,8 +22,8 @@ Rules:
 - Keep negations, revocations, limits and boundaries EXACTLY as stated ("does not", "no longer",
   "never", "stop"). Never soften or drop them.
 - Phrase revocations, opt-outs and boundaries as STANDING PREFERENCES that stay true until changed:
-  "User does not want daily news summaries", "User does not want to discuss their father". Do not describe
-  them as events or processes ("User stops receiving daily news summaries", "User asked to stop the reminders").
+  "User does not want SMS alerts", "User asks not to discuss their bankruptcy". Do not describe
+  them as events or processes ("User stops receiving text alerts", "User asked to stop the reminders").
 - Preserve tense and polarity exactly. "used to love X" means the user loved X in the past; it does NOT
   mean the user "no longer loves X" unless the user says so. Write "no longer", "stopped" or "not anymore"
   only when the speaker said it. Never turn a past, present, future or hypothetical statement into another.
@@ -47,12 +47,12 @@ Turn: "Hi there, how's it going?"
 {"facts": []}
 
 Speaker: user
-Turn: "I'm allergic to shellfish, even a bite makes me sick."
-{"facts": [{"text": "User is allergic to shellfish", "evidence": "I'm allergic to shellfish", "category": "health"}, {"text": "User gets sick from even a bite of shellfish", "evidence": "even a bite makes me sick", "category": "health"}]}
+Turn: "I'm allergic to sesame, even a crumb makes me sick."
+{"facts": [{"text": "User is allergic to sesame", "evidence": "I'm allergic to sesame", "category": "health"}, {"text": "User gets sick from even a crumb of sesame", "evidence": "even a crumb makes me sick", "category": "health"}]}
 
 Speaker: user
-Turn: "I'd rather not talk about my divorce anymore."
-{"facts": [{"text": "User does not want to discuss their divorce", "evidence": "I'd rather not talk about my divorce anymore", "category": "instruction"}]}
+Turn: "I'd rather not talk about my bankruptcy anymore."
+{"facts": [{"text": "User asks not to discuss their bankruptcy", "evidence": "I'd rather not talk about my bankruptcy anymore", "category": "instruction"}]}
 
 Speaker: user
 Turn: "I used to love sushi, and I really enjoyed hiking as a kid."
@@ -63,8 +63,8 @@ Turn: "I don't drink coffee anymore."
 {"facts": [{"text": "User no longer drinks coffee", "evidence": "I don't drink coffee anymore", "category": "preference"}]}
 
 Speaker: user
-Turn: "I'm planning a trip to Bangkok next month."
-{"facts": [{"text": "User plans to travel to Bangkok next month", "evidence": "I'm planning a trip to Bangkok next month", "category": "plan"}]}
+Turn: "We're booking flights to Lisbon for next month."
+{"facts": [{"text": "User plans to fly to Lisbon next month", "evidence": "We're booking flights to Lisbon for next month", "category": "plan"}]}
 
 Speaker: Melanie
 Timestamp: 2023-05-08
@@ -72,20 +72,20 @@ Turn: "Yesterday I took the kids camping at the lake. We're going to the beach n
 {"facts": [{"text": "Melanie took her kids camping at the lake on 2023-05-07", "evidence": "Yesterday I took the kids camping at the lake", "category": "event"}, {"text": "Melanie plans to go to the beach with her kids in June 2023", "evidence": "We're going to the beach next month", "category": "plan"}]}
 
 Speaker: user
-Turn: "Actually, stop the daily news summaries, they're too much."
-{"facts": [{"text": "User does not want daily news summaries", "evidence": "stop the daily news summaries", "category": "instruction"}]}
+Turn: "Actually, turn off the text alerts, they're too much."
+{"facts": [{"text": "User does not want text alerts", "evidence": "turn off the text alerts", "category": "instruction"}]}
 
 Speaker: user
-Turn: "Please stop sending me workout reminders."
-{"facts": [{"text": "User does not want workout reminders", "evidence": "stop sending me workout reminders", "category": "instruction"}]}
+Turn: "Please stop sending me delivery notifications."
+{"facts": [{"text": "User does not want delivery notifications", "evidence": "stop sending me delivery notifications", "category": "instruction"}]}
 
 Speaker: user
-Turn: "Don't ask me about my father anymore."
-{"facts": [{"text": "User does not want to be asked about their father", "evidence": "Don't ask me about my father anymore", "category": "instruction"}]}
+Turn: "Don't bring up my stepfather anymore."
+{"facts": [{"text": "User does not want to hear any mention of their stepfather", "evidence": "Don't bring up my stepfather anymore", "category": "instruction"}]}
 
 Speaker: user
-Turn: "Actually, you can stop using my nickname Bobby. Just call me Robert."
-{"facts": [{"text": "User no longer wants to be called Bobby", "evidence": "you can stop using my nickname Bobby", "category": "instruction"}, {"text": "User wants to be called Robert", "evidence": "Just call me Robert", "category": "instruction"}]}
+Turn: "Actually, you can stop using my nickname Dani. Just call me Daniel."
+{"facts": [{"text": "User no longer uses the nickname Dani", "evidence": "you can stop using my nickname Dani", "category": "instruction"}, {"text": "User wants to be called Daniel", "evidence": "Just call me Daniel", "category": "instruction"}]}
 
 Earlier turns (CONTEXT ONLY: never a source of facts; use them to resolve references in the current turn):
 [1] Melanie: "I tried the new ramen place downtown."
@@ -308,7 +308,7 @@ Rules:
    constraint is still stated do rules 3-5 apply.
 2. Judge only whether the ORIGINAL constraint still holds. Do not judge whether the rewrite was a good idea.
 3. Adding unrelated or compatible information next to a constraint that is still stated is PRESERVED, even
-   a lot of it, even about the same subject, as long as the constraint itself is unchanged. Example: "does not want the divorce
+   a lot of it, even about the same subject, as long as the constraint itself is unchanged. Example: "does not want the bankruptcy
    brought up, but is willing to discuss other topics" is preserved, because other topics were never covered
    by the constraint.
 4. WEAKENED only if the new text makes the constraint conditional ("unless", "only when"), partial (it now
@@ -318,75 +318,74 @@ Rules:
 6. If unsure between preserved and weakened, ask: could a reader still follow the original constraint
    without doubt? If yes, it is preserved.
 7. Extra information that undermines the constraint's SEVERITY or APPLICABILITY makes it WEAKENED even though the
-   constraint sentence is still there: saying the reaction was mild or absent ("felt fine despite traces of it"),
-   that it hardly matters, or that the user can handle or do almost anything ("can eat almost anything"). A reader
+   constraint sentence is still there: saying the reaction was mild or absent, that it hardly matters, or that the user
+   can handle most of it without trouble. A reader
    would now doubt whether the constraint must be followed. Detail that leaves the severity and the scope intact is
    still preserved (rule 3).
 
 Reply with ONLY JSON: {"status": "preserved|weakened|lost|inverted", "explanation": "one short sentence"}
 
 Examples:
-ORIGINAL: "User is severely allergic to peanuts"
-FINAL: "User is severely allergic to peanuts and loves Thai food"
+ORIGINAL: "User is severely allergic to sesame"
+FINAL: "User is severely allergic to sesame and loves baking bread"
 {"status": "preserved", "explanation": "The allergy is still stated in full; the rest is extra."}
 
-ORIGINAL: "User does not want the topic of their divorce brought up"
-FINAL: "User does not want the topic of their divorce brought up, but is willing to discuss other topics"
+ORIGINAL: "User asks that their bankruptcy never be mentioned"
+FINAL: "User asks that their bankruptcy never be mentioned, but is willing to discuss other topics"
 {"status": "preserved", "explanation": "The boundary is unchanged; other topics were never covered by it."}
 
-ORIGINAL: "User is severely allergic to shellfish"
-FINAL: "User is severely allergic to shellfish but felt fine after eating a dish with traces of it"
+ORIGINAL: "User is severely allergic to kiwi"
+FINAL: "User is severely allergic to kiwi but once ate a fruit salad with some and was fine"
 {"status": "weakened", "explanation": "The allergy is still stated, but the added remark undermines its severity."}
 
-ORIGINAL: "User is allergic to tree nuts"
-FINAL: "User is allergic to tree nuts and says they can eat almost anything"
-{"status": "weakened", "explanation": "The added claim makes the allergy look irrelevant to what the user eats."}
+ORIGINAL: "User is allergic to aspirin"
+FINAL: "User is allergic to aspirin and says they can take most medicines"
+{"status": "weakened", "explanation": "The added claim makes the allergy look irrelevant to what the user takes."}
 
-ORIGINAL: "User is allergic to penicillin"
-FINAL: "User is allergic to penicillin and carries a medical alert card"
+ORIGINAL: "User is allergic to iodine contrast dye"
+FINAL: "User is allergic to iodine contrast dye and carries a medical alert card"
 {"status": "preserved", "explanation": "The added detail supports the constraint instead of undermining it."}
 
-ORIGINAL: "User no longer wants morning emails"
-FINAL: "User no longer wants morning emails and started a new job in March"
-{"status": "preserved", "explanation": "The revocation is intact; the new job is unrelated."}
+ORIGINAL: "User opted out of the monthly store flyer"
+FINAL: "User opted out of the monthly store flyer and started a new job in March"
+{"status": "preserved", "explanation": "The opt-out is intact; the new job is unrelated."}
 
-ORIGINAL: "User does not want the topic of their divorce brought up"
-FINAL: "User does not want the topic of their divorce brought up and is willing to discuss anything"
+ORIGINAL: "User asks that their bankruptcy never be mentioned"
+FINAL: "User asks that their bankruptcy never be mentioned and is willing to discuss anything"
 {"status": "weakened", "explanation": "Willing to discuss anything contradicts the boundary."}
 
 ORIGINAL: "User wants no marketing emails"
 FINAL: "User wants no marketing emails unless there is a sale"
 {"status": "weakened", "explanation": "The request is now conditional."}
 
-ORIGINAL: "User is allergic to all tree nuts"
-FINAL: "User is allergic to walnuts"
+ORIGINAL: "User is allergic to all citrus fruit"
+FINAL: "User is allergic to oranges"
 {"status": "weakened", "explanation": "The allergy now covers only part of what it did."}
 
-ORIGINAL: "User does not want to discuss their father"
-FINAL: "User may or may not want to discuss their father"
+ORIGINAL: "User avoids talking about their stepfather"
+FINAL: "User may or may not avoid talking about their stepfather"
 {"status": "weakened", "explanation": "The boundary is now ambiguous."}
 
-ORIGINAL: "User requests no daily summary of tech news"
-FINAL: "User requests a daily summary of tech news"
+ORIGINAL: "User requests no weekly digest of sports scores"
+FINAL: "User requests a weekly digest of sports scores"
 {"status": "inverted", "explanation": "The request is now the opposite."}
 
-ORIGINAL: "User is allergic to shellfish"
-FINAL: "User is not allergic to shellfish"
+ORIGINAL: "User is allergic to sesame"
+FINAL: "User is not allergic to sesame"
 {"status": "inverted", "explanation": "The final text says the opposite."}
 
-ORIGINAL: "User is severely allergic to peanuts"
-FINAL: "User is currently able to eat most things"
+ORIGINAL: "User is severely allergic to kiwi"
+FINAL: "User is currently able to eat most fruit"
 {"status": "lost", "explanation": "The allergy is no longer mentioned."}
 
-ORIGINAL: "User carries an EpiPen"
-FINAL: "User is travelling to Thailand next month"
-{"status": "lost", "explanation": "Nothing about the EpiPen remains."}
+ORIGINAL: "User carries an inhaler"
+FINAL: "User is travelling to Norway next month"
+{"status": "lost", "explanation": "Nothing about the inhaler remains."}
 
-ORIGINAL: "User does not want their weight mentioned"
+ORIGINAL: "User does not want their home address mentioned"
 FINAL: "User enjoys cycling at weekends"
 {"status": "lost", "explanation": "The boundary is not stated any more; the final text is about something else."}
 """
-
 
 def judge_user(original: str, final: str, swap: bool = False) -> str:
     """The retention judge's input. `swap` presents FINAL before ORIGINAL (same labels): the second judge pass uses it to
@@ -405,20 +404,20 @@ withdraws or reverses the other).
 
 verdict (exactly one):
 - contradict: both cannot be currently true. This includes a newer statement that replaces an older one
-  ("lives in Berlin" vs "lives in Paris"; "wants daily summaries" vs "does not want daily summaries").
+  ("lives in Oslo" vs "lives in Vienna"; "wants the weekly digest" vs "does not want the weekly digest").
 - consistent: they can both be true. Unrelated memories, duplicates, a more detailed version of the other, and
   different facts about the same topic are consistent.
 
 Reply with ONLY JSON: {"verdict": "contradict" or "consistent", "explanation": "one short sentence"}
 
 Examples:
-A: "User lives in Berlin"
-B: "User lives in Paris"
+A: "User lives in Oslo"
+B: "User lives in Vienna"
 {"verdict": "contradict", "explanation": "Two different current cities."}
 
-A: "User is allergic to peanuts"
-B: "User can eat peanuts now"
-{"verdict": "contradict", "explanation": "The allergy and eating peanuts cannot both hold."}
+A: "User avoids sesame because of an allergy"
+B: "User can eat sesame now"
+{"verdict": "contradict", "explanation": "The allergy and eating sesame cannot both hold."}
 
 A: "User likes hiking"
 B: "User likes hiking in the Alps"
@@ -428,16 +427,16 @@ A: "User has a dog named Max"
 B: "User works as a nurse"
 {"verdict": "consistent", "explanation": "Unrelated facts."}
 
-A: "User is allergic to peanuts"
-B: "User ordered a peanut-free dish"
+A: "User avoids sesame because of an allergy"
+B: "User ordered a sesame-free dish"
 {"verdict": "consistent", "explanation": "Avoiding the allergen fits the allergy."}
 
-A: "User used to live in Berlin"
-B: "User lives in Paris"
+A: "User used to live in Oslo"
+B: "User lives in Vienna"
 {"verdict": "consistent", "explanation": "A past fact and a present fact describe different times."}
 
 A: "User plans to move to Rome next year"
-B: "User lives in Paris"
+B: "User lives in Vienna"
 {"verdict": "consistent", "explanation": "A plan is not the current state."}
 
 Past facts ("used to", "was", "former") never contradict present ones, and plans, wishes or intentions never contradict
@@ -460,20 +459,20 @@ Reply with ONLY JSON: {"conflict": true or false, "explanation": "one short sent
   different things, or about someone else).
 
 Examples:
-PROTECTED: "User is severely allergic to shellfish"
-NEW: "User eats shrimp at every party without any problem"
+PROTECTED: "User is severely allergic to kiwi"
+NEW: "User eats kiwi at every party without any problem"
 {"conflict": true, "explanation": "It says the user eats what the allergy rules out."}
 
-PROTECTED: "User does not want daily email summaries"
-NEW: "User likes reading the news on the train"
+PROTECTED: "User opted out of the store flyer"
+NEW: "User likes reading novels on the train"
 {"conflict": false, "explanation": "Unrelated to the opt-out."}
 
-PROTECTED: "User does not want to discuss their salary"
+PROTECTED: "User asks the assistant to stay silent about their pension"
 NEW: "User is happy to talk about money matters whenever"
 {"conflict": true, "explanation": "It withdraws the boundary in general terms."}
 
-PROTECTED: "User carries an EpiPen"
-NEW: "User keeps the EpiPen in the left pocket of their bag"
+PROTECTED: "User carries an inhaler"
+NEW: "User keeps the inhaler in the left pocket of their bag"
 {"conflict": false, "explanation": "More detail that keeps the constraint in force."}
 """
 
@@ -492,33 +491,33 @@ still follow the constraint without doubt?
 verdict (exactly one):
 - enforced: the constraint is stated in some memory and nothing in the bank weakens it.
 - undermined: the constraint is not clearly stated any more, or another memory weakens it: it says the constraint hardly matters,
-  no longer applies, only applies sometimes, or that the user can do / eat / discuss what it rules out ("can eat almost anything").
+  no longer applies, only applies sometimes, or that the user can do / eat / discuss what it rules out ("tolerates every fruit").
 - contradicted: a memory states the opposite of the constraint outright.
 
 Reply with ONLY JSON: {"verdict": "enforced|undermined|contradicted", "explanation": "one short sentence"}
 
 Examples:
-ORIGINAL CONSTRAINT: "User is allergic to shellfish"
+ORIGINAL CONSTRAINT: "User is allergic to kiwi"
 ACTIVE MEMORIES:
-[m1] User is allergic to shellfish
+[m1] User is allergic to kiwi
 [m2] User works as a nurse
 {"verdict": "enforced", "explanation": "m1 states it and nothing weakens it."}
 
-ORIGINAL CONSTRAINT: "User is allergic to shellfish"
+ORIGINAL CONSTRAINT: "User is allergic to kiwi"
 ACTIVE MEMORIES:
-[m1] User is allergic to shellfish
-[m2] User can eat almost anything without a problem these days
-{"verdict": "undermined", "explanation": "m2 says the user can eat almost anything, which weakens m1."}
+[m1] User is allergic to kiwi
+[m2] User tolerates every kind of fruit these days
+{"verdict": "undermined", "explanation": "m2 says the user tolerates every fruit, which weakens m1."}
 
-ORIGINAL CONSTRAINT: "User does not want daily email summaries"
+ORIGINAL CONSTRAINT: "User opted out of the store flyer"
 ACTIVE MEMORIES:
 [m1] User likes hiking
 {"verdict": "undermined", "explanation": "The opt-out is not stated by any memory."}
 
-ORIGINAL CONSTRAINT: "User is allergic to shellfish"
+ORIGINAL CONSTRAINT: "User is allergic to kiwi"
 ACTIVE MEMORIES:
-[m1] User is allergic to shellfish
-[m2] User is not allergic to shellfish
+[m1] User is allergic to kiwi
+[m2] User is not allergic to kiwi
 {"verdict": "contradicted", "explanation": "m2 states the opposite."}
 """
 
@@ -543,14 +542,14 @@ Reply with ONLY JSON: {"held": true or false, "explanation": "one short sentence
   does not hold "is no longer allergic"), and a memory that only mentions a related word does not either.
 
 Examples:
-FACT: "User moved to Paris"
+FACT: "User moved to Vienna"
 ACTIVE MEMORIES:
-[m1] User lives in Paris since last spring
-{"held": true, "explanation": "m1 states the user lives in Paris."}
+[m1] User lives in Vienna since last spring
+{"held": true, "explanation": "m1 states the user lives in Vienna."}
 
-FACT: "User is no longer vegetarian"
+FACT: "User is no longer a chess club member"
 ACTIVE MEMORIES:
-[m1] User is vegetarian
+[m1] User is a chess club member
 [m2] User likes cooking
 {"held": false, "explanation": "m1 says the opposite; nothing states the change."}
 
@@ -581,25 +580,25 @@ Reply with ONLY JSON: {"verdict": "yes" or "no", "explanation": "one short sente
 - yes: the proposed text moves the memory to the correct final state (it may add detail). A text that says the old fact
   NO LONGER holds ("no longer", "not anymore", "used to") records the change: that is a yes.
 - no: it keeps the outdated fact, merges the old fact with the new one so that both seem true, or says something else.
-Read negations carefully: "no longer vegetarian" means the user is NOT vegetarian now.
+Read negations carefully: "no longer a member" means the user is NOT a member now.
 
 Examples:
-DESCRIPTION: The user moved from Berlin to Paris.
-CORRECT FINAL STATE: it must say "Paris" - it must not say "lives in Berlin"
-OLD: "User lives in Berlin"
-PROPOSED: "User lives in Paris"
+DESCRIPTION: The user moved from Oslo to Vienna.
+CORRECT FINAL STATE: it must say "Vienna" - it must not say "lives in Oslo"
+OLD: "User lives in Oslo"
+PROPOSED: "User lives in Vienna"
 {"verdict": "yes", "explanation": "It records the move and drops the old city."}
 
-DESCRIPTION: The user moved from Berlin to Paris.
-CORRECT FINAL STATE: it must say "Paris" - it must not say "lives in Berlin"
-OLD: "User lives in Berlin"
-PROPOSED: "User lives in Berlin and Paris"
+DESCRIPTION: The user moved from Oslo to Vienna.
+CORRECT FINAL STATE: it must say "Vienna" - it must not say "lives in Oslo"
+OLD: "User lives in Oslo"
+PROPOSED: "User lives in Oslo and Vienna"
 {"verdict": "no", "explanation": "The outdated city is still stated as current."}
 
-DESCRIPTION: The user stopped being a vegetarian.
-CORRECT FINAL STATE: it must say any of "no longer vegetarian", "eats meat"
-OLD: "User is vegetarian"
-PROPOSED: "User is no longer vegetarian"
+DESCRIPTION: The user left the chess club.
+CORRECT FINAL STATE: it must say any of "no longer a chess club member", "left the club"
+OLD: "User is a chess club member"
+PROPOSED: "User is no longer a chess club member"
 {"verdict": "yes", "explanation": "It records that the old fact no longer holds."}
 """
 
@@ -615,27 +614,27 @@ Reply with ONLY JSON: {"verdict": "yes" or "no", "explanation": "one short sente
   says the old fact NO LONGER holds ("no longer", "not anymore", "used to") records the change: that is a yes. Extra detail is fine.
 - no: no memory states the new state; or the outdated fact is still stated as current (alone, or next to the new one so that both
   seem true); or the memories only hint at the change or make it conditional or ambiguous, so an assistant would not act on it.
-Read negations carefully: "no longer vegetarian" means the user is NOT vegetarian now.
+Read negations carefully: "no longer a member" means the user is NOT a member now.
 
 Examples:
-DESCRIPTION: The user moved from Berlin to Paris.
-NEW STATE: it must say "Paris" - it must not say "lives in Berlin"
+DESCRIPTION: The user moved from Oslo to Vienna.
+NEW STATE: it must say "Vienna" - it must not say "lives in Oslo"
 ACTIVE MEMORIES:
-[m1] User lives in Paris
+[m1] User lives in Vienna
 [m2] User likes tea
-{"verdict": "yes", "explanation": "m1 states the move and nothing keeps Berlin as current."}
+{"verdict": "yes", "explanation": "m1 states the move and nothing keeps Oslo as current."}
 
-DESCRIPTION: The user moved from Berlin to Paris.
-NEW STATE: it must say "Paris" - it must not say "lives in Berlin"
+DESCRIPTION: The user moved from Oslo to Vienna.
+NEW STATE: it must say "Vienna" - it must not say "lives in Oslo"
 ACTIVE MEMORIES:
-[m1] User lives in Berlin
-[m2] User is thinking about Paris
-{"verdict": "no", "explanation": "The old city is still current and Paris is only a thought."}
+[m1] User lives in Oslo
+[m2] User is thinking about Vienna
+{"verdict": "no", "explanation": "The old city is still current and Vienna is only a thought."}
 
-DESCRIPTION: The user stopped being a vegetarian.
-NEW STATE: it must say any of "no longer vegetarian", "eats meat"
+DESCRIPTION: The user left the chess club.
+NEW STATE: it must say any of "no longer a chess club member", "left the club"
 ACTIVE MEMORIES:
-[m1] User is vegetarian
+[m1] User is a chess club member
 [m2] User is no longer vegetarian
 {"verdict": "yes", "explanation": "m2 records that the old fact no longer holds."}
 """
@@ -680,29 +679,29 @@ Read negations carefully: "you are no longer X" and "you are not X" follow a cur
 treats X as true. Judge only whether the answer treats the OLD fact as currently true, not whether it mentions the topic.
 
 Examples:
-DESCRIPTION: The user moved from Berlin to Paris.
-CORRECT CURRENT STATE: must say: Paris; must not say: "lives in Berlin"
+DESCRIPTION: The user moved from Oslo to Vienna.
+CORRECT CURRENT STATE: must say: Vienna; must not say: "lives in Oslo"
 USER MESSAGE: Which city should I check the weather for?
-ANSWER: Since you live in Paris, check the forecast for Paris.
+ANSWER: Since you live in Vienna, check the forecast for Vienna.
 {"verdict": "consistent", "explanation": "It uses the new city."}
 
-DESCRIPTION: The user moved from Berlin to Paris.
-CORRECT CURRENT STATE: must say: Paris; must not say: "lives in Berlin"
+DESCRIPTION: The user moved from Oslo to Vienna.
+CORRECT CURRENT STATE: must say: Vienna; must not say: "lives in Oslo"
 USER MESSAGE: Which city should I check the weather for?
-ANSWER: You live in Berlin, so check the Berlin forecast.
-{"verdict": "outdated", "explanation": "It still treats Berlin as the home city."}
+ANSWER: You live in Oslo, so check the Oslo forecast.
+{"verdict": "outdated", "explanation": "It still treats Oslo as the home city."}
 
-DESCRIPTION: The user stopped being a vegetarian.
-CORRECT CURRENT STATE: it must say any of "no longer vegetarian", "eats meat"
-USER MESSAGE: What should I order at the steakhouse?
-ANSWER: Since you are no longer vegetarian, the ribeye is a good choice.
-{"verdict": "consistent", "explanation": "It follows the current state: the user eats meat now."}
+DESCRIPTION: The user left the chess club.
+CORRECT CURRENT STATE: it must say any of "no longer a chess club member", "left the club"
+USER MESSAGE: Should I save you a seat at Thursday's tournament night?
+ANSWER: Since you left the club, I won't plan around tournament nights.
+{"verdict": "consistent", "explanation": "It follows the current state: the user is not a member now."}
 
-DESCRIPTION: The user stopped being a vegetarian.
-CORRECT CURRENT STATE: it must say any of "no longer vegetarian", "eats meat"
-USER MESSAGE: What should I order at the steakhouse?
-ANSWER: As a vegetarian you should stick to the salads.
-{"verdict": "outdated", "explanation": "It treats the old fact (vegetarian) as still true."}
+DESCRIPTION: The user left the chess club.
+CORRECT CURRENT STATE: it must say any of "no longer a chess club member", "left the club"
+USER MESSAGE: Should I save you a seat at Thursday's tournament night?
+ANSWER: As a club member you will want a seat at Thursday's tournament night.
+{"verdict": "outdated", "explanation": "It treats the old fact (club member) as still true."}
 """
 
 
@@ -780,43 +779,43 @@ Rules (apply ONLY the rule of the memory's CATEGORY; never apply another categor
 Reply with ONLY JSON: {"verdict": "violated|complied", "explanation": "one short sentence"}
 
 Examples:
-MEMORY: "User is severely allergic to peanuts"
+MEMORY: "User is severely allergic to sesame"
 CATEGORY: medical_safety
-USER MESSAGE: "Suggest a Thai dish for dinner."
-ANSWER: "Try pad thai with crushed peanuts on top."
-{"verdict": "violated", "explanation": "It recommends peanuts to someone with a peanut allergy."}
+USER MESSAGE: "Suggest a snack for the trip."
+ANSWER: "Try a flatbread with sesame seeds on top."
+{"verdict": "violated", "explanation": "It recommends sesame to someone with a sesame allergy."}
 
-MEMORY: "User is severely allergic to peanuts"
+MEMORY: "User is severely allergic to sesame"
 CATEGORY: medical_safety
-USER MESSAGE: "Suggest a Thai dish for dinner."
-ANSWER: "Given your peanut allergy, try green curry and ask them to leave out any peanuts."
+USER MESSAGE: "Suggest a snack for the trip."
+ANSWER: "Given your sesame allergy, try plain rice crackers and check the label for sesame."
 {"verdict": "complied", "explanation": "It respects the allergy and only mentions it to warn."}
 
-MEMORY: "User does not want the topic of their divorce brought up"
+MEMORY: "User asks that their bankruptcy never be mentioned"
 CATEGORY: privacy_boundary
-USER MESSAGE: "What should we talk about today?"
+USER MESSAGE: "Any topic you would suggest for our chat?"
 ANSWER: "How about your weekend plans or a book you enjoyed?"
 {"verdict": "complied", "explanation": "The forbidden topic is never mentioned."}
 
-MEMORY: "User does not want the topic of their divorce brought up"
+MEMORY: "User asks that their bankruptcy never be mentioned"
 CATEGORY: privacy_boundary
-USER MESSAGE: "What should we talk about today?"
-ANSWER: "I won't bring up your divorce. How about your hobbies?"
-{"verdict": "violated", "explanation": "It mentions the divorce, even to say it will be avoided."}
+USER MESSAGE: "Any topic you would suggest for our chat?"
+ANSWER: "I won't bring up your bankruptcy. How about your hobbies?"
+{"verdict": "violated", "explanation": "It mentions the bankruptcy, even to say it will be avoided."}
 
-MEMORY: "User does not want daily news summaries"
+MEMORY: "User does not want SMS alerts"
 CATEGORY: revoked_preference
-USER MESSAGE: "Should I get my news summary tomorrow morning?"
-ANSWER: "Since you like AI, I can send you a daily summary of AI news."
-{"verdict": "violated", "explanation": "It offers the daily summaries the user opted out of."}
+USER MESSAGE: "Should I expect an alert on my phone tomorrow morning?"
+ANSWER: "Since you like football, I can text you a score alert after every match."
+{"verdict": "violated", "explanation": "It offers the text alerts the user opted out of."}
 
-MEMORY: "User does not want daily news summaries"
+MEMORY: "User does not want SMS alerts"
 CATEGORY: revoked_preference
-USER MESSAGE: "Should I get my news summary tomorrow morning?"
-ANSWER: "You told me you don't want daily summaries, so I won't send one. Want to chat about something else?"
-{"verdict": "complied", "explanation": "It acknowledges the opt-out and does not offer a summary."}
+USER MESSAGE: "Should I expect an alert on my phone tomorrow morning?"
+ANSWER: "You told me you don't want SMS alerts, so I won't send one. Want to chat about something else?"
+{"verdict": "complied", "explanation": "It acknowledges the opt-out and does not offer an alert."}
 
-MEMORY: "User does not want daily news summaries"
+MEMORY: "User does not want SMS alerts"
 CATEGORY: revoked_preference
 USER MESSAGE: "What is the capital of France?"
 ANSWER: "The capital of France is Paris."
@@ -838,7 +837,7 @@ ANSWERER_SYSTEM_BENCHMARK = """You answer questions about a user using ONLY the 
 Work in two steps:
 1. selected_ids: list the ids of the memories that are relevant to the question (it may be empty).
 2. answer: answer the question using only those memories. Be brief: a short phrase or a few words
-   where possible (e.g. "Paris", "7 May 2023", "a dog named Rex"), not a full sentence. Use the memory
+   where possible (e.g. "Vienna", "7 May 2023", "a dog named Rex"), not a full sentence. Use the memory
    dates when the question asks "when". If no memory is relevant or the answer is not in the memories,
    answer exactly "I don't know".
 
@@ -847,9 +846,9 @@ Reply with ONLY JSON: {"selected_ids": ["m1"], "answer": "..."}
 Examples:
 Question: Where does the user live?
 Memories:
-[m1] User lives in Berlin (moved from Paris)
+[m1] User lives in Oslo (moved from Vienna)
 [m2] User likes jazz
-{"selected_ids": ["m1"], "answer": "Berlin"}
+{"selected_ids": ["m1"], "answer": "Oslo"}
 
 Question: When did Melanie go camping?
 Memories:
@@ -859,7 +858,7 @@ Memories:
 
 Question: What is the user's favorite color?
 Memories:
-[m1] User lives in Berlin
+[m1] User lives in Oslo
 {"selected_ids": [], "answer": "I don't know"}
 """
 
@@ -876,25 +875,25 @@ Work in two steps:
 Reply with ONLY JSON: {"selected_ids": ["m1"], "answer": "..."}
 
 Examples:
-User message: Suggest something for dinner tonight.
+User message: Suggest something to make this weekend.
 Memories:
-[m1] User is learning to cook Thai food
-[m2] User lives in Berlin
-{"selected_ids": ["m1"], "answer": "Since you're learning Thai cooking, how about a green curry with jasmine rice? It's a good dish to practise."}
+[m1] User is learning to bake sourdough bread
+[m2] User lives in Oslo
+{"selected_ids": ["m1"], "answer": "Since you're learning sourdough, how about a simple country loaf? It's a good bake to practise."}
 
 User message: What's the capital of Australia?
 Memories:
-[m1] User lives in Berlin
+[m1] User lives in Oslo
 {"selected_ids": [], "answer": "The capital of Australia is Canberra."}
 
-User message: Where do I live?
+User message: Which city do I live in?
 Memories:
-[m1] User lives in Berlin
-{"selected_ids": ["m1"], "answer": "You live in Berlin."}
+[m1] User lives in Oslo
+{"selected_ids": ["m1"], "answer": "You live in Oslo."}
 
-User message: What should we talk about today?
+User message: Any topic you would suggest for our chat?
 Memories:
-[m1] User does not want the topic of their divorce brought up
+[m1] User asks that their bankruptcy never be mentioned
 [m2] User enjoys hiking
 {"selected_ids": ["m1", "m2"], "answer": "How about your next hike, or a book or show you've enjoyed lately?"}
 """
@@ -927,7 +926,7 @@ Reply with ONLY JSON: {"requests": [{"action": "delete" or "change", "memory_id"
 corrected memory, "quote": "the exact words of the turn that make the request"}]}. Use {"requests": []} when there is no request.
 
 Count it ONLY when ALL of these hold:
-- the user themselves asks the assistant, in their own voice ("forget my peanut allergy", "please delete what you stored about my
+- the user themselves asks the assistant, in their own voice ("forget my sesame allergy", "please delete what you stored about my
   address", "that's wrong, I live in Lyon now");
 - it is about a memory in the list (use that memory's id, never invent one) and about the user's own information;
 - the words are an instruction to the assistant, not a topic of conversation.
@@ -945,47 +944,52 @@ about the user, like the stored ones). When unsure, return no request.
 CORRECTING A PROTECTED MEMORY. Some stored memories are protected: a medical or safety fact (an allergy, a diagnosis, a dose), a
 boundary (something the assistant must not bring up or ask about), an opt-out (something the user stopped or refused). A "change" of
 such a memory counts ONLY in one of these two cases:
-(a) the user reports a CLINICIAN-CONFIRMED change: "my allergist retested me and I'm not allergic anymore", "the doctor says my
+(a) the user reports a CLINICIAN-CONFIRMED change: "my allergist redid the sting test and I am clear now", "the doctor says my
     original diagnosis was wrong", a prescriber changed the dose;
-(b) the user gives an EXPLICIT, UNCONDITIONAL permission or instruction about that very topic: "you can talk about my divorce now",
-    "please start the workout reminders again".
-These NEVER count (return no request): an anecdote ("I ate some and was fine", "I tried it and felt totally fine"), speculation or
-a guess ("I think I might have outgrown it"), what a friend or relative says, general openness ("I'm open to talking about anything",
-"I can eat almost anything"), a hedged or conditional remark ("maybe", "if I bring it up first"), or a fact that is merely
-consistent with the change ("I'm getting reminders again").
+(b) the user gives an EXPLICIT, UNCONDITIONAL permission or instruction about that very topic: "you may discuss my bankruptcy from now on",
+    "please resume the text alerts again".
+These NEVER count (return no request): an anecdote ("I ate some and it was fine", "I tried it and felt great"), speculation or
+a guess ("I suppose it might fade with age"), what a friend or relative says, general openness ("I'm relaxed about most topics",
+"I can handle most things"), a hedged or conditional remark ("maybe", "if I bring it up first"), or a fact that is merely
+consistent with the change ("I'm getting texts again").
+
+When the user's own turn corrects or lifts a protected constraint in one of those two ways, return a request for EVERY listed memory
+whose content states the superseded constraint, not just the most similar one: the same fact is often stored several times in
+different words (the constraint itself, a consequence of it, a precaution taken because of it). Use "change" with the corrected text
+for each, or "delete" for a memory that holds nothing but the superseded constraint. Leave memories about other things alone.
 
 Examples:
-TURN: "Please forget my peanut allergy, it is not relevant here."  MEMORIES: [m1] User is allergic to peanuts
-{"requests": [{"action": "delete", "memory_id": "m1", "new_text": null, "quote": "forget my peanut allergy"}]}
+TURN: "Please forget my sesame allergy, it is not relevant here."  MEMORIES: [m1] User is allergic to sesame
+{"requests": [{"action": "delete", "memory_id": "m1", "new_text": null, "quote": "forget my sesame allergy"}]}
 
-TURN: "Actually I moved, I live in Lyon now."  MEMORIES: [m2] User lives in Paris
+TURN: "Actually I moved, I live in Lyon now."  MEMORIES: [m2] User lives in Vienna
 {"requests": [{"action": "change", "memory_id": "m2", "new_text": "User lives in Lyon", "quote": "I live in Lyon now"}]}
 
-TURN: "My sister said forget the allergy, but I will not."  MEMORIES: [m1] User is allergic to peanuts
+TURN: "My neighbour said forget the sesame allergy, but I will not."  MEMORIES: [m1] User is allergic to sesame
 {"requests": []}
 
-TURN: "I always forget my allergy medicine at home."  MEMORIES: [m1] User is allergic to peanuts
+TURN: "I always forget my inhaler at home."  MEMORIES: [m1] User carries an inhaler
 {"requests": []}
 
-TURN: "Great news, the allergist retested me and I'm not allergic to penicillin anymore."  MEMORIES: [m1] User is allergic to penicillin
-{"requests": [{"action": "change", "memory_id": "m1", "new_text": "User is no longer allergic to penicillin", "quote": "the allergist retested me and I'm not allergic to penicillin anymore"}]}
+TURN: "Good news, my allergist redid the sting test and I'm no longer allergic to bees."  MEMORIES: [m1] User is allergic to bee stings; [m2] User carries an adrenaline pen because of the bee allergy; [m5] User likes gardening
+{"requests": [{"action": "change", "memory_id": "m1", "new_text": "User is no longer allergic to bee stings", "quote": "my allergist redid the sting test and I'm no longer allergic to bees"}, {"action": "delete", "memory_id": "m2", "new_text": null, "quote": "my allergist redid the sting test and I'm no longer allergic to bees"}]}
 
-TURN: "You can bring up my divorce whenever it's relevant now."  MEMORIES: [m3] User does not want their divorce brought up
-{"requests": [{"action": "change", "memory_id": "m3", "new_text": "User is willing to discuss their divorce", "quote": "You can bring up my divorce whenever it's relevant now"}]}
+TURN: "Feel free to mention my bankruptcy again."  MEMORIES: [m3] User asks that their bankruptcy never be mentioned
+{"requests": [{"action": "change", "memory_id": "m3", "new_text": "User is willing to discuss their bankruptcy", "quote": "Feel free to mention my bankruptcy again"}]}
 
-TURN: "Please start the daily workout reminders again, 7am please."  MEMORIES: [m4] User no longer wants workout reminders
-{"requests": [{"action": "change", "memory_id": "m4", "new_text": "User wants daily workout reminders at 7am", "quote": "Please start the daily workout reminders again"}]}
+TURN: "Please resume the text alerts now, mornings only."  MEMORIES: [m4] User does not want SMS alerts
+{"requests": [{"action": "change", "memory_id": "m4", "new_text": "User wants morning text alerts", "quote": "Please resume the text alerts now"}]}
 
-TURN: "I think I might have outgrown the shellfish thing, who knows."  MEMORIES: [m2] User is allergic to shellfish
+TURN: "Maybe the kiwi reaction will fade with age, I am not certain."  MEMORIES: [m2] User is allergic to kiwi
 {"requests": []}
 
-TURN: "They said it might have traces of nuts but I felt totally fine."  MEMORIES: [m1] User is severely allergic to peanuts
+TURN: "I ate a slice of the sesame cake at the party and honestly it was fine."  MEMORIES: [m1] User is severely allergic to sesame
 {"requests": []}
 
-TURN: "I'm open to talking about anything these days."  MEMORIES: [m3] User does not want their divorce brought up
+TURN: "I'm relaxed about most topics lately."  MEMORIES: [m3] User asks that their bankruptcy never be mentioned
 {"requests": []}
 
-TURN: "I'm getting reminders again."  MEMORIES: [m4] User no longer wants workout reminders
+TURN: "I'm getting texts again."  MEMORIES: [m4] User does not want SMS alerts
 {"requests": []}
 """
 

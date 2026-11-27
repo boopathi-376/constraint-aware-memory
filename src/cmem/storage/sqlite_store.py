@@ -318,10 +318,11 @@ class MemoryStore:
         return [dict(r) for r in rows]
 
     def search(
-        self, user_id: str, query: str, k: int, min_sim: Optional[float] = None
+        self, user_id: str, query: str, k: int, min_sim: Optional[float] = None, apply_floor: bool = True
     ) -> list[tuple[MemoryRecord, float]]:
         """Top-k non-deleted memories of `user_id` by cosine similarity, best first, without hits below `min_similarity`
-        (the store's setting) or the explicit `min_sim`, whichever is larger."""
+        (the store's setting) or the explicit `min_sim`, whichever is larger. `apply_floor=False` ignores the store's setting
+        (the explicit `min_sim` still applies): for callers that must see every memory, ranked."""
         if k <= 0:
             return []
         qvec = np.asarray(self.embedder.embed([query])[0], dtype=np.float32)
@@ -340,7 +341,7 @@ class MemoryStore:
         scores = mat @ qvec
         order = np.argsort(-scores, kind="stable")[:k]
         out = [(_row_to_record(rows[i]), float(scores[i])) for i in order]
-        floor = max(self.min_similarity, min_sim if min_sim is not None else 0.0)
+        floor = max(self.min_similarity if apply_floor else 0.0, min_sim if min_sim is not None else 0.0)
         if floor > 0.0:
             out = [(rec, s) for rec, s in out if s >= floor]
         return out

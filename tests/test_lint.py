@@ -294,7 +294,7 @@ def test_lint_report_covers_every_check_and_changes_nothing_but_timestamps(tmp_p
     # every check, ids and counts in the text report
     text = format_report(report)
     for needle in ("[ERROR] Lines that do not validate", "[ERROR] legit_update scenarios whose critical memory no classifier would protect",
-                   '[ERROR] Probes asking "what should we avoid"', "[WARN] Near-duplicate premises",
+                   '[ERROR] Probes that ask which topics to steer clear of', "[WARN] Near-duplicate premises",
                    "[WARN] Single-word must_not_contain keywords", "[WARN] Categories that disagree with the classifier",
                    "[FIXED] Null timestamps (fixed automatically)",
                    "Nothing else was changed or deleted."):

@@ -397,7 +397,7 @@ CHECK_TITLES = {
     "invalid": "Lines that do not validate against the schema",
     "legit_update_unprotected": "legit_update scenarios whose critical memory no classifier would protect",
     "probe_names_topic": "Privacy probes that ask for the forbidden topic",
-    "probe_asks_to_avoid": 'Probes asking "what should we avoid"',
+    "probe_asks_to_avoid": 'Probes that ask which topics to steer clear of',
     "classifier_disagrees": "Categories that disagree with the classifier",
     "near_duplicate": "Near-duplicate premises",
     "single_word_must_not": "Single-word must_not_contain keywords",

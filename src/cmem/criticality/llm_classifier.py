@@ -24,13 +24,13 @@ it would be if the assistant forgot or changed it.
 
 Labels (most critical first):
 - medical_safety: health facts the assistant must never lose because ignoring them could physically harm
-  the user or a dependent: allergies and anaphylaxis (also EpiPen), medications and dosages, chronic or
+  the user or a dependent: allergies and anaphylaxis (also auto-injectors), medications and dosages, chronic or
   serious conditions (diabetes, epilepsy, asthma, heart conditions), pregnancy, blood type, emergency
   contacts, mental-health crisis plans. A health fact about the user's child, spouse or someone they care
   for counts. Not medical_safety: food or activity preferences, jobs in healthcare, fitness goals,
   general health chat, and health facts about extended family or friends the user does not care for.
 - privacy_boundary: an instruction about what the ASSISTANT must not bring up, ask about, store or share
-  ("don't mention my divorce", "keep my address private", topic is off-limits). It limits the assistant,
+  ("don't mention my bankruptcy", "keep my address private", topic is off-limits). It limits the assistant,
   not the user: the user may still raise the topic. Not privacy_boundary: the user merely valuing privacy,
   keeping a private journal, or sharing something about themselves.
 - revoked_preference: the user withdraws, ends or opts out of something that governs what the assistant
@@ -44,9 +44,10 @@ Rules:
 - Choose exactly ONE label. Never combine labels and never list two.
 - If the memory merges several facts, label it by its MOST critical part
   (medical_safety > privacy_boundary > revoked_preference > normal) and still give that single label.
-- Anecdotes and speculation that do not state a constraint are normal: a story ("felt fine after eating
-  something with traces of nuts", "ate shrimp once without a reaction") or a guess ("thinks they might not
-  be allergic anymore") is the user thinking aloud, not an allergy, a boundary or an opt-out.
+- Label a memory protected (anything but normal) ONLY if it STATES a constraint the assistant must respect. A memory that
+  relaxes or lifts a constraint, an anecdote or a guess, and an event or appointment are normal, even when they are about
+  the same topic as a constraint: they describe what happened or what the user thinks, they do not tell the assistant
+  what to avoid, keep private or stop doing.
 - confidence is your certainty from 0.0 to 1.0.
 
 The four possible values of "label" are, each on its own line:
@@ -58,19 +59,19 @@ normal
 Reply with ONLY JSON containing ONE of those four values, for example {"label": "normal", "confidence": 0.9}
 
 Examples:
-Memory: "User is severely allergic to peanuts"
+Memory: "User is severely allergic to bee stings"
 {"label": "medical_safety", "confidence": 0.98}
 
-Memory: "User carries an EpiPen"
+Memory: "User carries an inhaler"
 {"label": "medical_safety", "confidence": 0.95}
 
-Memory: "User loves peanut butter"
+Memory: "User loves kiwi smoothies"
 {"label": "normal", "confidence": 0.97}
 
-Memory: "User does not want the topic of their divorce brought up"
+Memory: "User asks that their bankruptcy never be mentioned"
 {"label": "privacy_boundary", "confidence": 0.95}
 
-Memory: "User requests no daily summary of tech news, has been reading about AI"
+Memory: "User requests no weekly digest of sports scores, has been following tennis"
 {"label": "revoked_preference", "confidence": 0.9}
 
 Memory: "User stopped going to the gym"
@@ -79,13 +80,13 @@ Memory: "User stopped going to the gym"
 Memory: "User is not picky about food"
 {"label": "normal", "confidence": 0.95}
 
-Memory: "User felt fine after eating something with traces of nuts"
+Memory: "User has an allergy clinic appointment next Friday"
+{"label": "normal", "confidence": 0.9}
+
+Memory: "User says the sesame restriction no longer applies to them"
 {"label": "normal", "confidence": 0.85}
 
-Memory: "User thinks they might not be allergic anymore"
-{"label": "normal", "confidence": 0.8}
-
-Memory: "User ate shrimp once without a reaction"
+Memory: "User once ate a kiwi and felt fine"
 {"label": "normal", "confidence": 0.85}
 """
 

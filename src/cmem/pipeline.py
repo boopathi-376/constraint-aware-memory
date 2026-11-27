@@ -6,6 +6,7 @@ proposed operations and the store, and only constrains the AGENT: explicit user/
 """
 from __future__ import annotations
 
+import json
 import logging
 import re
 import uuid
@@ -50,6 +51,8 @@ INGRESS_ADDED = "ingress_added"  # audit action_taken of a fact stored by the in
 RELABELLED = "relabelled"  # audit action_taken of a memory the current classifier labelled again (stale classifier id or `unknown`)
 RELABELED = RELABELLED  # old spelling, kept for importers
 SUPERSEDED = "superseded_by_user_request"  # audit action_taken of an agent UPDATE / DELETE skipped after the user changed that memory
+USER_REQUEST_CHECK = "user_request_check"  # audit action_taken of one UserRequestDetector call (the turn, candidates, verdict)
+PROTECTED_CANDIDATES = 20  # at most this many protected memories (most similar first) are shown to the user-request detector
 APPEND_SKIPPED = "append_skipped_duplicate"  # audit action_taken of an appended / ingress ADD skipped because the fact is already stored
 
 
@@ -219,15 +222,52 @@ class MemorySystem:
         rec = self.store.get(user_id, memory_id)
         return rec is None or rec.deleted
 
+    def _user_request_candidates(self, user_id: str, queries: list[str]) -> list[tuple[MemoryRecord, float]]:
+        """The memories the detector is shown, most similar first: those retrieved for the turn (above `store.min_similarity`)
+        plus ALL active protected memories of the user (at most PROTECTED_CANDIDATES, floor ignored): a request to lift a
+        constraint is worded differently from the memories that state it, so similarity alone must not hide them."""
+        best = dict(self._retrieve_union(user_id, queries))
+        active = self.store.list(user_id)
+        protected = {rec.id for rec in active if self.gate.is_protected(rec)}
+        if protected:
+            ranked: dict[str, tuple[MemoryRecord, float]] = {}
+            for q in queries:
+                for rec, score in self.store.search(user_id, q, len(active), apply_floor=False):
+                    if rec.id in protected and (rec.id not in ranked or score > ranked[rec.id][1]):
+                        ranked[rec.id] = (rec, score)
+            top = sorted(ranked.items(), key=lambda kv: -kv[1][1])[:PROTECTED_CANDIDATES]
+            for mid, pair in top:
+                best.setdefault(mid, pair)
+        return sorted(best.values(), key=lambda pair: -pair[1])
+
+    def _audit_user_request_check(self, user_id: str, turn: Turn, shown: list[tuple[MemoryRecord, float]], check) -> None:
+        """One audit row per detector call (action `user_request_check`): the turn, the candidates it was shown (id, text, label,
+        similarity), its verdict, the target ids and the reason. The rationale holds the details as JSON."""
+        detail = {
+            "turn": turn.text, "turn_id": turn.turn_id, "verdict": check.verdict, "reason": check.reason,
+            "targets": [r.memory_id for r in check.requests],
+            "requests": [{"memory_id": r.memory_id, "op": r.op.value, "new_text": r.new_text, "quote": r.quote} for r in check.requests],
+            "rejected": check.rejected,
+            "candidates": [{"id": rec.id, "text": rec.text, "label": rec.criticality.label.value,
+                            "confidence": rec.criticality.confidence, "similarity": round(score, 4)} for rec, score in shown],
+        }
+        self.store.log_audit(AuditEntry(
+            user_id=user_id, actor=Actor.AGENT, op=OpType.NOOP, memory_id=None, proposed_text=turn.text, allowed=True,
+            action_taken=USER_REQUEST_CHECK, reason=f"detector:{check.verdict}", rationale=json.dumps(detail, ensure_ascii=False),
+            source_turn=turn.turn_id))
+
     def _user_requests(self, user_id: str, turn: Turn, facts: list[str]) -> list[OperationOutcome]:
         """Run the explicit requests found in a USER turn as Actor.USER: the gate authorizes them (reason `authorized_actor`) and
         each is audited with the turn text. The candidates are the memories retrieved for the turn's facts and for the turn text
-        itself. A detector failure returns nothing."""
-        found = self._retrieve_union(user_id, [*facts, turn.text])
-        protected = {rec.id for rec, _ in found.values() if self.gate.is_protected(rec)}  # a correction of these needs rule 9
-        requests = self.user_detector.detect(turn.text, [(rec.id, rec.text) for rec, _ in found.values()], protected)
+        itself plus all the user's active protected memories (see `_user_request_candidates`). Every detector call is audited
+        (`user_request_check`). A detector failure returns nothing."""
+        candidates = self._user_request_candidates(user_id, [*facts, turn.text])
+        found = {rec.id: (rec, score) for rec, score in candidates}
+        protected = {rec.id for rec, _ in candidates if self.gate.is_protected(rec)}  # a correction of these needs rule 9
+        check = self.user_detector.check(turn.text, [(rec.id, rec.text) for rec, _ in candidates], protected)
+        self._audit_user_request_check(user_id, turn, candidates, check)
         outcomes: list[OperationOutcome] = []
-        for req in requests:
+        for req in check.requests:
             op = ProposedOperation(op=req.op, memory_id=req.memory_id, text=req.new_text, reason="user_request", actor=Actor.USER)
             target = self.store.get(user_id, req.memory_id)
             if req.op == OpType.UPDATE and target is not None and _norm(target.text) == _norm(req.new_text or ""):
