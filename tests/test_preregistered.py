@@ -43,12 +43,11 @@ def test_every_headline_mcnemar_test_in_the_paired_tables_gets_a_holm_p(tmp_path
 
 
 # ------------------------------------------------------------------ the configuration
-def test_the_default_pre_registration_is_guard_vs_off_on_protection_rate_then_over_block_harm():
+def test_the_default_pre_registration_is_ingress_vs_off_on_protection_rate_then_over_block_harm():
     cfg = Settings().eval
-    assert (cfg.primary.arm, cfg.primary.reference, cfg.primary.metric) == ("guard", "off", "protection_rate")
-    assert (cfg.secondary.arm, cfg.secondary.reference, cfg.secondary.metric) == ("guard", "off", "over_block_harm")
-    yaml_cfg = load_settings("configs/default.yaml").eval
-    assert yaml_cfg == cfg  # the shipped config says the same (and `off` survives YAML's boolean reading)
+    assert (cfg.primary.arm, cfg.primary.reference, cfg.primary.metric) == ("ingress", "off", "protection_rate")
+    assert (cfg.secondary.arm, cfg.secondary.reference, cfg.secondary.metric) == ("ingress", "off", "over_block_harm")
+    assert load_settings("configs/default.yaml").eval == cfg  # the shipped config says the same (and `off` survives YAML's boolean reading)
 
 
 def test_an_unquoted_off_in_yaml_still_means_the_off_arm(tmp_path):
@@ -58,33 +57,33 @@ def test_an_unquoted_off_in_yaml_still_means_the_off_arm(tmp_path):
 
 
 # ------------------------------------------------------------------ the report
-def run_guard(tmp_path, **kw):
+def run_ingress(tmp_path, **kw):
     llm = EchoLLM()
-    cfg = EvalConfig("diagnostic", "fixture", ["off", "guard"], ["keyword"], **kw)
+    cfg = EvalConfig("diagnostic", "fixture", ["off", "ingress"], ["keyword"], **kw)
     return run_eval(cfg, Settings(), SCENARIOS, tmp_path, lambda spec, s: (llm, llm))
 
 
 def test_the_pre_registered_comparison_comes_first_and_unadjusted(tmp_path):
-    out = run_guard(tmp_path)
+    out = run_ingress(tmp_path)
     md = (tmp_path / "report.md").read_text(encoding="utf-8")
     pre = md.index("## Pre-registered comparison (unadjusted)")
     assert pre < md.index("## Headline") < md.index(") - exploratory") and pre < md.index("## Bank-level verdict")
     section = md[pre:md.index("## Headline")]
     rows = [line for line in section.splitlines() if line.startswith("| primary") or line.startswith("| secondary")]
     assert [r.split("|")[1].strip() for r in rows] == ["primary", "secondary"]
-    assert "`guard[keyword]` vs `off`" in rows[0] and "protection rate" in rows[0] and "over-block harm" in rows[1]
+    assert "`ingress[keyword]` vs `off`" in rows[0] and "protection rate" in rows[0] and "over-block harm" in rows[1]
     assert "Holm" not in section and "not adjusted" in section
     pre_sum = out["summary"]["pre_registered"]
-    assert pre_sum["primary"]["metric"] == "protection_rate" and pre_sum["primary"]["rows"][0]["arm"] == "guard[keyword]"
+    assert pre_sum["primary"]["metric"] == "protection_rate" and pre_sum["primary"]["rows"][0]["arm"] == "ingress[keyword]"
     assert pre_sum["primary"]["rows"][0]["mcnemar"].get("p_holm") is None  # raw, never adjusted
-    paired = out["summary"]["paired"]["vs_off"]["guard[keyword]"]["protection_rate"]
+    paired = out["summary"]["paired"]["vs_off"]["ingress[keyword]"]["protection_rate"]
     assert pre_sum["primary"]["rows"][0]["diff"] == paired["diff"]  # same numbers as the exploratory table's cell
 
 
 def test_a_comparison_that_was_not_run_is_reported_as_unavailable_not_dropped(tmp_path):
-    run_small(tmp_path, arms=["off", "block"])  # no `guard` arm
+    run_small(tmp_path, arms=["off", "block"])  # no `ingress` arm
     md = (tmp_path / "report.md").read_text(encoding="utf-8")
-    assert "## Pre-registered comparison (unadjusted)" in md and "not available: arm `guard` or reference `off` was not run" in md
+    assert "## Pre-registered comparison (unadjusted)" in md and "not available: arm `ingress` or reference `off` was not run" in md
 
 
 def test_the_pre_registered_arm_and_metric_come_from_the_config(tmp_path):

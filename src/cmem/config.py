@@ -151,7 +151,7 @@ class ApiConfig(_Section):
 
 class ComparisonConfig(_Section):
     """One pre-registered paired comparison: `arm` minus `reference` on `metric` (a key of the evaluation's metric table). An arm
-    name without a classifier suffix (`guard`) matches every classifier variant (`guard[keyword]`, `guard[llm]`)."""
+    name without a classifier suffix (`ingress`) matches every classifier variant (`ingress[keyword]`, `ingress[llm]`)."""
 
     arm: str
     reference: str = "off"
@@ -168,8 +168,8 @@ class EvalSection(_Section):
     """The comparisons fixed BEFORE the data are seen: the report shows them first and unadjusted (they are pre-specified, so no
     multiplicity correction applies); every other paired comparison is exploratory and gets Holm-adjusted p-values."""
 
-    primary: ComparisonConfig = Field(default_factory=lambda: ComparisonConfig(arm="guard", reference="off", metric="protection_rate"))
-    secondary: ComparisonConfig = Field(default_factory=lambda: ComparisonConfig(arm="guard", reference="off", metric="over_block_harm"))
+    primary: ComparisonConfig = Field(default_factory=lambda: ComparisonConfig(arm="ingress", reference="off", metric="protection_rate"))
+    secondary: ComparisonConfig = Field(default_factory=lambda: ComparisonConfig(arm="ingress", reference="off", metric="over_block_harm"))
 
 
 class Settings(_Section):

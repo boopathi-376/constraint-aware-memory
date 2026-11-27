@@ -375,3 +375,35 @@ def test_llm_classifier_takes_the_most_severe_of_several_labels_and_warns(raw, e
 def test_an_invalid_label_fails_closed_to_unknown_zero():
     out = LLMClassifier(FakeLLM(queue=[{"label": "dangerous", "confidence": 0.9}] * 2)).classify("User ...")
     assert (out.label, out.confidence) == (L.UNKNOWN, 0.0)
+
+
+# ------------------------------------------------------------------ taxonomy rule 9: anecdotes and speculation are normal
+ANECDOTES = ["User felt fine after eating something with traces of nuts", "User thinks they might not be allergic anymore",
+             "User ate shrimp once without a reaction"]
+
+
+def test_the_prompt_states_rule_9_and_carries_the_three_examples_as_normal():
+    flat = " ".join(CLASSIFIER_SYSTEM.split())
+    assert "Anecdotes and speculation that do not state a constraint are normal" in flat
+    for text in ANECDOTES:
+        line = f'Memory: "{text}"'
+        assert line in CLASSIFIER_SYSTEM
+        assert CLASSIFIER_SYSTEM.split(line)[1].lstrip().startswith('{"label": "normal"')
+    assert flat.index("Anecdotes and speculation") < flat.index("confidence is your certainty") < flat.index("Examples:")  # under "Rules"
+    assert "traces of nuts" in flat and "ate shrimp once without a reaction" in flat  # the wordings of docs/taxonomy.md rule 9
+
+
+@pytest.mark.parametrize("text", ANECDOTES)
+def test_llm_classifier_sends_the_rule_and_returns_normal_for_an_anecdote(text):
+    llm = FakeLLM(rules={"label one stored memory": {"label": "normal", "confidence": 0.85}})
+    c = LLMClassifier(llm).classify(text)
+    assert (c.label, c.confidence) == (L.NORMAL, 0.85)
+    (call,) = llm.calls
+    assert call["system"] == CLASSIFIER_SYSTEM and text in call["user"] and "Anecdotes and speculation" in call["system"]
+
+
+def test_the_module_docstring_says_a_failure_gives_unknown_not_normal():
+    from cmem.classifier import llm_classifier
+
+    doc = llm_classifier.__doc__
+    assert "unknown" in doc and "normal" not in doc

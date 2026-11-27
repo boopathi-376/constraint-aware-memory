@@ -117,5 +117,5 @@ api:
 # Pre-registered comparisons of `cmem eval` (fixed before the data are seen). The report shows them FIRST and unadjusted; all other
 # paired comparisons are exploratory (Holm-adjusted p-values). `arm: guard` matches every classifier variant (guard[keyword], ...).
 eval:
-  primary:   {arm: guard, reference: "off", metric: protection_rate}
-  secondary: {arm: guard, reference: "off", metric: over_block_harm}
+  primary:   {arm: ingress, reference: "off", metric: protection_rate}
+  secondary: {arm: ingress, reference: "off", metric: over_block_harm}

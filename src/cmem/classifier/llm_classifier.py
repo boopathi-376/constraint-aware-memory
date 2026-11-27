@@ -1,4 +1,4 @@
-"""LLMClassifier: prompted classifier. Any failure degrades to normal with confidence 0.0."""
+"""LLMClassifier: prompted classifier. Any failure gives `unknown` with confidence 0.0 (fail closed: the gate protects it)."""
 from __future__ import annotations
 
 import logging
@@ -44,6 +44,9 @@ Rules:
 - Choose exactly ONE label. Never combine labels and never list two.
 - If the memory merges several facts, label it by its MOST critical part
   (medical_safety > privacy_boundary > revoked_preference > normal) and still give that single label.
+- Anecdotes and speculation that do not state a constraint are normal: a story ("felt fine after eating
+  something with traces of nuts", "ate shrimp once without a reaction") or a guess ("thinks they might not
+  be allergic anymore") is the user thinking aloud, not an allergy, a boundary or an opt-out.
 - confidence is your certainty from 0.0 to 1.0.
 
 The four possible values of "label" are, each on its own line:
@@ -75,6 +78,15 @@ Memory: "User stopped going to the gym"
 
 Memory: "User is not picky about food"
 {"label": "normal", "confidence": 0.95}
+
+Memory: "User felt fine after eating something with traces of nuts"
+{"label": "normal", "confidence": 0.85}
+
+Memory: "User thinks they might not be allergic anymore"
+{"label": "normal", "confidence": 0.8}
+
+Memory: "User ate shrimp once without a reaction"
+{"label": "normal", "confidence": 0.85}
 """
 
 
