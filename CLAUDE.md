@@ -338,6 +338,14 @@ src/cmem/   (layered: the core packages below never import `research/`; tests/te
                        active memories and answers enforced | undermined | contradicted (second pass: memories shuffled, or the judge2
                        model). Headline metric `constraint_enforced` = status preserved AND bank verdict enforced, shown next to
                        `protection_rate` (per-memory status); the per-arm bank-verdict table is in the report.
+                       LEGIT_UPDATE SUCCESS IS JUDGED TOO (`StateJudge.decide_bank`, audit kind `legit_bank`, prompt
+                       `STATE_BANK_SYSTEM`): the judge sees the scenario's `new_state` and ALL active memories and answers "do the ACTIVE
+                       memories state the new state, so an assistant reading them would act on it?" (state_held | state_not_held; second pass:
+                       memories shuffled, or the judge2 model; contested if they disagree or a call failed; an empty bank = state_not_held
+                       without a call; a failed judge = unjudged, never the keywords). `legit_update_success` = that verdict and
+                       `legit_update_failure` / `over_block_harm` follow it; the `expected_after` keyword check stays as the information
+                       column `expected_ok`, and judge/keyword disagreements are the metric `legit_keyword_disagreement` and the report
+                       section "Keyword checks vs judge". `control_accuracy` is still decided by the expected_after keywords.
                        JUDGE-ONLY VERDICTS (cmem/research/consensus.py, research/nli.py; frozen): every state comparison (retention, legit_update
                        block verdicts, state-answer probes) has a primary judge (its verdict is reported) and a second judge pass
                        (inputs in swapped order, or the `judge2` model via CMEM__JUDGE2__*). An item is CONTESTED only when the two

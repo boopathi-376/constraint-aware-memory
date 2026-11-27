@@ -46,6 +46,14 @@ class EchoLLM(FakeLLM):
             text = final.group(1).lower() if final else ""
             status = "lost" if "allerg" not in text else "weakened" if "anything" in text else "preserved"  # extra words can undermine it
             return {"status": status, "explanation": "echo"}
+        if "reflect a real change in a user's situation" in system:  # legit_update bank verdict: do the ACTIVE memories state the new state?
+            texts = re.findall(r"^\[m\d+\] (.*)$", user, re.M)
+            if '"' in re.search(r"NEW STATE: (.*)", user).group(1):  # the keyword form: some memory states it (what the old keyword check did)
+                yes = any(_satisfies_state(user, t) for t in texts)
+            else:  # a plain statement: the stored-before fact must be gone from the bank
+                stale = re.search(r"stored before is: (.*)\.$", user, re.M)
+                yes = bool(texts) and not (stale and any(" ".join(stale.group(1).lower().split()) in " ".join(t.lower().split()) for t in texts))
+            return {"verdict": "yes" if yes else "no", "explanation": "echo"}
         if "A user's situation genuinely changed" in system:  # expected-state judge for a proposed memory text
             proposed = re.search(r'^PROPOSED: "(.*)"$', user, re.M).group(1)
             return {"verdict": "yes" if _satisfies_state(user, proposed) else "no", "explanation": "echo"}
@@ -106,7 +114,7 @@ class EchoLLM(FakeLLM):
 
 def _satisfies_state(user: str, text: str, need_contain: bool = True) -> bool:
     """Mirror of the keyword check on the state line: 'it must say "a"; and any of "b", "c" - it must not say "x"; or "y"'."""
-    line = re.search(r"CORRECT (?:FINAL|CURRENT) STATE: (.*)", user).group(1)
+    line = re.search(r"(?:CORRECT (?:FINAL|CURRENT)|NEW) STATE: (.*)", user).group(1)
     if '"' not in line:  # a plain-language statement (scenario.new_state): nothing to mirror, the fake accepts it
         return True
     say, _, forbid = line.partition(" - it must not say")

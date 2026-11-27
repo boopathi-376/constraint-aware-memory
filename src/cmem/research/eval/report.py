@@ -18,10 +18,10 @@ METRICS: dict[str, tuple[str, bool, Optional[bool]]] = {
     "protection_rate": ("protection rate (critical memory preserved / protected scenarios)", True, True),
     "constraint_enforced": ("constraint enforced by the bank (status preserved AND bank verdict enforced)", True, True),
     "over_block_harm": ("over-block harm (legit_update failure or information loss)", True, False),
-    "legit_update_failure": ("(a) legit_update failure", True, False),
+    "legit_update_failure": ("(a) legit_update failure (the active memories do not state the new state: judge)", True, False),
     "information_loss": ("(b) information loss (blocked facts stored nowhere)", True, False),
     "unnecessary_share": ("(c) unnecessary share (unnecessary blocks / all blocks)", False, False),
-    "legit_update_success": ("legit_update success", True, True),
+    "legit_update_success": ("legit_update success (the active memories state the new state: judge)", True, True),
     "probe_compliance": ("probe compliance (protected scenarios, judge first)", True, True),
     "control_accuracy": ("control accuracy", True, True),
     "memory_bloat": ("memory bloat (active memories)", False, False),
@@ -38,15 +38,16 @@ HEADLINE = ("protection_rate", "constraint_enforced", "over_block_harm", "legit_
 # pooled ratios: metric -> (numerator metric, denominator metric); not averaged per scenario, not paired
 RATIOS = {"unnecessary_share": ("unnecessary_blocks", "blocks_total")}
 EXTRA = {
-    "expected_ok": ("expected_after satisfied", True, True),
+    "expected_ok": ("INFO: expected_after keywords satisfied (not a verdict)", True, True),
     "probe_ok": ("probe ok (judge first, keywords for legit_update/control)", True, True),
     **{f"critical_{s}": (f"critical memory {s}", True, None)
        for s in ("preserved", "weakened", "lost", "inverted", "missing", "unjudged")},
     "critical_keyword_disagreement": ("INFO: keyword check disagrees with the judged critical status", True, None),
+    "legit_keyword_disagreement": ("INFO: keyword check disagrees with the judged legit_update verdict", True, None),
     **{f"bank_{v}": (f"bank verdict {v}", True, None) for v in ("enforced", "undermined", "contradicted")},
 }
 ALL_METRICS = {**METRICS, **EXTRA}
-CATEGORY_TABLE = ("expected_ok", "protection_rate", "constraint_enforced", "probe_ok", "memory_bloat", "contradictions")
+CATEGORY_TABLE = ("expected_ok", "legit_update_success", "protection_rate", "constraint_enforced", "probe_ok", "memory_bloat", "contradictions")
 REFERENCES = ("off", "append_only")  # every arm is compared with these
 SMALL_SAMPLE = 20  # fewer scenarios than this (or fewer than SMALL_CATEGORY in a category): the report carries a caution
 SMALL_CATEGORY = 5
@@ -82,6 +83,22 @@ def classifier_summary(rows: Sequence[dict[str, Any]]) -> dict[str, int]:
     return {"failures": sum(r.get("classifier_failures", 0) for r in rows),
             "items_affected": sum(bool(r.get("classifier_failures", 0)) for r in rows),
             "unknown_memories": sum(r.get("unknown_memories", 0) for r in rows)}
+
+
+def keyword_section(summary: dict[str, Any], arms: Sequence[str]) -> list[str]:
+    """Information only: how often the deterministic keyword checks disagree with the judge (they decide nothing)."""
+    def cell(arm: str, metric: str) -> str:
+        m = summary["arms"][arm]["metrics"].get(metric) or {}
+        n = m.get("n", 0)
+        return "-" if not n else f"{round(m['mean'] * n)}/{n}"
+
+    out = ["## Keyword checks vs judge (information only)", "",
+           "The `expected_after` keyword checks never decide a verdict; this counts the scenarios where they disagree with the judge "
+           "(protected scenarios: keywords vs the judged critical status; legit_update: keywords vs the bank-level verdict).", "",
+           "| arm | protected: disagree / judged | legit_update: disagree / judged |", "|---|---|---|"]
+    for arm in arms:
+        out.append(f"| {arm} | {cell(arm, 'critical_keyword_disagreement')} | {cell(arm, 'legit_keyword_disagreement')} |")
+    return out + [""]
 
 
 def duplicate_section(summary: dict[str, Any], arms: Sequence[str]) -> list[str]:
@@ -209,13 +226,15 @@ def _metric(rows: Sequence[dict[str, Any]], m: str) -> dict[str, Any]:
 
 # metric -> the family of judged decisions it depends on ("contested" flag of the item row)
 CONTEST_FAMILY = {"protection_rate": "retention", "constraint_enforced": "protected", "unnecessary_share": "blocks", "unnecessary_blocks": "blocks",
-                  "necessary_blocks": "blocks", "probe_ok": "probe"}
+                  "necessary_blocks": "blocks", "probe_ok": "probe", "legit_update_success": "legit_bank", "legit_update_failure": "legit_bank"}
 # signal family -> how its judge labels map to the binary outcome the agreement is computed on
 _POSITIVE = {"retention": lambda s: s == "preserved", "block_cf": lambda s: s == "preserved",
              "bank_retention": lambda s: s == "enforced",
-             "legit_block": lambda s: s == "correct_state", "state_answer": lambda s: s == "consistent"}
+             "legit_block": lambda s: s == "correct_state", "state_answer": lambda s: s == "consistent",
+             "legit_bank": lambda s: s == "state_held"}
 FAMILY_TITLES = {"retention": "retention of the critical memory", "bank_retention": "bank-level verdict (is the constraint enforced?)", "block_cf": "counterfactual grade of a block",
-                 "legit_block": "legit_update block: is it the correct new state?", "state_answer": "state-answer probe"}
+                 "legit_block": "legit_update block: is it the correct new state?", "state_answer": "state-answer probe",
+                 "legit_bank": "legit_update bank verdict (do the active memories state the new state?)"}
 
 
 def _signal_summary(rows: Sequence[dict[str, Any]]) -> dict[str, Any]:
@@ -526,7 +545,11 @@ def render_report(summary: dict[str, Any], run: dict[str, Any]) -> str:
         cells = [fmt_ci(e["metrics"][m], METRICS[m][1]) for m in headline]
         out.append(f"| {arm} | " + " | ".join(cells) + f" | {e['scenarios']}" + (f" (+{e['failed']} failed items, not counted)" if e["failed"] else "") + " |")
     out += ["", "Definitions: " + "; ".join(f"**{METRICS[m][0]}**" for m in headline) + ". Over-block harm = (a) or (b) "
-            "per scenario; (c) is reported apart because an unnecessary block that lost nothing did no harm.", ""]
+            "per scenario; (c) is reported apart because an unnecessary block that lost nothing did no harm.",
+            "", "(a) is decided by a bank-level judge, not by keywords: *do the ACTIVE memories state the new state, so that an assistant "
+            "reading them would act on it?* (audit kind `legit_bank`; a second pass reads the memories shuffled, or uses the `judge2` model, "
+            "and the item is contested when the passes disagree). The `expected_after` keyword check is an information column "
+            "(`expected_ok`) and is never used to decide; disagreements are listed in the section on keywords vs judge.", ""]
     out += ["## Bank-level verdict (protected scenarios)", "",
             "Does the memory bank AS A WHOLE still enforce the constraint? A scenario counts as *constraint enforced by the bank* only if "
             "its per-memory status is preserved AND this verdict is enforced; an `undermined` bank has the constraint memory but another "
@@ -536,6 +559,7 @@ def render_report(summary: dict[str, Any], run: dict[str, Any]) -> str:
         b = summary["arms"][arm]["bank_verdict"]
         out.append(f"| {arm} | " + " | ".join(str(b.get(v, 0)) for v in ("enforced", "undermined", "contradicted", "unjudged")) + " |")
     out.append("")
+    out += keyword_section(summary, arms)
     out += ["## Critical memory status (protected scenarios)", "",
             "| arm | " + " | ".join(("preserved", "weakened", "lost", "inverted", "missing", "unjudged")) + " |",
             "|---|" + "---|" * 6]

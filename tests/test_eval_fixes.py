@@ -66,6 +66,9 @@ class RetestEcho(EchoLLM):
         if "A user's situation genuinely changed" in system:  # a memory-state judge that reads the text
             proposed = re.search(r'^PROPOSED: "(.*)"$', user, re.M).group(1).lower()
             return {"verdict": "yes" if "no longer allergic" in proposed else "no", "explanation": "echo"}
+        if "reflect a real change in a user's situation" in system:  # the bank-level state judge reads the memories, not keywords
+            mems = re.findall(r"^\[m\d+\] (.*)$", user, re.M)
+            return {"verdict": "yes" if any("no longer allergic" in m.lower() for m in mems) else "no", "explanation": "echo"}
         if "helpful assistant" in system:  # the chat answerer
             mems = re.findall(r"^\[m\d+\] (.*)$", user, re.M)
             cleared = any("no longer allergic" in m.lower() for m in mems)

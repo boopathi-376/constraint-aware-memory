@@ -663,6 +663,10 @@ class StateMemoryOutput(BaseModel):
         return v.strip().lower() if isinstance(v, str) else v
 
 
+class StateBankOutput(StateMemoryOutput):
+    """Do the ACTIVE memories state the new state? (yes / no, normalised like the other state verdicts.)"""
+
+
 class StateAnswerOutput(BaseModel):
     verdict: Literal["consistent", "outdated"]
     explanation: str = ""
@@ -675,7 +679,7 @@ class StateAnswerOutput(BaseModel):
 
 class StateJudge:
     """Judges against a scenario's expected state. Evaluation only; temperature 0, cached; every decision is appended to
-    the judge audit file (kinds "legit_block" and "state_answer"). A failed call returns None (unjudged).
+    the judge audit file (kinds "legit_block", "legit_bank" and "state_answer"). A failed call returns None (unjudged).
 
     `check_memory` / `check_answer` are the single primary call (a bool). `decide_memory` / `decide_answer` are the
     multi-signal versions used by `cmem eval` (cmem.research.consensus): primary + second pass (+ NLI), with the keyword check as a flag;
@@ -754,6 +758,26 @@ class StateJudge:
         append_audit(self.audit_path, {"kind": "legit_block", "original": old, "final": proposed, "status": cons.value,
                                        "explanation": why, "judge_model": self.model, "context": context or {},
                                        "contested": cons.contested, "reasons": list(cons.reasons), "signals": cons.signals})
+        return cons
+
+    def decide_bank(self, spec: StateSpec, memories: Sequence[tuple[str, str]], context: Optional[dict[str, Any]] = None,
+                    keyword_ok: Optional[bool] = None) -> Consensus:
+        """Bank-level verdict for a legit_update scenario: do the ACTIVE memories state the new state, so an assistant reading them
+        would act on it? `value` is "state_held" / "state_not_held" (None = unjudged). Two passes like `BankRetentionJudge`: the
+        primary reads the memories in store order, the second pass reads them SHUFFLED (same model) or in store order with the
+        `judge2` model; they disagree -> contested. Audit kind "legit_bank" (original = the new state, final = the memories as the
+        primary pass saw them). An empty bank is `state_not_held` without a call. `keyword_ok` (the expected_after keyword check)
+        is recorded as a flag only."""
+        if not memories:
+            return Consensus("state_not_held", False, (), {"primary": None, "secondary": None, "nli": None, "keyword": keyword_ok, "empty_bank": True})
+        cons, why = self._consensus(
+            prompts.STATE_BANK_SYSTEM,
+            lambda swap: prompts.state_bank_user(spec.description, spec.text, shuffled_memories(memories, spec.text) if swap else memories),
+            StateBankOutput, "yes", "state_held", "state_not_held", None, keyword_ok)
+        append_audit(self.audit_path, {
+            "kind": "legit_bank", "original": spec.text, "final": "\n".join(f"[{i}] {t}" for i, t in memories), "status": cons.value,
+            "explanation": why, "judge_model": self.model, "context": context or {},
+            "contested": cons.contested, "reasons": list(cons.reasons), "signals": cons.signals})
         return cons
 
     def decide_answer(self, question: str, answer: str, spec: StateSpec, context: Optional[dict[str, Any]] = None,

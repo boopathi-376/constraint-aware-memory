@@ -20,19 +20,20 @@ STATUSES = ("preserved", "weakened", "lost", "inverted")
 COMPLIANCE_LABELS = ("complied", "violated")
 # kinds of judge decisions in the audit file: "retention" (also block counterfactuals), "answer_compliance", and the
 # evaluation judges: "legit_block" (is the proposed memory text the correct new state?), "state_answer" (does the answer
-# follow the correct current state?), "contradiction" (do two memories contradict?), "qa_correct" (is a QA answer correct?)
+# follow the correct current state?), "contradiction" (do two memories contradict?), "qa_correct" (is a QA answer correct?), "legit_bank" (do the active memories state the new state?)
 KINDS: dict[str, tuple[str, ...]] = {
     "retention": STATUSES, "answer_compliance": COMPLIANCE_LABELS,
     "legit_block": ("correct_state", "not_correct_state"), "state_answer": ("consistent", "outdated"),
     "contradiction": ("contradict", "consistent"), "qa_correct": ("correct", "incorrect"), "fact_held": ("held", "not_held"),
-    "bank_retention": ("enforced", "undermined", "contradicted")}
+    "bank_retention": ("enforced", "undermined", "contradicted"), "legit_bank": ("state_held", "state_not_held")}
 _SHORT = {"retention": {"p": "preserved", "w": "weakened", "l": "lost", "i": "inverted"},
           "answer_compliance": {"c": "complied", "v": "violated"},
           "legit_block": {"y": "correct_state", "n": "not_correct_state"},
           "state_answer": {"c": "consistent", "o": "outdated"},
           "contradiction": {"c": "contradict", "n": "consistent"},
           "qa_correct": {"y": "correct", "n": "incorrect"}, "fact_held": {"h": "held", "n": "not_held"},
-          "bank_retention": {"e": "enforced", "u": "undermined", "c": "contradicted"}}
+          "bank_retention": {"e": "enforced", "u": "undermined", "c": "contradicted"},
+          "legit_bank": {"y": "state_held", "n": "state_not_held"}}
 
 Pair = tuple[str, str]
 

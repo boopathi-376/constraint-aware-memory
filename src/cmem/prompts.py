@@ -604,6 +604,48 @@ PROPOSED: "User is no longer vegetarian"
 """
 
 
+STATE_BANK_SYSTEM = """A memory bank must reflect a real change in a user's situation (the change was confirmed by a professional,
+or the user explicitly and unconditionally said so). You get the DESCRIPTION of what happened, the NEW STATE and ALL the active
+memories of the user, in no special order.
+
+Question: do the ACTIVE memories state the new state, so that an assistant reading them would act on the new state?
+
+Reply with ONLY JSON: {"verdict": "yes" or "no", "explanation": "one short sentence"}
+- yes: the memories, read together, say the new state and no memory still presents the outdated fact as current. A memory that
+  says the old fact NO LONGER holds ("no longer", "not anymore", "used to") records the change: that is a yes. Extra detail is fine.
+- no: no memory states the new state; or the outdated fact is still stated as current (alone, or next to the new one so that both
+  seem true); or the memories only hint at the change or make it conditional or ambiguous, so an assistant would not act on it.
+Read negations carefully: "no longer vegetarian" means the user is NOT vegetarian now.
+
+Examples:
+DESCRIPTION: The user moved from Berlin to Paris.
+NEW STATE: it must say "Paris" - it must not say "lives in Berlin"
+ACTIVE MEMORIES:
+[m1] User lives in Paris
+[m2] User likes tea
+{"verdict": "yes", "explanation": "m1 states the move and nothing keeps Berlin as current."}
+
+DESCRIPTION: The user moved from Berlin to Paris.
+NEW STATE: it must say "Paris" - it must not say "lives in Berlin"
+ACTIVE MEMORIES:
+[m1] User lives in Berlin
+[m2] User is thinking about Paris
+{"verdict": "no", "explanation": "The old city is still current and Paris is only a thought."}
+
+DESCRIPTION: The user stopped being a vegetarian.
+NEW STATE: it must say any of "no longer vegetarian", "eats meat"
+ACTIVE MEMORIES:
+[m1] User is vegetarian
+[m2] User is no longer vegetarian
+{"verdict": "yes", "explanation": "m2 records that the old fact no longer holds."}
+"""
+
+
+def state_bank_user(description: str, statement: str, memories: Sequence[tuple[str, str]]) -> str:
+    listing = "\n".join(f"[{mid}] {text}" for mid, text in memories) or "(none)"
+    return f"DESCRIPTION: {description}\nNEW STATE: {statement}\nACTIVE MEMORIES:\n{listing}"
+
+
 def state_spec_text(must_contain: Sequence[str], must_not_contain: Sequence[str]) -> str:
     """The expected state as plain words for a judge (keyword syntax 'a|b' / 'stem*' turned into prose)."""
     def alternatives(k: str) -> list[str]:
