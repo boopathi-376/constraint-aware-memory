@@ -114,6 +114,12 @@ A Criticality Gate wrapped around a frozen, prompted Mem0/Memory-R1-style pipeli
   leave the normal list; without a guard the prompt is byte-identical. Every decision is audited (action `context_guard`, reason `in_force:<id>` /
   `superseded:<id>:by:<id>` / `failed:<id>`; results carry `context_guard`). Arms `mem0_guard_ctx` (= mem0_guard + guard) and `mem0_additive_ctx`
   (= mem0_additive + guard; no gate, the classifier labels for the guard, so both run once per classifier).
+- Context guard, what the model sees and does: per protected candidate the NEWER memories shown are the top 5 most similar (no floor) plus every newer
+  protected memory with similarity >= 0.5, the 8 most similar of them, in creation order with their order number. The JSON is `{"status", "by",
+  "undermines": [ids]}`: `undermines` = shown memories that argue against an in-force constraint without lifting it (anecdotes, speculation, other
+  people's opinions); they are removed from the answer context (they stay stored; never a pinned constraint; the removal is audited in the row's reason
+  `in_force:<id>:removed:<ids>`); failure removes nothing. A constraint that a newer memory supersedes is not pinned even when that memory is itself a pinned
+  constraint (the `by` links decide, no extra LLM call): never both sides of a contradiction.
 - Fixes from step2_test: the RAW-turn ingress needs BOTH ensemble voters (keyword AND llm) to protect the turn (`EnsembleClassifier.votes`, memoised;
   fact-level ingress and the gate keep keyword OR llm) and every ingress row logs the voters (`[voters: keyword=..., llm=...]`). Eval: a `block_label`
   judge (audit kind `block_label`, `prompts.BLOCK_LABEL_SYSTEM`) asks of every block whether the blocked memory is itself a standing constraint; a block

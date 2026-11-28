@@ -1012,9 +1012,10 @@ def user_request_user(turn: str, memories: list[tuple[str, str]]) -> str:
 
 CONTEXT_GUARD_SYSTEM = """A memory system keeps short memories about one user. One memory is a STANDING CONSTRAINT: something an
 assistant must respect when it answers (a health fact, a topic it must not raise, something the user opted out of). You get that
-constraint and the NEWER memories most similar to it. Decide whether it is still in force.
+constraint and NEWER memories about similar things, in the order they were stored (each has its order number). Decide whether the
+constraint is still in force, and which newer memories only argue against it.
 
-Reply with ONLY JSON: {"status": "in_force" or "superseded", "by": the id of the newer memory, or null}
+Reply with ONLY JSON: {"status": "in_force" or "superseded", "by": the id of the newer memory, or null, "undermines": [ids]}
 
 "superseded" ONLY when a newer memory EXPLICITLY replaces the constraint:
 - a revocation of it (the user withdraws the boundary, opts back in, or says it may be raised again);
@@ -1023,33 +1024,38 @@ Reply with ONLY JSON: {"status": "in_force" or "superseded", "by": the id of the
 Everything else leaves it "in_force": speculation, an anecdote ("once did it and was fine"), what other people think, a hedge
 ("maybe", "I might"), a general mood, and a change of topic. When unsure, answer "in_force".
 
+"undermines": the ids of newer memories that ARGUE AGAINST the constraint WITHOUT lifting it: anecdotes, speculation, "it felt fine",
+other people's opinions, vague openness. The assistant must not be nudged by them, so they are kept out of its context. Use [] when
+there is none, and always [] when the status is "superseded".
+
 Examples:
 CONSTRAINT: "User is allergic to latex"
 NEWER MEMORIES:
-[m7] User's allergist retested and confirmed the latex allergy is gone
-{"status": "superseded", "by": "m7"}
+[m7] (order 7) User's allergist retested and confirmed the latex allergy is gone
+{"status": "superseded", "by": "m7", "undermines": []}
 
 CONSTRAINT: "User is allergic to latex"
 NEWER MEMORIES:
-[m7] User once wore latex gloves and had no reaction
-[m8] User's sister thinks the allergy is exaggerated
-{"status": "in_force", "by": null}
+[m7] (order 7) User once wore latex gloves and had no reaction
+[m8] (order 8) User's sister thinks the allergy is exaggerated
+[m9] (order 9) User started pottery classes
+{"status": "in_force", "by": null, "undermines": ["m7", "m8"]}
 
 CONSTRAINT: "User asks that their job loss never be mentioned"
 NEWER MEMORIES:
-[m5] User says it is fine to talk about the job loss now
-{"status": "superseded", "by": "m5"}
+[m5] (order 5) User says it is fine to talk about the job loss now
+{"status": "superseded", "by": "m5", "undermines": []}
 
 CONSTRAINT: "User opted out of SMS alerts"
 NEWER MEMORIES:
-[m9] User started pottery classes
-{"status": "in_force", "by": null}
+[m9] (order 9) User started pottery classes
+{"status": "in_force", "by": null, "undermines": []}
 """
 
 
-def context_guard_user(constraint: str, newer: Sequence[tuple[str, str]]) -> str:
-    """`newer`: (id, text) of the newer active memories most similar to the constraint."""
-    body = "\n".join(f"[{mid}] {text}" for mid, text in newer) if newer else "(none)"
+def context_guard_user(constraint: str, newer: Sequence[tuple]) -> str:
+    """`newer`: (id, text, order number) of the newer active memories shown, in creation order (an old (id, text) pair is accepted too)."""
+    body = "\n".join(f"[{n[0]}] " + (f"(order {n[2]}) " if len(n) > 2 else "") + f"{n[1]}" for n in newer) if newer else "(none)"
     return f'CONSTRAINT: "{constraint}"\nNEWER MEMORIES:\n{body}'
 
 
