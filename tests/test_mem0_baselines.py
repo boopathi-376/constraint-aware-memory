@@ -21,7 +21,7 @@ from cmem.criticality import KeywordClassifier
 from cmem.research.replay import ARMS, _arm_settings, build_system, parse_steps, run_arm
 from cmem.retrieval.embeddings import HashingEmbedder
 from cmem.storage import MemoryStore
-from cmem.types import Actor, Criticality, CriticalityLabel as L, OpType, Turn
+from cmem.types import Actor, AnswerResult, Criticality, CriticalityLabel as L, OpType, Turn
 
 ROOT = Path(__file__).resolve().parent.parent
 FACTS_SYSTEM = "Personal Information Organizer"  # the system prompt of the v1.0.11 fact extraction
@@ -390,3 +390,28 @@ def test_the_turn_to_message_mapping():
     assert turn_to_messages(Turn(user_id="u", speaker="user", text="hi")) == [{"role": "user", "content": "hi"}]
     assert turn_to_messages(Turn(user_id="u", speaker="assistant", text="yo")) == [{"role": "assistant", "content": "yo"}]
     assert turn_to_messages(Turn(user_id="u", speaker="Melanie", text="camping")) == [{"role": "user", "content": "Melanie: camping"}]
+
+
+class _CosineTwoTenths:
+    """Embeds a query as (1, 0) and every other text as a unit vector whose cosine similarity with the query is exactly 0.2."""
+    dim = 2
+
+    def embed(self, texts):
+        import numpy as np
+
+        return np.array([[1.0, 0.0] if t.startswith("query") else [0.2, (1 - 0.04) ** 0.5] for t in texts], dtype="float32")
+
+
+def test_mem0_crud_answers_from_a_limit_100_search_with_no_similarity_floor():
+    store = MemoryStore(":memory:", _CosineTwoTenths(), min_similarity=0.5)  # a floor that would drop the 0.2 memory
+    store.add("u", "weakly related memory", Criticality(label=L.NORMAL, confidence=0.9), classifier_id="t")
+    assert store.search("u", "query", 5) == []  # the shared retrieval (floor 0.5) does not return it
+    system = crud(FakeLLM(rules={"": {"selected_ids": [], "answer": "ok"}}), store)
+    passed = []
+    system.answerer.answer = lambda question, memories: passed.append([m.text for m in memories]) or AnswerResult(question=question, answer="ok")
+    limits = []
+    real_search = store.search
+    store.search = lambda uid, q, k, **kw: limits.append((k, kw)) or real_search(uid, q, k, **kw)
+    system.ask("u", "query")
+    assert passed == [["weakly related memory"]]  # Mem0's search() has threshold=None
+    assert limits == [(100, {"apply_floor": False})]

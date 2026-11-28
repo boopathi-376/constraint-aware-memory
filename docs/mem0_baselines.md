@@ -113,5 +113,8 @@ the reports say so.
   `infer=False`, the reranker, telemetry, the async variants, `get` / `get_all` / `update` / `delete` / `history` of the public API.
 * **`linked_memory_ids` and `attributed_to`** returned by the additive extraction are not stored (the v2.0.0 `add()` stores
   `attributed_to` in the payload and ignores the links; neither is used by anything we measure).
-* The Mem0 **search used by `mem0_crud`'s answers**: v1.0.11 `search()` was not reproduced; `mem0_crud` answers with our shared
-  `store.search` and `answer_top_k`, like every other arm.
+* The v1.0.11 **`search()` used by `mem0_crud`'s answers** is reproduced only in its retrieval parameters: `Memory.search` defaults to
+  `limit=100, threshold=None` (`main.py` 867-878, line range as given by the project owner, not re-checked against the tag), so
+  `Mem0Crud.ask` calls `store.search(user_id, question, 100, apply_floor=False)`: up to 100 memories, no similarity threshold, and
+  `store.min_similarity` is ignored. This differs from every other arm (`answer_top_k` with the floor) on purpose, because it is Mem0's own
+  retrieval; the answerer prompt is still ours. Omitted: Mem0's v1 reranking / filters / graph relations in `search()`.

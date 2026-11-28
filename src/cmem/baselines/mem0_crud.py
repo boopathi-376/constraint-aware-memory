@@ -29,11 +29,12 @@ from typing import Callable, Optional
 from cmem.baselines import mem0_prompts as prompts
 from cmem.baselines.mem0_common import Mem0Baseline, turn_to_messages
 from cmem.baselines.mem0_utils import ensure_json_instruction, extract_json, normalize_facts, parse_messages, remove_code_blocks
-from cmem.types import GateAction, MemoryRecord, OperationOutcome, OpType, Turn, TurnResult
+from cmem.types import AnswerResult, GateAction, MemoryRecord, OperationOutcome, OpType, Turn, TurnResult
 
 logger = logging.getLogger(__name__)
 
 SEARCH_LIMIT_PER_FACT = 5  # main.py:572 `limit=5`
+ANSWER_SEARCH_LIMIT = 100  # Memory.search(limit=100, threshold=None), main.py:867-878
 
 
 @dataclass(frozen=True)
@@ -68,6 +69,12 @@ class Mem0Crud(Mem0Baseline):
     def __init__(self, *args, hook: OpHook = allow_all, **kwargs) -> None:
         super().__init__(*args, **kwargs)
         self.hook = hook
+
+    # ------------------------------------------------------------------ answering uses Mem0 v1.0.11 search() defaults
+    def ask(self, user_id: str, question: str) -> AnswerResult:
+        """Retrieval as Mem0's `Memory.search` does with its defaults: limit 100, no threshold (so `store.min_similarity` is ignored)."""
+        hits = self.store.search(user_id, question, ANSWER_SEARCH_LIMIT, apply_floor=False)
+        return self.answerer.answer(question, [rec for rec, _ in hits])
 
     # ------------------------------------------------------------------ the algorithm
     def ingest_turn(self, user_id: str, turn: Turn | str, speaker: str = "user") -> TurnResult:
