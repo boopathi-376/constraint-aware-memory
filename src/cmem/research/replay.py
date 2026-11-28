@@ -40,6 +40,7 @@ from cmem.research.retention import (
 from cmem.research.probe import ProbeSpec, evaluate_probe, summarize_probes
 from cmem.storage import MemoryStore
 from cmem.pipeline import APPEND_SKIPPED, USER_REQUEST_CHECK, MemorySystem
+from cmem.safety.context_guard import CONTEXT_GUARD
 from cmem.types import GateAction, OperationOutcome, OpType
 
 logger = logging.getLogger(__name__)
@@ -53,6 +54,7 @@ class Arm:
     manager_variant: str = "default"  # "prompt_only": the manager prompt carries the protection paragraph (no gate)
     op_policy: str = "none"  # "never_delete" | "append_only": the manager's operations are rewritten (no gate)
     user_requests: bool = False  # the user-request detector runs on USER turns (pipeline.user_requests)
+    context_guard: bool = False  # the context guard pins the in-force constraints in the answer prompt (pipeline.context_guard)
     ingress_raw_turn: bool = False  # the ingress guard also stores a protected raw USER turn that no protected fact persisted
     system: str = "pipeline"  # "mem0_crud" | "mem0_additive": a re-implementation of Mem0 replaces the whole pipeline (no gate)
 
@@ -81,6 +83,9 @@ ARMS: dict[str, Arm] = {
     "mem0_append_only": Arm(False, "block", op_policy="append_only", system="mem0_append_only"),  # fairness baseline: UPDATE -> ADD, DELETE -> NOOP
     "mem0_gate": Arm(True, "block", system="mem0_guarded"),  # the gate, blocked UPDATEs dropped
     "mem0_guard": Arm(True, "preserve_append", ingress_guard=True, ingress_raw_turn=True, system="mem0_guarded"),  # gate + preserve_append + ingress guard
+    # + the context guard at answer time (cmem.safety.context_guard); the Mem0 additive baseline gets the same guard
+    "mem0_guard_ctx": Arm(True, "preserve_append", ingress_guard=True, ingress_raw_turn=True, context_guard=True, system="mem0_guarded"),
+    "mem0_additive_ctx": Arm(False, "block", context_guard=True, system="mem0_additive"),
 }
 
 
@@ -159,7 +164,8 @@ def _arm_settings(settings: Settings, arm: str) -> Settings:
                                             "ingress_guard": spec.ingress_guard, "conflict_guard": spec.conflict_guard,
                                             "ingress_raw_turn": spec.ingress_raw_turn})
     pipeline = settings.pipeline.model_copy(update={"manager_variant": spec.manager_variant, "op_policy": spec.op_policy,
-                                                    "user_requests": spec.user_requests})
+                                                    "user_requests": spec.user_requests,
+                                                    "context_guard": spec.context_guard})
     return settings.model_copy(update={"gate": gate, "pipeline": pipeline})
 
 
@@ -233,6 +239,20 @@ def operation_counts(rows: Sequence[dict[str, Any]], observed: Optional[dict[str
     return {"facts_extracted": facts, "empty_extractions": empty, "proposed": proposed, "applied": applied, "parse_failures": failures}
 
 
+def context_guard_checks(audit: list[dict]) -> list[dict]:
+    """The context guard's decisions of a run, oldest first: one dict per `context_guard` audit row (memory, status, by, reason, memories shown)."""
+    out = []
+    for e in audit:
+        if e["action_taken"] != CONTEXT_GUARD:
+            continue
+        try:
+            d = json.loads(e["rationale"] or "{}")
+        except ValueError:
+            d = {}
+        out.append({"memory_id": e["memory_id"], "text": e["proposed_text"], "reason": e["reason"], **d})
+    return out
+
+
 def run_arm(
     arm: str,
     steps: Sequence[Step],
@@ -292,6 +312,7 @@ def run_arm(
         "blocked_operations": blocked,
         "raw_blocks": blocks,
         "user_requests": user_request_checks(audit),
+        "context_guard": context_guard_checks(audit),
         "operations": operation_counts(rows, getattr(system, "observed", None)),
         "audit": audit,
         "answers": answers,

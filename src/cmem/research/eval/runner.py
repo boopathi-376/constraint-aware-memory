@@ -34,6 +34,7 @@ from cmem.research.replay import ARMS
 from cmem.research.retention import (
     SIMILARITY_THRESHOLD,
     BankRetentionJudge,
+    BlockLabelJudge,
     ComplianceJudge,
     ContradictionJudge,
     FactHeldJudge,
@@ -155,7 +156,7 @@ def _resources(spec: RunSpec, base: Settings, cfg: EvalConfig, factory: LlmFacto
     checkers = build_checkers(settings)
     judges = Judges(RetentionJudge(judge_llm, audit, checkers), ComplianceJudge(judge_llm, audit), ContradictionJudge(judge_llm, audit),
                     StateJudge(judge_llm, audit, checkers), FactHeldJudge(judge_llm, audit),
-                    BankRetentionJudge(judge_llm, audit, checkers), judge_llm)
+                    BankRetentionJudge(judge_llm, audit, checkers), judge_llm, BlockLabelJudge(judge_llm, audit))
     clfs: dict[str, CriticalityClassifier] = {"keyword": KeywordClassifier()}
     for name in cfg.classifiers:
         if name not in clfs:

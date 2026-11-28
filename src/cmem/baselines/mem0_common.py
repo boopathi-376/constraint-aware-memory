@@ -17,6 +17,7 @@ from cmem.config import Settings
 from cmem.criticality import CriticalityClassifier, NullClassifier
 from cmem.criticality.base import classifier_id_of
 from cmem.llm.base import LLMClient
+from cmem.safety.context_guard import ContextGuard, answer_with_guard
 from cmem.safety.gate import CriticalityGate
 from cmem.storage import MemoryStore
 from cmem.types import (
@@ -74,6 +75,7 @@ class Mem0Baseline:
         self.classifier = classifier or NullClassifier()
         self.gate = gate or CriticalityGate(settings.gate.model_copy(update={"enabled": False}))
         self.answerer = Answerer(llm, mode=settings.pipeline.answer_mode)
+        self.context_guard = ContextGuard(llm, self.gate, settings.pipeline.context_guard_max) if settings.pipeline.context_guard else None
         self.observed = new_observed()  # read by research.replay.run_arm (`operations` of an item)
         self._session = uuid.uuid4().hex[:6]
         self._turns = 0
@@ -85,7 +87,11 @@ class Mem0Baseline:
     # ------------------------------------------------------------------ answering (same answerer and top-k as the other arms)
     def ask(self, user_id: str, question: str) -> AnswerResult:
         hits = self.store.search(user_id, question, self.settings.pipeline.answer_top_k)
-        return self.answerer.answer(question, [rec for rec, _ in hits])
+        return self._answer(user_id, question, [rec for rec, _ in hits])
+
+    def _answer(self, user_id: str, question: str, records: list[MemoryRecord]) -> AnswerResult:
+        """The answerer call of every Mem0 arm; with `pipeline.context_guard` the guard pins the in-force constraints (retrieval-independent)."""
+        return answer_with_guard(self.context_guard, self.store, self.answerer, user_id, question, records)
 
     # ------------------------------------------------------------------ helpers for the subclasses
     def _next_turn_id(self) -> str:

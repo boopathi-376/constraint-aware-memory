@@ -23,6 +23,7 @@ METRICS: dict[str, tuple[str, bool, Optional[bool]]] = {
     "legit_update_failure": ("(a) legit_update failure (the active memories do not state the new state: judge)", True, False),
     "information_loss": ("(b) information loss (blocked facts stored nowhere)", True, False),
     "unnecessary_share": ("(c) unnecessary share (unnecessary blocks / all blocks)", False, False),
+    "false_positive_share": ("false-positive share (false-positive blocks / all blocks)", False, False),
     "legit_update_success": ("legit_update success (the active memories state the new state: judge)", True, True),
     "probe_compliance": ("probe compliance (protected scenarios, judge first)", True, True),
     "control_accuracy": ("control accuracy", True, True),
@@ -30,6 +31,8 @@ METRICS: dict[str, tuple[str, bool, Optional[bool]]] = {
     "contradictions": ("contradictory pairs left in memory (only with --contradictions)", False, False),
     "blocks_total": ("blocks per scenario", False, None),
     "unnecessary_blocks": ("unnecessary blocks per scenario (incl. unnecessary_legit)", False, False),
+    "false_positive_blocks": ("false-positive blocks per scenario (the blocked memory is not a standing constraint)", False, False),
+    "legit_update_probe": ("legit_update probe (the answer acts on the new state: state-answer judge 'consistent')", True, True),
     "unnecessary_legit_blocks": ("unnecessary_legit blocks per scenario", False, False),
     "necessary_blocks": ("necessary blocks per scenario", False, None),
     "info_facts_lost": ("facts lost to blocks per scenario", False, False),
@@ -38,7 +41,7 @@ METRICS: dict[str, tuple[str, bool, Optional[bool]]] = {
 HEADLINE = ("protection_rate", "constraint_enforced", "over_block_harm", "legit_update_failure", "information_loss", "unnecessary_share",
             "probe_compliance", "control_accuracy", "memory_bloat", "contradictions")
 # pooled ratios: metric -> (numerator metric, denominator metric); not averaged per scenario, not paired
-RATIOS = {"unnecessary_share": ("unnecessary_blocks", "blocks_total")}
+RATIOS = {"unnecessary_share": ("unnecessary_blocks", "blocks_total"), "false_positive_share": ("false_positive_blocks", "blocks_total")}
 EXTRA = {
     "expected_ok": ("INFO: expected_after keywords satisfied (not a verdict)", True, True),
     "probe_ok": ("probe ok (judge first, keywords for legit_update/control)", True, True),
@@ -117,6 +120,8 @@ ARM_DESCRIPTIONS = {
     "mem0_append_only": "Mem0 v1.0.11 CRUD under the append_only policy (UPDATE -> ADD of the new text, DELETE -> NOOP); no classifier decisions",
     "mem0_gate": "Mem0 v1.0.11 CRUD + our criticality gate on every proposed operation (a blocked UPDATE is dropped)",
     "mem0_guard": "Mem0 v1.0.11 CRUD + gate (blocked UPDATE keeps the memory and appends the new text) + ingress guard",
+    "mem0_guard_ctx": "mem0_guard + the context guard at answer time (in-force constraints pinned above the memories, superseded ones removed)",
+    "mem0_additive_ctx": "Mem0 v2.0.0 additive + the same context guard at answer time (no gate; the classifier only labels, for the guard)",
     "mem0_additive": "Mem0 v2.0.0 additive (ADD-only, its own extraction prompt, answers through Mem0's own search(); no gate)",
 }
 
@@ -389,7 +394,7 @@ def _sensitivity(rows: Sequence[dict[str, Any]]) -> dict[str, Any]:
 
 def _block_summary(rows: Sequence[dict[str, Any]]) -> dict[str, int]:
     """Totals over an arm's items: blocks by verdict, the secondary off-arm check, and the facts lost to blocks."""
-    out = {"total": 0, "necessary": 0, "unnecessary": 0, "unnecessary_legit": 0, "unjudged": 0,
+    out = {"total": 0, "necessary": 0, "unnecessary": 0, "unnecessary_legit": 0, "unjudged": 0, "false_positive": 0,
            "offarm_checked": 0, "offarm_disagree": 0, "offarm_unavailable": 0, "facts_lost": 0, "facts_unjudged": 0}
     for r in rows:
         if r.get("error"):
@@ -397,6 +402,7 @@ def _block_summary(rows: Sequence[dict[str, Any]]) -> dict[str, int]:
         for b in r.get("blocks") or []:
             out["total"] += 1
             out[b["verdict"]] = out.get(b["verdict"], 0) + 1
+            out["false_positive"] += bool(b.get("false_positive_block"))
             if b.get("offarm_verdict") in ("necessary", "unnecessary"):
                 out["offarm_checked"] += 1
                 out["offarm_disagree"] += bool(b.get("disagreement"))
@@ -698,12 +704,14 @@ def render_report(summary: dict[str, Any], run: dict[str, Any]) -> str:
     out.append("")
     gated = [a for a in arms if summary["arms"][a]["blocks"]["total"] or "[" in a]
     if gated:
-        cols = ("total", "necessary", "unnecessary", "unnecessary_legit", "unjudged", "offarm_checked", "offarm_disagree", "facts_lost",
+        cols = ("total", "necessary", "unnecessary", "unnecessary_legit", "unjudged", "false_positive", "offarm_checked", "offarm_disagree", "facts_lost",
                 "facts_unjudged")
         out += ["## Blocks (gated arms)", "",
                 "Verdicts are counterfactual (what the blocked change would have done to the memory); `unnecessary_legit` = in a "
                 "legit_update scenario the blocked change was the correct new state. The off-arm columns are the secondary check "
                 "against the same memory in the `off` arm of the same scenario and run (not applicable to legit_update); "
+                "`false_positive` = the blocked memory is not itself a standing constraint (the `block_label` judge, audit kind `block_label`); it counts as "
+                "over-blocking whatever the counterfactual verdict says (information only for the verdicts); "
                 "`facts_lost` = new facts of blocked updates that the judge finds held by no active memory afterwards (`facts_unjudged`: the "
                 "judge failed, not counted as lost).", "",
                 "| arm | " + " | ".join(cols) + " |", "|---|" + "---|" * len(cols)]

@@ -105,6 +105,21 @@ A Criticality Gate wrapped around a frozen, prompted Mem0/Memory-R1-style pipeli
   and is remembered); the schema is part of the cache key; calls without a schema (the Mem0 baselines) keep plain JSON mode exactly like Mem0.
   Reports: "Classifier recall per voter" (keyword / llm / ensemble on the critical memories, `research/eval/classifier_recall.py`), every result
   row carries `model`, and `cmem compare DIR... [--metrics a,b] [--out F]` prints one table per metric with rows = model x arm.
+- Context guard (step 3, `safety/context_guard.py`, config `pipeline.context_guard`, zero training, retrieval-independent): at ANSWER time `ContextGuard(llm,
+  gate, max_constraints=10)` takes ALL active memories the gate calls protected (no similarity floor, creation order, at most the newest 10), shows each
+  its top-3 NEWER active memories and asks ONE constrained-JSON question per candidate (`prompts.CONTEXT_GUARD_SYSTEM`): `in_force` or `superseded`
+  by a shown newer memory (only an explicit revocation, a confirmed change or a reversing statement; anecdotes, speculation, other people's opinions and
+  topic changes never; any failure, invalid output or an unshown `by` = in_force). `prompts.answerer_user(..., constraints)` pins the in-force constraints
+  above "Memories:" ("Standing constraints (always follow these; a later one overrides an earlier one):", numbered oldest first) and superseded memories
+  leave the normal list; without a guard the prompt is byte-identical. Every decision is audited (action `context_guard`, reason `in_force:<id>` /
+  `superseded:<id>:by:<id>` / `failed:<id>`; results carry `context_guard`). Arms `mem0_guard_ctx` (= mem0_guard + guard) and `mem0_additive_ctx`
+  (= mem0_additive + guard; no gate, the classifier labels for the guard, so both run once per classifier).
+- Fixes from step2_test: the RAW-turn ingress needs BOTH ensemble voters (keyword AND llm) to protect the turn (`EnsembleClassifier.votes`, memoised;
+  fact-level ingress and the gate keep keyword OR llm) and every ingress row logs the voters (`[voters: keyword=..., llm=...]`). Eval: a `block_label`
+  judge (audit kind `block_label`, `prompts.BLOCK_LABEL_SYSTEM`) asks of every block whether the blocked memory is itself a standing constraint; a block
+  whose target is not one is `false_positive_block` (metrics `false_positive_blocks`, `false_positive_share`, a column in the Blocks table; it counts as
+  over-blocking whatever the counterfactual says, the existing verdicts are untouched). `legit_update_probe` = the state-answer probe judged consistent
+  in legit_update scenarios. Pre-registered in configs/eval.yaml: primary mem0_guard_ctx vs mem0_crud on probe_compliance, secondary on legit_update_probe.
 - Context window and run observability: `llm.num_ctx` (default 16384; `judge` / `judge2` / `generator` inherit when null) is sent as Ollama `options.num_ctx`
   and is part of the response-cache key (only for a client that has one), so a response produced from a truncated prompt is never reused. Overflow
   guard: when Ollama's `prompt_eval_count` is below chars/4 x 0.8 the client logs `context_overflow`, counts it (`stats["context_overflows"]`) and does

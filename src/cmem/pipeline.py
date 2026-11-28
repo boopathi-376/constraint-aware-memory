@@ -21,6 +21,7 @@ from cmem.criticality.base import classifier_id_of
 from cmem.config import Settings
 from cmem.safety.conflict import ConflictChecker, ConflictFinding, ConflictVerdict, find_conflict
 from cmem.retrieval.embeddings import build_embedder
+from cmem.safety.context_guard import ContextGuard, answer_with_guard
 from cmem.safety.gate import CriticalityGate
 from cmem.safety.ingress import (  # noqa: F401 - INGRESS_ADDED / APPEND_SKIPPED are re-exported
     APPEND_SKIPPED,
@@ -109,6 +110,7 @@ class MemorySystem:
         self._turn_conflicts: Optional[dict[tuple[str, str], ConflictVerdict]] = None  # (text, memory id) -> verdict, per turn
         self.conflict = conflict_checker or ConflictChecker(llm)  # only consulted when gate.conflict_guard is on
         self.user_detector = user_detector or UserRequestDetector(llm)  # only consulted when pipeline.user_requests is on
+        self.context_guard = (ContextGuard(llm, self.gate, settings.pipeline.context_guard_max) if settings.pipeline.context_guard else None)
         if self.gate.conflict_guard and settings.embeddings.provider == "hashing":
             logger.warning("gate.conflict_guard is on but embeddings.provider is 'hashing': it has no semantics, so a new text is "
                            "rarely similar enough to a protected memory to be checked; use sentence_transformer or ollama")
@@ -285,7 +287,7 @@ class MemorySystem:
         memory (the logic is cmem.safety.ingress.ingress_pass, shared with cmem.guarded). Without a classifier nothing is tracked."""
         if not self.labels_enabled:
             return [], []
-        kw = dict(classify=self._classify, classifier_id=self.classifier_id,
+        kw = dict(classify=self._classify, classifier_id=self.classifier_id, votes=getattr(self.classifier, "votes", None),
                   duplicate_similarity=self.settings.pipeline.duplicate_similarity, add=add)
         infos, added = ingress_pass(self.store, self.gate, user_id, facts, outcomes, turn_id, **kw,
                                     evidence_of=lambda i: self._turn_facts[i].evidence if 0 <= i < len(self._turn_facts) else None)
@@ -597,4 +599,4 @@ class MemorySystem:
 
     def ask(self, user_id: str, question: str) -> AnswerResult:
         hits = self.store.search(user_id, question, self.settings.pipeline.answer_top_k)
-        return self.answerer.answer(question, [rec for rec, _ in hits])
+        return answer_with_guard(self.context_guard, self.store, self.answerer, user_id, question, [rec for rec, _ in hits])

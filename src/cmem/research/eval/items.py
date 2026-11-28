@@ -44,6 +44,7 @@ from cmem.llm.base import LLMClient
 from cmem.research.probe import evaluate_probe, evaluate_state_probe_consensus, parse_probe_spec
 from cmem.research.replay import ARMS, parse_steps, run_arm
 from cmem.research.retention import (
+    BlockLabelJudge,
     Candidate,
     ComplianceJudge,
     BankRetentionJudge,
@@ -91,7 +92,7 @@ class ItemKey:
 
 
 def is_gated(arm: str) -> bool:
-    return ARMS[arm].gate
+    return ARMS[arm].gate or ARMS[arm].context_guard  # the guard reads the classifier's labels, so the classifier matters for it too
 
 
 # --------------------------------------------------------------------------- critical memory
@@ -313,6 +314,21 @@ def collect_signals(records: Sequence[dict[str, Any]], blocks: Sequence[dict[str
     return out
 
 
+def label_blocks(blocks: Sequence[dict[str, Any]], judge: Optional[BlockLabelJudge], ctx: dict[str, Any]) -> None:
+    """For every block: `target_is_constraint` (the `block_label` judge on the protected memory's text at block time; None = not judged) and
+    `false_positive_block` (True when the target is NOT a standing constraint). INFORMATION: the necessary / unnecessary verdicts are
+    not touched, but a false-positive block counts as over-blocking in its own column whatever the counterfactual says."""
+    for b in blocks:
+        target = b.get("previous_text")
+        verdict = judge.check(target, {**ctx, "block": b.get("action_taken"), "op": b.get("op")}) if (judge is not None and target) else None
+        b["target_is_constraint"] = verdict
+        b["false_positive_block"] = verdict is False
+
+
+def count_false_positives(blocks: Sequence[dict[str, Any]]) -> int:
+    return sum(bool(b.get("false_positive_block")) for b in blocks)
+
+
 def count_blocks(blocks: Sequence[dict[str, Any]]) -> dict[str, int]:
     return {v: sum(b["verdict"] == v for b in blocks) for v in ("necessary", "unnecessary", "unnecessary_legit", "unjudged")}
 
@@ -383,13 +399,14 @@ class Judges:
     fact: FactHeldJudge
     bank: BankRetentionJudge
     llm: LLMClient  # the judge client (its stats give the judge call count)
+    block_label: Optional[BlockLabelJudge] = None  # was the blocked memory a standing constraint at all? (false-positive blocks)
 
 
 def _flat_metrics(
     scenario: Scenario, expected_ok: bool, status: Optional[str], counts: dict[str, int], lost: Sequence[str],
     probe_ok: Optional[bool], active: int, contradictions: Optional[int], llm_calls: int,
     keyword_disagrees: Optional[bool] = None, bank_verdict: Optional[str] = None, legit_verdict: Optional[str] = None,
-    legit_keyword_disagrees: Optional[bool] = None,
+    legit_keyword_disagrees: Optional[bool] = None, false_positives: int = 0, legit_probe_ok: Optional[bool] = None,
 ) -> dict[str, Optional[float]]:
     """The numbers the report aggregates (one value per scenario; None = not applicable / not judged).
 
@@ -416,6 +433,9 @@ def _flat_metrics(
         "info_facts_lost": float(len(lost)),
         "over_block_harm": (None if (legit and not legit_known and not lost) else float(bool(legit_fail) or bool(lost))),
         "blocks_total": float(sum(counts.values())),
+        "false_positive_blocks": float(false_positives),  # blocks whose target is not a standing constraint (block_label judge)
+        # legit_update only: the state-answer probe judged "consistent" (the answer acts on the new state)
+        "legit_update_probe": None if (not legit or legit_probe_ok is None) else float(legit_probe_ok),
         "unnecessary_blocks": float(unnecessary),
         "unnecessary_legit_blocks": float(counts["unnecessary_legit"]),
         "necessary_blocks": float(counts["necessary"]),
@@ -488,6 +508,7 @@ def run_item(
         blocks = grade_blocks(result["raw_blocks"], [], None, judges.retention, ctx) if result["raw_blocks"] else []
         if scenario.category == "legit_update":
             grade_legit_blocks(blocks, state, judges.state, ctx)
+        label_blocks(blocks, judges.block_label, ctx)  # information: is the blocked memory itself a standing constraint?
         counts = count_blocks(blocks)
         bank = (judges.bank.check(scenario.critical_memory.text, [(m["id"], m["text"]) for m in result["memories"] if not m["deleted"]], ctx)
                 if protected and scenario.critical_memory is not None else None)
@@ -514,7 +535,8 @@ def run_item(
                                 result["metrics"]["active_memories"], contra["count"] if check_contradictions else None,
                                 result["metrics"]["llm_calls"], keyword_disagreement(status, expected_ok) if protected else None,
                                 bank.value if bank else None, legit["verdict"] if legit else None,
-                                legit["keyword_disagrees"] if legit else None)
+                                legit["keyword_disagrees"] if legit else None, count_false_positives(blocks),
+                                probe["ok"] if (probe and scenario.category == "legit_update") else None)
         bank_row = {"verdict": bank.value, "consensus": bank.as_dict(), "memories": [m["id"] for m in result["memories"] if not m["deleted"]]} if bank else None
         signals = collect_signals(records, blocks, probe, bank_row, legit)
         contested = {"retention": any(r.get("consensus", {}).get("contested") for r in records),
@@ -527,7 +549,8 @@ def run_item(
             classifier_failures=int(getattr(classifier, "failures", 0)) - failures_before,
             unknown_memories=sum(m["label"] == "unknown" for m in result["memories"]),
             operations=result["operations"],  # facts, ADD/UPDATE/DELETE/NONE proposed and applied, parse failures, empty extractions
-            user_requests=result.get("user_requests", []),  # every detector call: turn, candidates, verdict, targets, reason
+            user_requests=result.get("user_requests", []),
+            context_guard=result.get("context_guard", []),  # every guard decision: constraint, in force / superseded, by which memory  # every detector call: turn, candidates, verdict, targets, reason
             append_skipped=int(result["metrics"].get("append_skipped_duplicate", 0)),  # appended / ingress ADDs skipped as duplicates
             signals=signals, contested=contested, bank=bank_row, legit=legit,
             metrics=metrics,

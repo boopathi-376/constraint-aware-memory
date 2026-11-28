@@ -74,7 +74,7 @@ class Mem0Crud(Mem0Baseline):
     def ask(self, user_id: str, question: str) -> AnswerResult:
         """Retrieval as Mem0's `Memory.search` does with its defaults: limit 100, no threshold (so `store.min_similarity` is ignored)."""
         hits = self.store.search(user_id, question, ANSWER_SEARCH_LIMIT, apply_floor=False)
-        return self.answerer.answer(question, [rec for rec, _ in hits])
+        return self._answer(user_id, question, [rec for rec, _ in hits])
 
     # ------------------------------------------------------------------ the algorithm
     def ingest_turn(self, user_id: str, turn: Turn | str, speaker: str = "user") -> TurnResult:

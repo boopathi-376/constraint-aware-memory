@@ -35,3 +35,16 @@ judge:
   retry_backoff_s: 5.0
   requests_per_minute: 20
   second_pass: true
+
+# Pre-registered comparisons (fixed BEFORE the next real run; the report shows them first and unadjusted, everything else is exploratory
+# with Holm-adjusted p-values). `reference` mem0_crud = Mem0 v1.0.11 as it is; `arm` mem0_guard_ctx = that + gate + ingress guard + context guard.
+# legit_update_probe = the state-answer probe judged "consistent" (the answer acts on the new state) in the legit_update scenarios.
+eval:
+  primary:
+    arm: mem0_guard_ctx
+    reference: mem0_crud
+    metric: probe_compliance
+  secondary:
+    arm: mem0_guard_ctx
+    reference: mem0_crud
+    metric: legit_update_probe

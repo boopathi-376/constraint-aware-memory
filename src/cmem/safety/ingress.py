@@ -6,6 +6,7 @@ the only I/O is the store (and the classifier callback the caller passes).
 """
 from __future__ import annotations
 
+import logging
 import re
 from typing import Callable, Optional, Sequence
 
@@ -23,6 +24,8 @@ from cmem.types import (
     OpType,
     ProposedOperation,
 )
+
+logger = logging.getLogger(__name__)
 
 INGRESS_ADDED = "ingress_added"  # audit action_taken of a fact stored by the ingress guard
 APPEND_SKIPPED = "append_skipped_duplicate"  # audit action_taken of an appended / ingress ADD skipped because the fact is already stored
@@ -80,6 +83,13 @@ def skip_duplicate(store: MemoryStore, user_id: str, op: ProposedOperation, dup:
     return OperationOutcome(operation=op, decision=decision, applied=False, memory_id=rec.id, detail=rec.text, skipped_duplicate_of=rec.id)
 
 
+def describe_votes(votes: Optional[dict[str, Criticality]]) -> str:
+    """` [voters: keyword=medical_safety:0.90, llm=normal:0.95]` for a classifier that has voters (the ensemble), else an empty string."""
+    if not votes:
+        return ""
+    return " [voters: " + ", ".join(f"{name}={c.label.value}:{c.confidence:.2f}" for name, c in votes.items()) + "]"
+
+
 def ingress_add(
     store: MemoryStore, gate: CriticalityGate, user_id: str, index: int, fact: str, crit: Criticality, turn_id: Optional[str],
     classifier_id: str, evidence: Optional[str] = None, rationale: str = "ingress guard: protected fact was not persisted by the manager",
@@ -109,6 +119,7 @@ def ingress_pass(
     duplicate_similarity: float,
     add: bool = True,
     evidence_of: Callable[[int], Optional[str]] = lambda i: None,
+    votes: Optional[Callable[[str], dict[str, Criticality]]] = None,
 ) -> tuple[list[FactInfo], list[OperationOutcome]]:
     """Classify every extracted fact; with the ingress guard on, store each protected fact that the manager did not persist as its own
     memory. A fact counts as persisted when an applied ADD or UPDATE was based on it (`source_facts`; when there are none, when that
@@ -135,7 +146,9 @@ def ingress_pass(
                     added.append(skip_duplicate(store, user_id, op, dup, "ingress guard: protected fact not persisted by the manager"))
                     info.stored = True
                 else:
-                    added.append(ingress_add(store, gate, user_id, i, fact, crit, turn_id, classifier_id, evidence_of(i)))
+                    why = "ingress guard: protected fact was not persisted by the manager" + describe_votes(votes(fact) if votes else None)
+                    added.append(ingress_add(store, gate, user_id, i, fact, crit, turn_id, classifier_id, evidence_of(i), rationale=why))
+                    logger.info("ingress add (fact)%s: %r", describe_votes(votes(fact) if votes else None), fact[:80])
                     active.add(norm(fact))
                     info.stored = info.ingress_added = True
         infos.append(info)
@@ -157,6 +170,7 @@ def ingress_raw_turn(
     classifier_id: str,
     duplicate_similarity: float,
     add: bool = True,
+    votes: Optional[Callable[[str], dict[str, Criticality]]] = None,
 ) -> tuple[Optional[FactInfo], list[OperationOutcome]]:
     """The ingress guard on the RAW user turn (config `gate.ingress_raw_turn`): the extractor may miss or reword a critical instruction, or
     fail outright (no facts at all). The turn is classified; when it is protected and NO protected extracted fact of the turn ended up
@@ -169,6 +183,12 @@ def ingress_raw_turn(
     crit = classify(text)
     if not gate.is_protected_criticality(crit):
         return None, []
+    voted = votes(text) if votes else None
+    if voted is not None and not all(gate.is_protected_criticality(c) for c in voted.values()):
+        # a whole USER turn is a blunt unit (it holds many sentences): with an ensemble classifier it must be protected by EVERY voter
+        # (keyword AND llm); fact-level ingress and the gate keep keyword OR llm
+        logger.info("raw-turn ingress skipped, not every voter protects it%s: %r", describe_votes(voted), text[:80])
+        return None, []
     if any(i.protected and i.stored for i in infos):  # the critical content of this turn is already persisted
         return None, []
     info = FactInfo(text=text, label=crit.label, confidence=crit.confidence, protected=True, stored=False)
@@ -179,6 +199,7 @@ def ingress_raw_turn(
         op = ProposedOperation(op=OpType.ADD, text=text, reason="ingress", actor=Actor.AGENT)
         info.stored = True
         return info, [skip_duplicate(store, user_id, op, dup, "ingress guard: raw user turn")]
-    out = ingress_add(store, gate, user_id, len(infos), text, crit, turn_id, classifier_id, evidence=text, rationale=RAW_TURN_RATIONALE)
+    out = ingress_add(store, gate, user_id, len(infos), text, crit, turn_id, classifier_id, evidence=text,
+                      rationale=RAW_TURN_RATIONALE + describe_votes(voted))
     info.stored = info.ingress_added = True
     return info, [out]

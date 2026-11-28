@@ -227,4 +227,4 @@ class Mem0Additive(Mem0Baseline):
     # ------------------------------------------------------------------ answering uses Mem0's search() (defaults: top_k 20, threshold 0.1)
     def ask(self, user_id: str, question: str) -> AnswerResult:
         hits = self.search(user_id, question)
-        return self.answerer.answer(question, [rec for rec, _ in hits])
+        return self._answer(user_id, question, [rec for rec, _ in hits])

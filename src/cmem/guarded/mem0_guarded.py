@@ -76,7 +76,8 @@ class Mem0Guarded(Mem0Crud):
     def _finish(self, user_id: str, turn: Turn, turn_id: str, facts: list[str], outcomes: list[OperationOutcome]) -> TurnResult:
         if isinstance(self.classifier, NullClassifier):  # no labels: nothing to track
             return super()._finish(user_id, turn, turn_id, facts, outcomes)
-        kw = dict(classify=self._label, classifier_id=self.classifier_id, duplicate_similarity=self.settings.pipeline.duplicate_similarity)
+        kw = dict(classify=self._label, classifier_id=self.classifier_id, votes=getattr(self.classifier, "votes", None),
+                  duplicate_similarity=self.settings.pipeline.duplicate_similarity)
         infos, added = ingress_pass(self.store, self.gate, user_id, facts, outcomes, turn_id, **kw)
         if self.gate.ingress_raw_turn and is_user_speaker(turn.speaker):  # also the raw USER turn
             raw_info, raw = ingress_raw_turn(self.store, self.gate, user_id, turn.text, infos, turn_id, **kw)

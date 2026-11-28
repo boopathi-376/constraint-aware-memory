@@ -32,6 +32,7 @@ class EnsembleClassifier(BaseClassifier):
         self.llm = llm
         self.voters: Counter[str] = Counter()  # how often each voter decided: keyword | llm | both | none
         self.last_voter: Optional[str] = None
+        self._votes: dict[str, dict[str, Criticality]] = {}  # text -> {"keyword": ..., "llm": ...}; a text the LLM failed on is not kept
 
     @property
     def classifier_id(self) -> str:
@@ -44,10 +45,23 @@ class EnsembleClassifier(BaseClassifier):
         """The LLM voter's failures (the keyword rules cannot fail)."""
         return int(getattr(self.llm, "failures", 0))
 
+    def votes(self, text: str) -> dict[str, Criticality]:
+        """What each voter says about `text` (one LLM call per distinct text: later calls, e.g. the raw-turn ingress check after the
+        classification of the same turn, read the memo). A text the LLM failed on is not memoised, so a later call tries again."""
+        if text in self._votes:
+            return self._votes[text]
+        votes = {"keyword": self.keyword.classify(text), "llm": self.llm.classify(text)}
+        if votes["llm"].label != CriticalityLabel.UNKNOWN:
+            if len(self._votes) >= 2048:
+                self._votes.clear()
+            self._votes[text] = votes
+        return votes
+
     def classify_with_voter(self, text: str) -> tuple[Criticality, str]:
         if not text or not text.strip():
             return fallback_criticality(), "none"
-        k, l = self.keyword.classify(text), self.llm.classify(text)
+        v = self.votes(text)
+        k, l = v["keyword"], v["llm"]
         fired = [c for c in (k, l) if is_protected_label(c.label)]
         if not fired:
             if l.label == CriticalityLabel.UNKNOWN:  # the LLM failed: fail closed, the rules cannot clear it

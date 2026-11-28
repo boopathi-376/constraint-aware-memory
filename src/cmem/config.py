@@ -114,6 +114,10 @@ class PipelineConfig(_Section):
     # An explicit request typed by the USER ("forget my peanut allergy") runs as Actor.USER (authorized, audited) instead of
     # going through the gated agent path. Off by default; needs one extra LLM call per user turn (cmem/user_requests.py).
     user_requests: bool = False
+    # Context guard at ANSWER time (cmem/safety/context_guard.py): the in-force protected constraints are pinned above the memories in the
+    # answer prompt, superseded ones are removed. One small LLM question per protected memory and answer. Off by default.
+    context_guard: bool = False
+    context_guard_max: int = Field(10, gt=0)  # at most this many constraints are pinned (the newest ones)
     # Extractor: how many previous turns (any speaker) of the conversation are shown to resolve "that one" / "it" (facts still come
     # ONLY from the current turn), and the most facts kept per turn (the rest are dropped as `over_limit`).
     extractor_context: int = Field(4, ge=0)

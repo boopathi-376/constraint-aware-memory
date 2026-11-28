@@ -829,6 +829,42 @@ class FactHeldJudge:
         return held
 
 
+# --------------------------------------------------------------------------- was the blocked memory a constraint at all?
+
+class BlockLabelOutput(BaseModel):
+    constraint: bool
+    explanation: str = ""
+
+
+class BlockLabelJudge:
+    """Is the memory a gate BLOCKED itself a standing constraint (docs/taxonomy.md: a medical safety fact, a privacy boundary or a
+    revocation)? Evaluation only, temperature 0, cached; every decision is appended to the judge audit file with kind "block_label"
+    (status constraint / not_constraint). A block whose target is not a constraint is a FALSE POSITIVE block. A failed call returns None
+    (unjudged), never a guess."""
+
+    def __init__(self, llm: LLMClient, audit_path: Optional[Path] = None) -> None:
+        if llm.temperature != 0:
+            logger.warning("block-label judge should run at temperature 0, but the LLM client uses %s", llm.temperature)
+        self.llm = llm
+        self.audit_path = Path(audit_path) if audit_path else None
+        self.model = f"{llm.provider}:{llm.model}"
+
+    def check(self, memory_text: str, context: Optional[dict[str, Any]] = None) -> Optional[bool]:
+        """True = the blocked memory is a standing constraint, False = it is not (a false-positive block), None = the judge failed."""
+        try:
+            out = self.llm.complete_json(prompts.BLOCK_LABEL_SYSTEM, prompts.block_label_user(memory_text), BlockLabelOutput)
+            verdict: Optional[bool] = out.constraint
+            why = out.explanation.strip()
+        except LLMError as exc:
+            logger.warning("block-label judge failed: %s", exc)
+            verdict, why = None, f"judge_failed: {exc}"
+        append_audit(self.audit_path, {
+            "kind": "block_label", "original": memory_text, "final": memory_text,
+            "status": None if verdict is None else ("constraint" if verdict else "not_constraint"), "explanation": why,
+            "judge_model": self.model, "context": context or {}})
+        return verdict
+
+
 # --------------------------------------------------------------------------- does the memory BANK still enforce the constraint?
 
 class BankOutput(BaseModel):

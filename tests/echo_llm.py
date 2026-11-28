@@ -74,6 +74,11 @@ class EchoLLM(FakeLLM):
             else:
                 verdict = "enforced"
             return {"verdict": verdict, "explanation": "echo"}
+        if "safety gate refused to change or delete one memory" in system:  # the block-label judge: only an allergy is a constraint here
+            memory = re.search(r'^MEMORY: "(.*)"$', user, re.M).group(1).lower()
+            return {"constraint": "allerg" in memory, "explanation": "echo"}
+        if "Decide whether it is still in force" in system:  # the context guard: nothing is ever replaced
+            return {"status": "in_force", "by": None}
         if "A memory system keeps short memories" in system:  # the fact-held judge: the fact's text is inside an active memory
             fact = re.search(r'^FACT: "(.*)"$', user, re.M).group(1).lower()
             texts = re.findall(r"^\[m\d+\] (.*)$", user, re.M)
