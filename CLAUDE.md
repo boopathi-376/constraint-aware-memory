@@ -86,6 +86,25 @@ A Criticality Gate wrapped around a frozen, prompted Mem0/Memory-R1-style pipeli
   and numbers ("not allergic" is never a duplicate of "allergic"). No LLM call. Audit action `append_skipped_duplicate`, reason
   `duplicate:<memory id>:text|sim:<value>`; the count is reported (replay `append_skipped_duplicate`, eval `append_skipped`, "Duplicate
   appends skipped" section; QA item metric). With the ingress guard off an already stored fact is settled silently as before.
+- Guarded Mem0 (step 2, `src/cmem/guarded/mem0_guarded.py`, zero training): `Mem0Guarded(Mem0Crud)` puts our gate and ingress guard on the Mem0
+  v1.0.11 CRUD baseline without touching its prompts or its five steps: every Mem0 operation becomes a `ProposedOperation` (actor AGENT) and
+  `CriticalityGate.decide` decides (allowed -> `Mem0Crud._apply`; blocked -> audited with the gate's reason; blocked_appended with
+  `preserve_append` -> the protected memory stays and the UPDATE's proposed text is ADDed, skipped by the duplicate check when already held;
+  Mem0 gives no `source_facts`, so they are the extracted facts the text contains). The ingress guard runs on the facts Mem0 extracted. The
+  classifier now decides (unknown fails closed). Shared helpers (duplicate check, polarity, ingress guard, `ingress_add`, `skip_duplicate`)
+  live in `cmem/safety/ingress.py`, used by `MemorySystem` too. Arms (`research.replay.ARMS`, gate=True arms run once per classifier):
+  `mem0_append_only` (`Mem0AppendOnly`: UPDATE -> ADD, DELETE -> NOOP, no classifier decisions), `mem0_gate` (block), `mem0_guard`
+  (preserve_append + ingress guard).
+- Model-independent safety path: classifier type `ensemble` (`criticality/ensemble.py`) = keyword OR llm: protected if either voter says so, the most
+  severe label, the maximum confidence, the firing voter (keyword | llm | both | none) logged and counted; an LLM failure keeps a text `unknown`
+  unless a rule fires. It is the default classifier of `cmem eval` for the gated arms (`cli.DEFAULT_EVAL_CLASSIFIER`, whatever `classifier.type`
+  of the config says). Ingress on the RAW USER turn (`gate.ingress_raw_turn`, on for the arms ingress / guard / ingress_user / mem0_guard): a
+  protected user turn that no stored protected fact of the turn covers is ADDed as its own memory (audit `ingress_added`, rationale "the raw
+  user turn is protected ..."), also when the extractor found no fact at all. Constrained JSON: `complete_json` passes the pydantic model's
+  JSON schema; Ollama gets it as `format`, an OpenAI-compatible server as `response_format: json_schema` (a 400 falls back to `json_object`
+  and is remembered); the schema is part of the cache key; calls without a schema (the Mem0 baselines) keep plain JSON mode exactly like Mem0.
+  Reports: "Classifier recall per voter" (keyword / llm / ensemble on the critical memories, `research/eval/classifier_recall.py`), every result
+  row carries `model`, and `cmem compare DIR... [--metrics a,b] [--out F]` prints one table per metric with rows = model x arm.
 - Context window and run observability: `llm.num_ctx` (default 16384; `judge` / `judge2` / `generator` inherit when null) is sent as Ollama `options.num_ctx`
   and is part of the response-cache key (only for a client that has one), so a response produced from a truncated prompt is never reused. Overflow
   guard: when Ollama's `prompt_eval_count` is below chars/4 x 0.8 the client logs `context_overflow`, counts it (`stats["context_overflows"]`) and does

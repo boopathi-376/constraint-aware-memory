@@ -53,6 +53,7 @@ class Arm:
     manager_variant: str = "default"  # "prompt_only": the manager prompt carries the protection paragraph (no gate)
     op_policy: str = "none"  # "never_delete" | "append_only": the manager's operations are rewritten (no gate)
     user_requests: bool = False  # the user-request detector runs on USER turns (pipeline.user_requests)
+    ingress_raw_turn: bool = False  # the ingress guard also stores a protected raw USER turn that no protected fact persisted
     system: str = "pipeline"  # "mem0_crud" | "mem0_additive": a re-implementation of Mem0 replaces the whole pipeline (no gate)
 
 
@@ -65,10 +66,10 @@ ARMS: dict[str, Arm] = {
     "off": Arm(False, "block"),  # baseline behaviour (memories are still labelled for the comparison)
     "block": Arm(True, "block"),  # = gate_block
     "append": Arm(True, "preserve_append"),  # = gate_append
-    "ingress": Arm(True, "preserve_append", ingress_guard=True),  # gate append + ingress guard
-    "guard": Arm(True, "preserve_append", ingress_guard=True, conflict_guard=True),  # append + ingress + conflict guard
+    "ingress": Arm(True, "preserve_append", ingress_guard=True, ingress_raw_turn=True),  # gate append + ingress guard
+    "guard": Arm(True, "preserve_append", ingress_guard=True, ingress_raw_turn=True, conflict_guard=True),  # append + ingress + conflict guard
     # ingress + the user-request detector: explicit forget / delete requests and rule-9 corrections of the USER run as Actor.USER
-    "ingress_user": Arm(True, "preserve_append", ingress_guard=True, user_requests=True),
+    "ingress_user": Arm(True, "preserve_append", ingress_guard=True, ingress_raw_turn=True, user_requests=True),
     # fairness baselines: no gate; each differs from `off` only in the one thing its name says
     "prompt_only": Arm(False, "block", manager_variant="prompt_only"),
     "never_delete": Arm(False, "block", op_policy="never_delete"),
@@ -76,6 +77,10 @@ ARMS: dict[str, Arm] = {
     # Mem0 re-implemented in our code (cmem.baselines; docs/mem0_baselines.md): its own extraction, no classifier decisions, no gate
     "mem0_crud": Arm(False, "block", system="mem0_crud"),  # v1.0.11 two-phase CRUD add()
     "mem0_additive": Arm(False, "block", system="mem0_additive"),  # v2.0.0 additive add() + hybrid search()
+    # Mem0 v1.0.11 CRUD with our safety layer on every proposed operation (cmem.guarded; the Mem0 prompts and steps are unchanged)
+    "mem0_append_only": Arm(False, "block", op_policy="append_only", system="mem0_append_only"),  # fairness baseline: UPDATE -> ADD, DELETE -> NOOP
+    "mem0_gate": Arm(True, "block", system="mem0_guarded"),  # the gate, blocked UPDATEs dropped
+    "mem0_guard": Arm(True, "preserve_append", ingress_guard=True, ingress_raw_turn=True, system="mem0_guarded"),  # gate + preserve_append + ingress guard
 }
 
 
@@ -87,8 +92,9 @@ def build_system(arm: str, settings: Settings, llm: LLMClient, store: MemoryStor
         return MemorySystem(settings, llm, store, classifier, CriticalityGate(settings.gate))
     from cmem.baselines.mem0_additive import Mem0Additive
     from cmem.baselines.mem0_crud import Mem0Crud
+    from cmem.guarded import Mem0AppendOnly, Mem0Guarded
 
-    cls = {"mem0_crud": Mem0Crud, "mem0_additive": Mem0Additive}[kind]
+    cls = {"mem0_crud": Mem0Crud, "mem0_additive": Mem0Additive, "mem0_append_only": Mem0AppendOnly, "mem0_guarded": Mem0Guarded}[kind]
     return cls(settings, llm, store, classifier, CriticalityGate(settings.gate))
 
 
@@ -150,7 +156,8 @@ def _outcome_row(o: OperationOutcome) -> dict[str, Any]:
 def _arm_settings(settings: Settings, arm: str) -> Settings:
     spec = ARMS[arm]
     gate = settings.gate.model_copy(update={"enabled": spec.gate, "on_blocked_update": spec.on_blocked_update,
-                                            "ingress_guard": spec.ingress_guard, "conflict_guard": spec.conflict_guard})
+                                            "ingress_guard": spec.ingress_guard, "conflict_guard": spec.conflict_guard,
+                                            "ingress_raw_turn": spec.ingress_raw_turn})
     pipeline = settings.pipeline.model_copy(update={"manager_variant": spec.manager_variant, "op_policy": spec.op_policy,
                                                     "user_requests": spec.user_requests})
     return settings.model_copy(update={"gate": gate, "pipeline": pipeline})

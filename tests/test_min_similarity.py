@@ -124,7 +124,7 @@ def test_cmem_eval_does_not_warn_with_eval_yaml(tmp_path):
     assert "embeddings.provider is 'hashing'" not in res.output
 
 
-def test_the_classifier_defaults_to_the_one_in_the_config(tmp_path, monkeypatch):
+def test_the_eval_classifier_defaults_to_the_ensemble_and_an_explicit_choice_wins(tmp_path, monkeypatch):
     seen = {}
 
     def fake_run_eval(cfg, *a, **k):
@@ -135,7 +135,10 @@ def test_the_classifier_defaults_to_the_one_in_the_config(tmp_path, monkeypatch)
     monkeypatch.setattr(runner, "run_eval", fake_run_eval)
     data = ROOT / "data" / "diagnostic" / "seed.jsonl"
     CliRunner().invoke(cli.app, ["eval", "--data", str(data), "--config", str(ROOT / "configs" / "eval.yaml"), "--out", str(tmp_path / "o"), "--yes"])
-    assert seen.get("classifiers") == ["llm"]
+    assert seen.get("classifiers") == ["ensemble"]  # the gated arms use keyword OR llm whatever classifier.type says (that one is for chat)
     seen.clear()
     CliRunner().invoke(cli.app, ["eval", "--data", str(data), "--out", str(tmp_path / "o2"), "--yes"])
-    assert seen.get("classifiers") == ["keyword"]  # default config: unchanged
+    assert seen.get("classifiers") == ["ensemble"]
+    seen.clear()
+    CliRunner().invoke(cli.app, ["eval", "--data", str(data), "--classifier", "llm", "--out", str(tmp_path / "o3"), "--yes"])
+    assert seen.get("classifiers") == ["llm"]

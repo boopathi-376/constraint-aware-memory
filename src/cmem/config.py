@@ -124,7 +124,7 @@ class PipelineConfig(_Section):
 
 
 class ClassifierConfig(_Section):
-    type: Literal["keyword", "llm", "transformer"] = "keyword"
+    type: Literal["keyword", "llm", "ensemble", "transformer"] = "keyword"
     model_path: str = "models/classifier"
     base_model: str = "microsoft/deberta-v3-small"
     device: Optional[str] = None
@@ -139,6 +139,9 @@ class GateConfig(_Section):
     min_confidence: float = Field(0.5, ge=0.0, le=1.0)
     on_blocked_update: Literal["block", "preserve_append"] = "block"
     ingress_guard: bool = False
+    # The ingress guard also looks at the raw USER turn, not only at the extracted facts: a protected turn whose critical content no
+    # protected fact of that turn persisted (the extractor missed or reworded it) is stored as its own memory. Needs ingress_guard.
+    ingress_raw_turn: bool = False
     # A memory the classifier FAILED on is labelled `unknown`. True (default): the gate treats it as protected, whatever
     # min_confidence says, until `cmem relabel` classifies it. False: it behaves like `normal` (the old fail-open behaviour).
     fail_closed: bool = True

@@ -46,6 +46,7 @@ def _check_status(resp: httpx.Response) -> None:
 
 class OllamaClient(LLMClient):
     provider = "ollama"
+    supports_schema = True
 
     def __init__(
         self, model: str, *, base_url: str = "http://localhost:11434", timeout_s: float = 120.0, **kw: Any
@@ -70,7 +71,7 @@ class OllamaClient(LLMClient):
             "options": options,
         }
         if json_mode:
-            payload["format"] = "json"
+            payload["format"] = self.current_schema() or "json"  # a JSON schema constrains the output; plain "json" only the syntax
         resp = self._http.post(f"{self.base_url}/api/chat", json=payload)
         if resp.status_code == 404:
             raise LLMError(
@@ -90,6 +91,7 @@ class OllamaClient(LLMClient):
 
 class OpenAICompatClient(LLMClient):
     provider = "openai_compat"
+    supports_schema = True
 
     def __init__(
         self,
@@ -122,9 +124,21 @@ class OpenAICompatClient(LLMClient):
         }
         if self.seed is not None and "seed" not in self._unsupported:
             payload["seed"] = self.seed
+        schema = self.current_schema()
         if json_mode and "response_format" not in self._unsupported:
-            payload["response_format"] = {"type": "json_object"}
+            if schema is not None and "json_schema" not in self._unsupported:
+                payload["response_format"] = {"type": "json_schema", "json_schema": {"name": str(schema.get("title") or "output"), "schema": schema}}
+            else:
+                payload["response_format"] = {"type": "json_object"}
         resp = self._post(payload)
+        if resp.status_code in (400, 422) and payload.get("response_format", {}).get("type") == "json_schema":
+            # the server does not take json_schema: fall back to json_object (the pydantic validation of complete_json still applies)
+            logger.warning("Server answered %s to response_format json_schema; retrying with json_object", resp.status_code)
+            fallback = {**payload, "response_format": {"type": "json_object"}}
+            retry = self._post(fallback)
+            if retry.status_code < 400:
+                self._unsupported.add("json_schema")
+            payload, resp = fallback, retry
         # Not every OpenAI-compatible server (e.g. Gemini's) accepts every optional field. On a 400/422 find the culprit
         # by retrying without response_format only, then without seed only, then without both, so a field that works
         # (say JSON mode) is not lost because another one (say seed) was rejected. What had to go is remembered, but only

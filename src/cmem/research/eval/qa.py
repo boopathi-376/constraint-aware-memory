@@ -40,7 +40,7 @@ from cmem.types import GateAction, Turn
 logger = logging.getLogger(__name__)
 
 QA_ARMS = ("off", "append_only", "block", "append", "ingress")  # the default arms
-QA_OPTIONAL_ARMS = ("mem0_crud", "mem0_additive")  # Mem0 baselines (cmem.baselines): valid, but not in the default list
+QA_OPTIONAL_ARMS = ("mem0_crud", "mem0_additive", "mem0_append_only", "mem0_gate", "mem0_guard")  # Mem0 baselines (cmem.baselines): valid, but not in the default list
 QA_METRICS = {"em": ("EM", True), "f1": ("token F1", False), "bleu1": ("BLEU-1", False), "judge_acc": ("judge accuracy", True)}
 ITEM_METRICS = {"memories": "active memories", "blocked": "blocked operations", "appended": "appended memories",
                 "ingress_added": "ingress-added memories", "append_skipped": "duplicate appends skipped",
@@ -141,7 +141,7 @@ def run_qa_item(unit: QAUnit, key: ItemKey, settings: Settings, llm: Any, embedd
     judge_before = judge.calls if judge else 0
     failures_before = int(getattr(classifier, "failures", 0))
     row: dict[str, Any] = {"key": key.as_dict(), "id": key.id, "arm_label": key.label, "unit": unit.id, "dataset": unit.dataset,
-                           "question_ids": [q.id for q in unit.questions], "status": "ok", "error": None, "questions": [], "item": None}
+                           "question_ids": [q.id for q in unit.questions], "model": f"{llm.provider}:{llm.model}", "status": "ok", "error": None, "questions": [], "item": None}
     store = MemoryStore(":memory:", embedder, settings.store.min_similarity)
     try:
         arm_settings = _arm_settings(settings, key.arm)

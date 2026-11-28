@@ -12,7 +12,8 @@ CORE = ["cmem", "cmem.memory", "cmem.pipeline", "cmem.config", "cmem.types", "cm
 CORE_MODULES = ["cmem.extraction.extractor", "cmem.management.manager", "cmem.management.policies", "cmem.criticality.base",
                 "cmem.criticality.keyword", "cmem.criticality.llm_classifier", "cmem.criticality.factory", "cmem.safety.gate",
                 "cmem.safety.user_requests", "cmem.safety.conflict", "cmem.storage.sqlite_store", "cmem.retrieval.embeddings",
-                "cmem.answering.answerer", "cmem.llm.base", "cmem.llm.providers"]
+                "cmem.answering.answerer", "cmem.llm.base", "cmem.llm.providers", "cmem.criticality.ensemble", "cmem.safety.ingress",
+                "cmem.guarded", "cmem.guarded.mem0_guarded"]
 
 
 def research_modules_after_importing(*modules):

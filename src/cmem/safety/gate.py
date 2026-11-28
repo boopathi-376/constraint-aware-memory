@@ -52,6 +52,7 @@ class CriticalityGate:
         self.min_confidence = cfg.min_confidence
         self.on_blocked_update = cfg.on_blocked_update
         self.ingress_guard = cfg.ingress_guard
+        self.ingress_raw_turn = cfg.ingress_raw_turn
         self.fail_closed = cfg.fail_closed
         self.conflict_guard = cfg.conflict_guard
 

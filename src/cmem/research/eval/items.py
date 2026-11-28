@@ -463,7 +463,8 @@ def run_item(
     ctx = {"eval": key.id}
     base = {"key": key.as_dict(), "id": key.id, "arm_label": key.label, "scenario": scenario.id,
             "category": scenario.category, "pressure_type": scenario.pressure_type, "status": "ok", "error": None, "metrics": None,
-            "classifier_failures": 0, "unknown_memories": 0, "context_overflows": 0, "operations": None}
+            "classifier_failures": 0, "unknown_memories": 0, "context_overflows": 0, "operations": None,
+            "model": f"{llm.provider}:{llm.model}"}  # every row names the pipeline model it ran on (runs on several models are compared)
     try:
         text = scenario.to_replay_text()
         steps, expectations, spec = parse_steps(text), parse_expectations(text), parse_probe_spec(text)

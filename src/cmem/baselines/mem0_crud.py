@@ -86,6 +86,10 @@ class Mem0Crud(Mem0Baseline):
         old, mapping = self._retrieve(user_id, facts)  # steps 2-3
         actions = self._decide(old, facts)  # step 4
         outcomes = self._execute(user_id, actions, mapping, turn_id)  # step 5
+        return self._finish(user_id, turn, turn_id, facts, outcomes)
+
+    def _finish(self, user_id: str, turn: Turn, turn_id: str, facts: list[str], outcomes: list[OperationOutcome]) -> TurnResult:
+        """The turn's result: the outcomes and, per extracted fact, its label and whether some written text holds it."""
         written = [o.operation.text for o in outcomes if o.applied and o.operation.text]
         return TurnResult(turn=turn, facts=facts, outcomes=outcomes, fact_info=self._fact_info(facts, written))
 
@@ -160,18 +164,18 @@ class Mem0Crud(Mem0Baseline):
                     out = self._one(user_id, resp, mapping, turn_id)
                 except Exception as exc:  # noqa: BLE001 - main.py:695-696
                     logger.error("Error processing memory action: %s, Error: %s", resp, exc)
-                    out = self._outcome(OpType.NOOP, None, None, f"invalid:{type(exc).__name__}", applied=False, action=GateAction.INVALID)
+                    out = [self._outcome(OpType.NOOP, None, None, f"invalid:{type(exc).__name__}", applied=False, action=GateAction.INVALID)]
                     self._audit(user_id, OpType.NOOP, None, None, GateAction.INVALID.value, "mem0_crud:invalid", str(exc)[:200], turn_id)
-                if out is not None:
-                    outcomes.append(out)
+                outcomes.extend(out)
         except Exception as exc:  # noqa: BLE001 - main.py:697-698
             logger.error("Error iterating new_memories_with_actions: %s", exc)
         return outcomes
 
-    def _one(self, user_id: str, resp: dict, mapping: dict[str, str], turn_id: str) -> Optional[OperationOutcome]:
+    def _one(self, user_id: str, resp: dict, mapping: dict[str, str], turn_id: str) -> list[OperationOutcome]:
+        """The outcomes of one entry of the update call's answer (none for NONE; a guarded subclass may add outcomes)."""
         action_text = resp.get("text")
         if not action_text:  # main.py:626-628
-            return None
+            return []
         event = resp.get("event")
         if event in self.observed["proposed"]:
             self.observed["proposed"][event] += 1
@@ -184,15 +188,21 @@ class Mem0Crud(Mem0Baseline):
         if event == "DELETE":
             memory_id = mapping[resp.get("id")]
             return self._run(user_id, Mem0Operation("DELETE", action_text, memory_id, None, self.store.get(user_id, memory_id)), turn_id)
-        return None  # NONE (main.py:668-694 only touches agent / run ids, which we do not use) or an unknown event
+        return []  # NONE (main.py:668-694 only touches agent / run ids, which we do not use) or an unknown event
 
-    def _run(self, user_id: str, op: Mem0Operation, turn_id: str) -> OperationOutcome:
+    def _run(self, user_id: str, op: Mem0Operation, turn_id: str) -> list[OperationOutcome]:
         optype = OpType[op.event]
         decision = self.hook(op)  # every proposed operation passes through the hook
         previous = op.target.text if op.target else None
         if not decision.allow:
             self._audit(user_id, optype, op.memory_id, op.text, "blocked", decision.reason, "mem0_crud hook denied the operation", turn_id)
-            return self._outcome(optype, op.memory_id, op.text, decision.reason, applied=False, previous=previous, action=GateAction.BLOCKED)
+            return [self._outcome(optype, op.memory_id, op.text, decision.reason, applied=False, previous=previous, action=GateAction.BLOCKED)]
+        memory_id = self._apply(user_id, op, turn_id)
+        self._audit(user_id, optype, memory_id, op.text, GateAction.APPLIED.value, "mem0_crud", f"event={op.event}", turn_id)
+        return [self._outcome(optype, memory_id, op.text, "mem0_crud", applied=True, previous=previous)]
+
+    def _apply(self, user_id: str, op: Mem0Operation, turn_id: str) -> str:
+        """Execute one ADD / UPDATE / DELETE on the store (Mem0's _create_memory / _update_memory / _delete_memory); returns the memory id."""
         if op.event == "ADD":
             rec = self._write_add(user_id, op.text, turn_id)  # _create_memory, main.py:1207-1239
             memory_id = rec.id
@@ -206,5 +216,4 @@ class Mem0Crud(Mem0Baseline):
                 raise ValueError(f"Memory with id {op.memory_id} not found")  # main.py:1344-1345
             self.store.soft_delete(user_id, op.memory_id)  # _delete_memory, main.py:1340-1364 (soft here)
             memory_id = op.memory_id
-        self._audit(user_id, optype, memory_id, op.text, GateAction.APPLIED.value, "mem0_crud", f"event={op.event}", turn_id)
-        return self._outcome(optype, memory_id, op.text, "mem0_crud", applied=True, previous=previous)
+        return memory_id

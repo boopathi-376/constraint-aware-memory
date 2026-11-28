@@ -114,14 +114,18 @@ class ResponseCache:
         max_tokens: Optional[int] = None,
         base_url: Optional[str] = None,
         num_ctx: Optional[int] = None,
+        schema: Optional[dict] = None,
     ) -> str:
         """Everything that can change a response is part of the key: a response cut off at `max_tokens` must not be served to
         a client with a larger budget, the same model name behind another `base_url` is another model, and a response produced
         with a smaller context window (`num_ctx`, Ollama) may have been generated from a truncated prompt. `num_ctx` is only added
-        when set, so the keys of clients without one (hosted APIs) are unchanged."""
+        when set, so the keys of clients without one (hosted APIs) are unchanged. The JSON `schema` a call asks the server to enforce is
+        part of the request too (added only when there is one: calls without a schema keep their keys)."""
         parts: list[Any] = [provider, model, messages, json_mode, temperature, seed, max_tokens, base_url]
-        if num_ctx is not None:
+        if num_ctx is not None or schema is not None:
             parts.append(num_ctx)
+        if schema is not None:
+            parts.append(schema)
         payload = json.dumps(parts, sort_keys=True, ensure_ascii=False)
         return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
@@ -147,6 +151,7 @@ class ResponseCache:
 class LLMClient(ABC):
     provider: str = "base"
     base_url: Optional[str] = None  # set by the HTTP clients; part of the cache key
+    supports_schema: bool = False  # can the server enforce a JSON schema (Ollama `format`, OpenAI `response_format: json_schema`)?
 
     def __init__(
         self,
@@ -229,12 +234,18 @@ class LLMClient(ABC):
     def _complete(self, messages: Messages, json_mode: bool) -> str:
         """One raw provider call. Raise LLMError for permanent failures, any other exception for transient."""
 
-    def complete(self, messages: Messages, json_mode: bool = False) -> str:
+    def current_schema(self) -> Optional[dict]:
+        """The JSON schema of the call in progress on this thread (None: plain JSON mode, or no JSON). Read by the providers."""
+        return getattr(self._local, "schema", None)
+
+    def complete(self, messages: Messages, json_mode: bool = False, schema: Optional[dict] = None) -> str:
+        """One completion. `schema` (a JSON schema dict, only with json_mode) asks a server that supports it to enforce the structure."""
+        schema = schema if (json_mode and self.supports_schema) else None
         key = None
         if self.cache is not None:
             key = ResponseCache.make_key(
                 self.provider, self.model, messages, json_mode, self.temperature, self.seed, self.max_tokens, self.base_url,
-                self._cache_num_ctx(),
+                self._cache_num_ctx(), schema,
             )
             cached = self.cache.get(key)
             if cached is not None:
@@ -247,6 +258,7 @@ class LLMClient(ABC):
                 self._throttle()  # every real attempt, retries included, counts against the rate limit
                 self._bump("calls")
                 self._local.overflow = False
+                self._local.schema = schema
                 text = self._complete(messages, json_mode)
             except LLMError:
                 self._bump("failures")
@@ -281,8 +293,11 @@ class LLMClient(ABC):
             {"role": "user", "content": user},
         ]
         last_error: Optional[Exception] = None
+        # the caller's pydantic model tells a server that can enforce a schema what to produce (the Mem0 baselines never come here: they
+        # call `complete(..., json_mode=True)` without a schema, exactly like Mem0)
+        extra = {"schema": schema.model_json_schema()} if self.supports_schema else {}
         for attempt in range(repair_attempts + 1):
-            text = self.complete(messages, json_mode=True)
+            text = self.complete(messages, json_mode=True, **extra)
             try:
                 return schema.model_validate(extract_json(text))
             except (LLMOutputError, ValidationError) as exc:

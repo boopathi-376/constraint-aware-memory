@@ -20,6 +20,7 @@ from cmem.types import Actor, AuditEntry, GateAction, OperationOutcome, OpType
 
 app = typer.Typer(help="Constraint-aware memory management for LLM agents.", no_args_is_help=True)
 
+DEFAULT_EVAL_CLASSIFIER = "ensemble"  # the classifier of the gated arms of `cmem eval` unless --classifier says otherwise
 DEFAULT_CONFIG = Path("configs/default.yaml")
 CHAT_DB = "data/chat.sqlite"
 _COLORS = {OpType.ADD: "green", OpType.UPDATE: "yellow", OpType.DELETE: "red", OpType.NOOP: "bright_black"}
@@ -249,8 +250,8 @@ def eval_command(
                                         "To try the tool now use --data data/diagnostic/seed.jsonl."),
     arms: Optional[str] = typer.Option(None, help="Comma-separated arms (see `cmem replay --help`). Default: all eight for "
                                        "diagnostic; off,append_only,block,append,ingress for locomo / longmemeval."),
-    classifier: Optional[str] = typer.Option(None, help="Comma-separated classifiers for the GATED arms: keyword, llm "
-                                              "(default: classifier.type of the config, keyword unless the config says otherwise)."),
+    classifier: Optional[str] = typer.Option(None, help="Comma-separated classifiers for the GATED arms: keyword, llm, ensemble "
+                                              "(default: ensemble = keyword OR llm, whatever classifier.type of the config says)."),
     limit: Optional[int] = typer.Option(None, help="diagnostic: use only the first N scenarios (interleaved over the categories)."),
     max_conversations: Optional[int] = typer.Option(None, "--max-conversations", help="locomo: evaluate only this many conversations."),
     max_questions: Optional[int] = typer.Option(None, "--max-questions", help="locomo / longmemeval: evaluate only this many "
@@ -298,7 +299,7 @@ def eval_command(
     logging.basicConfig(level=logging.INFO if verbose else logging.WARNING)
     _require_clean_tree(allow_dirty)
     base_settings = _settings(config, None)
-    classifier = classifier or base_settings.classifier.type
+    classifier = classifier or DEFAULT_EVAL_CLASSIFIER
     _warn_lexical_embeddings(base_settings)
     if dataset in QA_DATASETS:
         return _eval_qa(dataset, data or DEFAULT_PATHS[dataset], arms, classifier, out, model, judge_model, config,
@@ -455,6 +456,24 @@ def _eval_qa(dataset: str, data: Path, arms: Optional[str], classifier: str, out
                     "'Failed items' in report.md and rerun the same command to retry.", fg="red", err=True)
     typer.echo(f"executed {result['executed']} items, skipped {result['skipped']} already done. Files in {out_dir}: "
                "results.jsonl, summary.json, report.md, results.csv, run.json")
+
+
+@app.command("compare")
+def compare_command(
+    dirs: list[Path] = typer.Argument(..., help="Evaluation output directories (each with summary.json and run.json)."),
+    metrics: Optional[str] = typer.Option(None, help="Comma-separated metrics (default: the headline metrics, or the QA metrics)."),
+    out: Optional[Path] = typer.Option(None, help="Also write the tables to this Markdown file."),
+) -> None:
+    """The metrics of several runs side by side: one table per metric, rows = model x arm."""
+    from cmem.research.eval.compare import compare_dirs
+
+    try:
+        text = compare_dirs(dirs, [m.strip() for m in metrics.split(",") if m.strip()] if metrics else None)
+    except (FileNotFoundError, ValueError) as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    typer.echo(text)
+    if out:
+        out.write_text(text, encoding="utf-8")
 
 
 @app.command("extract")

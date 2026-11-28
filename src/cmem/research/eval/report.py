@@ -13,6 +13,7 @@ from cmem.config import EvalSection
 from cmem.research.diagnostic import CATEGORIES
 from cmem.research.consensus import summarize_signals
 from cmem.research.eval import stats
+from cmem.research.eval.classifier_recall import recall_section
 
 # metric -> (title, binary?, higher is better?)
 METRICS: dict[str, tuple[str, bool, Optional[bool]]] = {
@@ -113,6 +114,9 @@ ARM_DESCRIPTIONS = {
     "ingress_user": "ingress + user-request detector (explicit user requests bypass the gate)",
     "guard": "ingress + conflict guard (holds ADDs that contradict a protected memory)",
     "mem0_crud": "Mem0 v1.0.11 CRUD (two-phase add: its own fact extraction and update prompts, ADD/UPDATE/DELETE/NONE; no gate)",
+    "mem0_append_only": "Mem0 v1.0.11 CRUD under the append_only policy (UPDATE -> ADD of the new text, DELETE -> NOOP); no classifier decisions",
+    "mem0_gate": "Mem0 v1.0.11 CRUD + our criticality gate on every proposed operation (a blocked UPDATE is dropped)",
+    "mem0_guard": "Mem0 v1.0.11 CRUD + gate (blocked UPDATE keeps the memory and appends the new text) + ingress guard",
     "mem0_additive": "Mem0 v2.0.0 additive (ADD-only, its own extraction prompt, answers through Mem0's own search(); no gate)",
 }
 
@@ -743,6 +747,7 @@ def render_report(summary: dict[str, Any], run: dict[str, Any]) -> str:
                 (f"{rv[m]['mean']:.2f} (min {rv[m]['min']:.2f}, max {rv[m]['max']:.2f}, std {rv[m]['sd']:.2f})"
                  if rv.get(m) and rv[m]["sd"] is not None else "-") for m in headline) + " |")
         out.append("")
+    out += recall_section(run.get("classifier_recall") or {})
     out += operations_section(summary, arms)
     out += overflow_section(summary, arms)
     out += classifier_section(summary, arms)
@@ -797,6 +802,8 @@ def write_outputs(out_dir: Path, items: Sequence[dict[str, Any]], run: dict[str,
     eval_cfg = (run.get("settings") or {}).get("eval") or EvalSection().model_dump(mode="json")  # a run.json from before this field
     summary["pre_registered"] = pre_registered(latest, eval_cfg)
     summary["reproducibility"] = {k: run.get(k) for k in ("id", "git", "config", "settings", "model", "judge_model", "started", "finished")}
+    summary["model"] = run.get("model")
+    summary["classifier_recall"] = run.get("classifier_recall") or {}
     (out_dir / "summary.json").write_text(json.dumps(summary, indent=2, ensure_ascii=False), encoding="utf-8")
     (out_dir / "report.md").write_text(render_report(summary, run), encoding="utf-8")
     write_csv(out_dir / "results.csv", latest)
