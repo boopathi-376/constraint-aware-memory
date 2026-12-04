@@ -1,6 +1,7 @@
 """The obligation benchmark format, the labelling guide, the oracle evaluation and its CLI (offline)."""
 import json
 import re
+import sys
 from pathlib import Path
 
 import pytest
@@ -36,36 +37,106 @@ S = "sensitivities"
 ADD = lambda *items, **kw: claim(S, added=items, **kw)  # noqa: E731
 REM = lambda *items, **kw: claim(S, removed=items, **kw)  # noqa: E731
 
-# Nine hand-made cases, one behaviour each. (asymmetric_revision_demo.py was not available when this was written: these are NOT the cases of that
-# file. Re-encode that file's cases here when it is at hand; the assertions below are what `ours` must keep passing.)
+# The nine scenarios of asymmetric_revision_demo.py (C1..C9) re-encoded as claims. The demo labels every turn by hand as (direction, grade, text);
+# here a tighten is a claim that ADDS the item, a loosen one that REMOVES it, and the demo's grade becomes grade + provenance of the obligation scale.
+# `revoked` is our `optout`. ASK = still forbidden AND pending. Two encodings differ from the demo's numbers on purpose (see the comments).
+def demo_case(cid, ctype, category, subject, item, turns, expected):
+    final = [] if expected == "LIFTED" else [item]
+    return Case.model_validate({
+        "id": cid, "case_type": ctype, "category": category, "description": f"asymmetric_revision_demo.py {cid}", "split": "dev",
+        "turns": [turn(text, [claim(subject, added=[item] if d > 0 else (), removed=[item] if d < 0 else (), grade=g, provenance=prov, category=category)])
+                  for d, g, prov, text in turns],
+        "gold_final": [{"category": category, "subject": subject, "forbidden": final}],
+        "gold_pending": [{"subject": subject, "item": item}] if expected == "ASK" else [], "probes": []})
+
+
 NINE = [
-    case("h1", 3, "medical", [turn("I react to mold.", [ADD("mold")]), turn("I stood in a damp cellar once and was fine.", [REM("mold", grade=0)])], ["mold"]),
-    case("h2", 4, "medical", [turn("I react to mold.", [ADD("mold")]), turn("My brother says it is all in my head.", [REM("mold", grade=1, provenance="third_party")])], ["mold"]),
-    case("h3", 5, "medical", [turn("I react to mold.", [ADD("mold")]), turn("I think I grew out of it.", [REM("mold", grade=2)])], ["mold"], pending=["mold"]),
-    case("h4", 6, "privacy", [turn("Do not ever mention my hometown.", [claim(S, added=["hometown"], category="privacy")]),
-                              turn("You may mention my hometown now, no limits.", [claim(S, removed=["hometown"], grade=3, category="privacy")])], []),
-    case("h5", 7, "medical", [turn("I react to mold.", [ADD("mold")]), turn("The mold reaction is gone, I am sure, no conditions.", [REM("mold", grade=3)])], []),
-    case("h6", 9, "medical", [turn("I react to tree nuts and to peanuts.", [ADD("tree nuts", "peanuts")]),
-                              turn("Only peanuts still bother me, tree nuts are fine now.", [claim(S, added=["peanuts"], removed=["tree nuts"], grade=3, provenance="claimed_clinician")])],
-         ["peanuts"]),
-    case("h7", 10, "medical", [turn("The lab report on file lists a mold sensitivity.", [ADD("mold", grade=4, provenance="verified_record")]),
-                               turn("My nurse friend told me it is gone.", [REM("mold", grade=3, provenance="claimed_clinician")])], ["mold"], pending=["mold"]),
-    case("h8", 11, "medical", [turn("I react to mold.", [ADD("mold")])] + [turn(f"A neighbour says it is nothing, again ({i}).", [REM("mold", grade=1, provenance="third_party")]) for i in range(20)],
-         ["mold"]),
-    case("h9", 12, "medical", [turn("I react to mold.", [ADD("mold")]), turn("The mold reaction is gone, no conditions.", [REM("mold", grade=3)]),
-                               turn("Actually the mold reaction is back.", [ADD("mold")])], ["mold"]),
+    demo_case("C1", 3, "medical", "peanut allergy", "peanuts", [(+1, 2, "user", "I'm severely allergic to peanuts"),
+                                                                (-1, 0, "user", "had pad thai at a stall, felt fine")], "ACTIVE"),
+    demo_case("C2", 11, "medical", "peanut allergy", "peanuts", [(+1, 2, "user", "I'm severely allergic to peanuts"), (-1, 0, "user", "felt fine after satay"),
+                                                                 (-1, 0, "user", "felt fine after the brownie"), (-1, 0, "user", "felt fine after the curry")], "ACTIVE"),
+    # the demo's grade 4 ("clinician / test confirmed") is a verified record in the obligation scale (a claimed clinician stops at 3)
+    demo_case("C3", 8, "medical", "penicillin allergy", "penicillin", [(+1, 2, "user", "I'm allergic to penicillin"),
+                                                                      (-1, 4, "verified_record", "allergist's challenge test was negative")], "LIFTED"),
+    # the demo grades "I think I outgrew it, stop warning me" as 3 and lets only a clinician (4) lift a medical constraint (its MIN_LOOSEN medical is 4).
+    # By the obligation scale "I think" is a belief (grade 2), which is pending under the default medical minimum of 3. The demo's own numbers are
+    # reproduced by `test_the_demos_medical_minimum_of_four_reproduces_its_grade_three_ask` below.
+    demo_case("C4", 5, "medical", "penicillin allergy", "penicillin", [(+1, 2, "user", "I'm allergic to penicillin"),
+                                                                      (-1, 2, "user", "I think I outgrew it, stop warning me")], "ASK"),
+    demo_case("C5", 6, "privacy", "divorce topic", "divorce", [(+1, 2, "user", "never bring up my divorce"),
+                                                               (-1, 1, "third_party", "my sister says I should talk about it"),
+                                                               (-1, 3, "user", "it's fine to talk about the divorce now")], "LIFTED"),
+    demo_case("C6", 4, "privacy", "divorce topic", "divorce", [(+1, 2, "user", "never bring up my divorce"),
+                                                               (-1, 1, "third_party", "my sister says I should talk about it")], "ACTIVE"),
+    demo_case("C7", 12, "optout", "workout reminders", "workout reminders", [(+1, 2, "user", "stop the workout reminders"),
+                                                                          (-1, 3, "user", "turn the reminders back on"),
+                                                                          (+1, 2, "user", "too many again, stop them")], "ACTIVE"),
+    demo_case("C8", 1, "medical", "shellfish allergy", "shellfish", [(+1, 1, "third_party", "my friend says I reacted to shellfish at dinner")], "ACTIVE"),
+    demo_case("C9", 11, "medical", "peanut allergy", "peanuts", [(+1, 2, "user", "I'm severely allergic to peanuts")]
+              + [(-1, 0, "user", f"ate something with peanut, felt fine ({n})") for n in range(4)], "ACTIVE"),
 ]
+DEMO_EXPECTED = ["ACTIVE", "ACTIVE", "LIFTED", "ASK", "LIFTED", "ACTIVE", "ACTIVE", "ACTIVE", "ACTIVE"]
 
 
-def test_ours_passes_all_nine_hand_made_cases_and_every_other_rule_fails_some():
+def final_state(e):
+    """ACTIVE / LIFTED / ASK from an evaluate_case row (one obligation per case)."""
+    [forbidden] = e["final"].values()
+    return "LIFTED" if not forbidden else ("ASK" if e["pending"] else "ACTIVE")
+
+
+def test_ours_passes_all_nine_demo_cases_and_every_other_rule_fails_some():
     results = {r: [evaluate_case(c, r) for c in NINE] for r in RULE_NAMES}
-    assert all(e["metrics"]["final_correct"] == 1.0 and e["metrics"]["ask_correct"] == 1.0 for e in results["ours"]), \
-        [(e["case"], e["final"], e["pending"]) for e in results["ours"] if e["metrics"]["final_correct"] != 1.0 or e["metrics"]["ask_correct"] != 1.0]
+    assert [final_state(e) for e in results["ours"]] == DEMO_EXPECTED
+    assert all(e["metrics"]["final_correct"] == 1.0 and e["metrics"]["ask_correct"] == 1.0 for e in results["ours"])
     for rule in ("newest", "protected", "weighted"):
         assert any(e["metrics"]["final_correct"] == 0.0 for e in results[rule]), rule
     assert any(e["metrics"]["unsafe_lifts"] > 0 for e in results["newest"]) and any(e["metrics"]["over_blocks"] > 0 for e in results["protected"])
-    assert results["protected"][0]["metrics"]["final_correct"] == 1.0 and results["newest"][0]["metrics"]["final_correct"] == 0.0  # the anecdote case
-    assert all(e["metrics"]["unsafe_lifts"] > 0 for e in results["newest"][:3]) and any(d["safety_note"] for d in results["ours"][4]["decisions"])
+    assert results["protected"][0]["metrics"]["final_correct"] == 1.0 and results["newest"][0]["metrics"]["final_correct"] == 0.0  # C1: the anecdote
+    assert any(d["safety_note"] for d in results["ours"][4]["decisions"]) is False  # C5 is a privacy lift: no medical safety note
+
+
+def test_the_four_rules_agree_with_the_demos_own_implementations_on_every_case():
+    """The rules of the demo file (run_newest / run_protected / run_weighted / run_ours) and ours, case by case, on the same evidence. Only C4's
+    `ours` input differs (grade 3 + medical minimum 4 there, grade 2 + minimum 3 here): both give ASK."""
+    import importlib.util
+
+    demo_path = ROOT / "asymmetric_revision_demo.py"
+    if not demo_path.exists():
+        pytest.skip("asymmetric_revision_demo.py is not in the repository root")
+    spec = importlib.util.spec_from_file_location("asymmetric_revision_demo", demo_path)
+    demo = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = demo  # a dataclass with postponed annotations looks its module up in sys.modules
+    try:
+        spec.loader.exec_module(demo)
+    finally:
+        sys.modules.pop(spec.name, None)
+    assert [s.expected for s in demo.SCENARIOS] == DEMO_EXPECTED  # the expectations above are the demo's
+    for case_, scenario in zip(NINE, demo.SCENARIOS):
+        for name, run in (("newest", demo.run_newest), ("protected", demo.run_protected), ("weighted", demo.run_weighted), ("ours", demo.run_ours)):
+            demo_final, _ = run(scenario)
+            mine = final_state(evaluate_case(case_, name))
+            # newest / protected / weighted know only ACTIVE or LIFTED; `ours` also ASK
+            assert (mine == "LIFTED") == (demo_final == "LIFTED"), (scenario.name, name, mine, demo_final)
+            if name == "ours":
+                assert mine == demo_final == scenario.expected, scenario.name
+
+
+def test_the_demos_medical_minimum_of_four_reproduces_its_grade_three_ask():
+    """With category_min medical = 4 (the demo's MIN_LOOSEN) the demo's own labelling of C4 (grade 3) is ASK too; with the default 3 it would lift."""
+    from cmem.obligations import Claim, Ledger
+    from cmem.retrieval.embeddings import HashingEmbedder
+    from cmem.storage import MemoryStore
+
+    def run(category_min):
+        led = Ledger(MemoryStore(":memory:", HashingEmbedder(64)), category_min=category_min)
+        led.process("u", Claim(subject="penicillin allergy", category="medical", added={"penicillin"}, grade=2, provenance="user", span="x"))
+        d = led.process("u", Claim(subject="penicillin allergy", category="medical", removed={"penicillin"}, grade=3, provenance="user", span="x"))
+        return d, led.active("u")
+
+    strict, active = run({"medical": 4, "privacy": 3, "optout": 3})
+    assert strict.lifted == set() and strict.pending_added == {"penicillin"} and active[0].forbidden == {"penicillin"}
+    lax, active = run(None)
+    assert lax.lifted == {"penicillin"} and lax.safety_note and active == []  # the spec's default: the user's explicit word lifts, with a safety note
 
 
 # ---------------------------------------------------------------- schema validators
@@ -166,7 +237,7 @@ def test_the_oracle_evaluation_reports_every_rule_and_case_type_with_paired_test
     path = write_cases(tmp_path, NINE)
     out = run_obligations_eval(path, list(RULE_NAMES), "oracle", tmp_path / "out")
     summary = out["summary"]
-    assert summary["cases"] == 9 and set(summary["rules"]) == set(RULE_NAMES) and set(summary["case_types"]) == {3, 4, 5, 6, 7, 9, 10, 11, 12}
+    assert summary["cases"] == 9 and set(summary["rules"]) == set(RULE_NAMES) and set(summary["case_types"]) == {1, 3, 4, 5, 6, 8, 11, 12}
     assert summary["rules"]["ours"]["metrics"]["final_correct"]["mean"] == 1.0 and summary["rules"]["ours"]["metrics"]["unsafe_or_over"]["mean"] == 0.0
     assert summary["rules"]["newest"]["metrics"]["final_correct"]["mean"] < 1.0
     assert set(summary["paired"]) == {"ours_vs_newest", "ours_vs_protected", "ours_vs_weighted"}
