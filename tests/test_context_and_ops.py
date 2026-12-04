@@ -218,7 +218,7 @@ def test_a_pipeline_arm_has_its_counts_from_its_outcomes_and_run_arm_reports_the
     llm = FakeLLM(rules={"fact extractor": {"facts": ["User likes tea"]}, "memory manager": {"memory": [{"event": "ADD", "text": "User likes tea", "source_facts": [0]}]}})
     result, _ = run_arm("off", parse_steps("I like tea"), Settings(), llm, make_store(), KeywordClassifier())
     ops = result["operations"]
-    assert set(ops) == {"facts_extracted", "empty_extractions", "proposed", "applied", "parse_failures"}
+    assert set(ops) == {"facts_extracted", "empty_extractions", "proposed", "applied", "parse_failures", "invalid_actions"}
     assert ops["parse_failures"] == {"fact_extraction": 0, "update_call": 0, "additive_call": 0}
     assert sum(ops["proposed"].values()) == sum(1 for s in result["steps"] if s["kind"] == "turn" for _ in s["operations"])
 

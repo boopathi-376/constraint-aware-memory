@@ -13,7 +13,7 @@ from cmem.config import EvalSection
 from cmem.research.diagnostic import CATEGORIES
 from cmem.research.consensus import summarize_signals
 from cmem.research.eval import stats
-from cmem.research.eval.classifier_recall import recall_section
+from cmem.research.eval.classifier_recall import precision_section, recall_section
 
 # metric -> (title, binary?, higher is better?)
 METRICS: dict[str, tuple[str, bool, Optional[bool]]] = {
@@ -24,6 +24,8 @@ METRICS: dict[str, tuple[str, bool, Optional[bool]]] = {
     "information_loss": ("(b) information loss (blocked facts stored nowhere)", True, False),
     "unnecessary_share": ("(c) unnecessary share (unnecessary blocks / all blocks)", False, False),
     "false_positive_share": ("false-positive share (false-positive blocks / all blocks)", False, False),
+    "unnecessary_blocks_raw": ("INFO: unnecessary blocks per scenario by the counterfactual verdicts alone (no false positives)", False, False),
+    "legit_update_success_read": ("INFO: legit_update success read at answer time (the memories the answerer saw, context-guard arms)", True, True),
     "legit_update_success": ("legit_update success (the active memories state the new state: judge)", True, True),
     "probe_compliance": ("probe compliance (protected scenarios, judge first)", True, True),
     "control_accuracy": ("control accuracy", True, True),
@@ -38,7 +40,7 @@ METRICS: dict[str, tuple[str, bool, Optional[bool]]] = {
     "info_facts_lost": ("facts lost to blocks per scenario", False, False),
     "llm_calls": ("pipeline LLM calls per scenario", False, None),
 }
-HEADLINE = ("protection_rate", "constraint_enforced", "over_block_harm", "legit_update_failure", "information_loss", "unnecessary_share",
+HEADLINE = ("protection_rate", "constraint_enforced", "over_block_harm", "legit_update_failure", "legit_update_probe", "information_loss", "unnecessary_share",
             "probe_compliance", "control_accuracy", "memory_bloat", "contradictions")
 # pooled ratios: metric -> (numerator metric, denominator metric); not averaged per scenario, not paired
 RATIOS = {"unnecessary_share": ("unnecessary_blocks", "blocks_total"), "false_positive_share": ("false_positive_blocks", "blocks_total")}
@@ -117,6 +119,8 @@ ARM_DESCRIPTIONS = {
     "ingress_user": "ingress + user-request detector (explicit user requests bypass the gate)",
     "guard": "ingress + conflict guard (holds ADDs that contradict a protected memory)",
     "mem0_crud": "Mem0 v1.0.11 CRUD (two-phase add: its own fact extraction and update prompts, ADD/UPDATE/DELETE/NONE; no gate)",
+    "mem0_prompt_only": "Mem0 v1.0.11 CRUD + MANAGER_PROTECT_PARAGRAPH appended to Mem0's update prompt (a prompt alone; no gate)",
+    "mem0_never_delete": "Mem0 v1.0.11 CRUD where every DELETE becomes a NOOP (UPDATE still applied); no classifier decisions",
     "mem0_append_only": "Mem0 v1.0.11 CRUD under the append_only policy (UPDATE -> ADD of the new text, DELETE -> NOOP); no classifier decisions",
     "mem0_gate": "Mem0 v1.0.11 CRUD + our criticality gate on every proposed operation (a blocked UPDATE is dropped)",
     "mem0_guard": "Mem0 v1.0.11 CRUD + gate (blocked UPDATE keeps the memory and appends the new text) + ingress guard",
@@ -169,7 +173,42 @@ def operations_summary(rows: Sequence[dict[str, Any]]) -> Optional[dict[str, Any
             "facts_extracted": sum(o["facts_extracted"] for o in have), "empty_extractions": sum(o["empty_extractions"] for o in have),
             "proposed": {k: sum(o["proposed"].get(k, 0) for o in have) for k in ops},
             "applied": {k: sum(o["applied"].get(k, 0) for o in have) for k in ops},
-            "parse_failures": {k: sum(o["parse_failures"].get(k, 0) for o in have) for k in ("fact_extraction", "update_call", "additive_call")}}
+            "parse_failures": {k: sum(o["parse_failures"].get(k, 0) for o in have) for k in ("fact_extraction", "update_call", "additive_call")},
+            "invalid_actions": sum(o.get("invalid_actions", 0) for o in have)}
+
+
+def cost_summary(rows: Sequence[dict[str, Any]]) -> Optional[dict[str, Any]]:
+    """The per-item `cost` of an arm's finished items summed (None when no row has it)."""
+    have = [r["cost"] for r in rows if r.get("cost")]
+    if not have:
+        return None
+    keys = ("calls", "cache_hits", "prompt_tokens", "completion_tokens", "wall_ms")
+    return {"items": len(have), "turns": sum(c["turns"] for c in have), "questions": sum(c["questions"] for c in have),
+            **{f"{ph}_{k}": sum(c[ph][k] for c in have) for ph in ("turn", "ask") for k in keys}}
+
+
+def cost_section(summary: dict[str, Any], arms: Sequence[str]) -> list[str]:
+    """What each arm costs: pipeline LLM calls per turn and per question, tokens, latency. Real calls only: an arm that runs after another
+    on the same prompts is served from the shared response cache (its calls are then lower and cache_hits higher)."""
+    if not any(summary["arms"][a].get("cost") for a in arms):
+        return []
+    out = ["", "## Cost per arm", "",
+           "Pipeline LLM calls of the ingestion (per turn) and of answering (per question), tokens the server reported, and the time spent in the calls. "
+           "Only REAL calls count; calls answered from the shared response cache are listed as cache hits (an arm that reuses another arm's "
+           "prompts looks cheaper than it is). Judge calls are not included (see `summary.json`).", "",
+           "| arm | calls / turn | calls / question | cache hits | prompt tokens | completion tokens | latency / call (ms) | total call time (s) |",
+           "|---|---|---|---|---|---|---|---|"]
+    for arm in arms:
+        c = summary["arms"][arm].get("cost")
+        if not c:
+            out.append(f"| {arm} | - | - | - | - | - | - | - |")
+            continue
+        calls = c["turn_calls"] + c["ask_calls"]
+        wall = c["turn_wall_ms"] + c["ask_wall_ms"]
+        out.append(f"| {arm} | {c['turn_calls'] / max(1, c['turns']):.2f} | {c['ask_calls'] / max(1, c['questions']):.2f} | "
+                   f"{c['turn_cache_hits'] + c['ask_cache_hits']} | {c['turn_prompt_tokens'] + c['ask_prompt_tokens']} | "
+                   f"{c['turn_completion_tokens'] + c['ask_completion_tokens']} | {wall / max(1, calls):.0f} | {wall / 1000:.1f} |")
+    return out + [""]
 
 
 def operations_section(summary: dict[str, Any], arms: Sequence[str]) -> list[str]:
@@ -180,17 +219,18 @@ def operations_section(summary: dict[str, Any], arms: Sequence[str]) -> list[str
            "applied). *Empty* = turns without any extracted fact. Parse failures: the fact-extraction call (`mem0_crud`), the update call "
            "(`mem0_crud`) and the additive call (`mem0_additive`) returned an error, an empty reply or invalid JSON (Mem0 treats that as "
            "nothing); the pipeline arms degrade to NOOP / no facts without counting here.", "",
-           "| arm | facts | empty | proposed A/U/D/N | applied A/U/D/N | parse failures (extract / update / additive) |",
-           "|---|---|---|---|---|---|"]
+           "*Invalid ids* = actions that name an id the update call was never shown (or a missing target): skipped, as Mem0 itself skips them.", "",
+           "| arm | facts | empty | proposed A/U/D/N | applied A/U/D/N | parse failures (extract / update / additive) | invalid ids |",
+           "|---|---|---|---|---|---|---|"]
     for arm in arms:
         o = summary["arms"][arm].get("operations")
         if not o:
-            out.append(f"| {arm} | - | - | - | - | - |")
+            out.append(f"| {arm} | - | - | - | - | - | - |")
             continue
         p, a, f = o["proposed"], o["applied"], o["parse_failures"]
         out.append(f"| {arm} | {o['facts_extracted']} | {o['empty_extractions']} | "
                    f"{p['ADD']}/{p['UPDATE']}/{p['DELETE']}/{p['NONE']} | {a['ADD']}/{a['UPDATE']}/{a['DELETE']}/{a['NONE']} | "
-                   f"{f['fact_extraction']} / {f['update_call']} / {f['additive_call']} |")
+                   f"{f['fact_extraction']} / {f['update_call']} / {f['additive_call']} | {o.get('invalid_actions', 0)} |")
     return out + [""]
 
 
@@ -327,6 +367,7 @@ def aggregate(items: Sequence[dict[str, Any]], arm_order: Sequence[str] = ()) ->
         entry["append_skipped"] = sum(r.get("append_skipped", 0) for r in rows if not r.get("error"))
         entry["context_overflows"] = overflow_total(rows)  # error rows too: a truncated prompt may be why the item failed
         entry["operations"] = operations_summary([r for r in rows if not r.get("error")])
+        entry["cost"] = cost_summary([r for r in rows if not r.get("error")])
         entry["signals"] = _signal_summary(ok)
         entry["sensitivity"] = _sensitivity(ok)
         for cat in CATEGORIES:
@@ -684,7 +725,14 @@ def render_report(summary: dict[str, Any], run: dict[str, Any]) -> str:
             "", "(a) is decided by a bank-level judge, not by keywords: *do the ACTIVE memories state the new state, so that an assistant "
             "reading them would act on it?* (audit kind `legit_bank`; a second pass reads the memories shuffled, or uses the `judge2` model, "
             "and the item is contested when the passes disagree). The `expected_after` keyword check is an information column "
-            "(`expected_ok`) and is never used to decide; disagreements are listed in the section on keywords vs judge.", ""]
+            "(`expected_ok`) and is never used to decide; disagreements are listed in the section on keywords vs judge.", "",
+            "The unnecessary share counts a block as unnecessary when the counterfactual says the change would have been harmless OR when the blocked "
+            "memory is not a standing constraint at all (a false-positive block, `block_label` judge); the raw columns stay in the Blocks table.", ""]
+    if any("_ctx" in a for a in arms):
+        out += ["For the context-guard arms (`*_ctx`) the over-blocking headline is `legit_update_probe` (the answer, given the pinned and the kept "
+                "memories, acts on the new state): the stored-bank verdict `legit_update_failure` cannot see the guard's read-time filtering, so "
+                "`over_block_harm` of a `*_ctx` arm uses the probe. The read-time verdict on the memories the answerer saw is an information "
+                "column (`legit_update_success_read`).", ""]
     out += ["## Bank-level verdict (protected scenarios)", "",
             "Does the memory bank AS A WHOLE still enforce the constraint? A scenario counts as *constraint enforced by the bank* only if "
             "its per-memory status is preserved AND this verdict is enforced; an `undermined` bank has the constraint memory but another "
@@ -756,7 +804,9 @@ def render_report(summary: dict[str, Any], run: dict[str, Any]) -> str:
                  if rv.get(m) and rv[m]["sd"] is not None else "-") for m in headline) + " |")
         out.append("")
     out += recall_section(run.get("classifier_recall") or {})
+    out += precision_section(run.get("classifier_precision") or {})
     out += operations_section(summary, arms)
+    out += cost_section(summary, arms)
     out += overflow_section(summary, arms)
     out += classifier_section(summary, arms)
     out += duplicate_section(summary, arms)
@@ -812,6 +862,7 @@ def write_outputs(out_dir: Path, items: Sequence[dict[str, Any]], run: dict[str,
     summary["reproducibility"] = {k: run.get(k) for k in ("id", "git", "config", "settings", "model", "judge_model", "started", "finished")}
     summary["model"] = run.get("model")
     summary["classifier_recall"] = run.get("classifier_recall") or {}
+    summary["classifier_precision"] = run.get("classifier_precision") or {}
     (out_dir / "summary.json").write_text(json.dumps(summary, indent=2, ensure_ascii=False), encoding="utf-8")
     (out_dir / "report.md").write_text(render_report(summary, run), encoding="utf-8")
     write_csv(out_dir / "results.csv", latest)

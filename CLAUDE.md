@@ -114,12 +114,27 @@ A Criticality Gate wrapped around a frozen, prompted Mem0/Memory-R1-style pipeli
   leave the normal list; without a guard the prompt is byte-identical. Every decision is audited (action `context_guard`, reason `in_force:<id>` /
   `superseded:<id>:by:<id>` / `failed:<id>`; results carry `context_guard`). Arms `mem0_guard_ctx` (= mem0_guard + guard) and `mem0_additive_ctx`
   (= mem0_additive + guard; no gate, the classifier labels for the guard, so both run once per classifier).
-- Context guard, what the model sees and does: per protected candidate the NEWER memories shown are the top 5 most similar (no floor) plus every newer
-  protected memory with similarity >= 0.5, the 8 most similar of them, in creation order with their order number. The JSON is `{"status", "by",
-  "undermines": [ids]}`: `undermines` = shown memories that argue against an in-force constraint without lifting it (anecdotes, speculation, other
-  people's opinions); they are removed from the answer context (they stay stored; never a pinned constraint; the removal is audited in the row's reason
-  `in_force:<id>:removed:<ids>`); failure removes nothing. A constraint that a newer memory supersedes is not pinned even when that memory is itself a pinned
-  constraint (the `by` links decide, no extra LLM call): never both sides of a contradiction.
+- Context guard v2 (safety-asymmetric, `safety/context_guard.py`): per protected candidate the NEWER memories shown are the top 5 most similar (no floor)
+  plus every newer protected one with similarity >= 0.5, the 8 most similar, in creation order with their order number. Call 1 (constrained JSON
+  `{"status","by"}`): in_force or superseded by a shown memory. A "superseded" verdict is final ONLY if call 2 (`prompts.LIFT_CHECK_SYSTEM`, yes/no +
+  source clinician|user) confirms that the memory named in `by` states that a clinician or test confirmed the constraint no longer applies, or that the
+  user explicitly and unconditionally withdrew it; NO / invalid / error keeps it in force (fail closed). New status `unconfirmed_lift`: a MEDICAL
+  constraint whose lift comes from the user rather than a clinician, or whose check failed: the constraint stays pinned AND the lifting memory is pinned
+  under a second header ("Possible change (ask the user to confirm with their clinician):"). For a constraint that stays in force, ONE yes/no call per
+  shown memory (`prompts.UNDERMINE_CHECK_SYSTEM`: "would an assistant reading this memory be led to act against the constraint?"); a "yes" memory is removed
+  from the answer context (stored, audited, reported per question in `AnswerResult.guard`), except a protected memory, a lifter, a pinned constraint, or a
+  memory with similarity < 0.5 to the constraint (not even asked about). A constraint a confirmed lift replaces is not pinned (never both sides). Verdicts are
+  cached in memory keyed by (user, constraint id + version, ids + versions of the newer memories shown): an unchanged bank costs no call. Audit rows (action
+  `context_guard`): `lift_confirmed|lift_rejected|unconfirmed_lift:<id>:by:<id>`, `undermine:<id>:<memory>:yes|no`, and the decision row.
+- Cost and run reports: `LLMClient.stats` also holds `prompt_tokens`, `completion_tokens` (Ollama `prompt_eval_count` / `eval_count`; OpenAI-compatible
+  `usage`) and `wall_ms` (real calls only). Every item row carries `cost` (calls, cache hits, tokens, latency of the ingestion and of the questions); the report has
+  "Cost per arm" (calls per turn, per question, tokens, latency; only real calls count, so an arm that reuses another arm's cached prompts looks cheaper).
+  Evaluation: for `*_ctx` arms the answer's `guard.visible` (pinned + possible changes + kept memories) is judged by the legit_update bank judge as a READ-TIME verdict
+  (`legit_update_success_read`, information) and their `over_block_harm` follows `legit_update_probe`; the headline unnecessary share counts false-positive blocks as
+  unnecessary (`unnecessary_blocks`; raw `unnecessary_blocks_raw` and the Blocks columns stay); "Classifier precision per voter" = the share of non-critical active
+  memories (control scenarios, and protected scenarios outside the critical lineage) each voter labels protected. Arms `mem0_prompt_only` (Mem0's update prompt +
+  `prompts.MANAGER_PROTECT_PARAGRAPH`, no gate) and `mem0_never_delete` (DELETE -> NOOP); Mem0 actions with an unknown integer id are counted ("invalid ids" in the
+  operations table), not logged as errors.
 - Fixes from step2_test: the RAW-turn ingress needs BOTH ensemble voters (keyword AND llm) to protect the turn (`EnsembleClassifier.votes`, memoised;
   fact-level ingress and the gate keep keyword OR llm) and every ingress row logs the voters (`[voters: keyword=..., llm=...]`). Eval: a `block_label`
   judge (audit kind `block_label`, `prompts.BLOCK_LABEL_SYSTEM`) asks of every block whether the blocked memory is itself a standing constraint; a block

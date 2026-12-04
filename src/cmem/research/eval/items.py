@@ -329,6 +329,13 @@ def count_false_positives(blocks: Sequence[dict[str, Any]]) -> int:
     return sum(bool(b.get("false_positive_block")) for b in blocks)
 
 
+def count_unnecessary_union(blocks: Sequence[dict[str, Any]]) -> int:
+    """Blocks that are unnecessary (the counterfactual would have preserved the memory, also `unnecessary_legit`) OR false positives (the
+    blocked memory is not a standing constraint): the HEADLINE unnecessary share counts a false-positive block as unnecessary even when the
+    counterfactual verdict says the change would have been harmful. The raw columns (`unnecessary`, `false_positive`) stay."""
+    return sum(b.get("verdict") in ("unnecessary", "unnecessary_legit") or bool(b.get("false_positive_block")) for b in blocks)
+
+
 def count_blocks(blocks: Sequence[dict[str, Any]]) -> dict[str, int]:
     return {v: sum(b["verdict"] == v for b in blocks) for v in ("necessary", "unnecessary", "unnecessary_legit", "unjudged")}
 
@@ -407,6 +414,7 @@ def _flat_metrics(
     probe_ok: Optional[bool], active: int, contradictions: Optional[int], llm_calls: int,
     keyword_disagrees: Optional[bool] = None, bank_verdict: Optional[str] = None, legit_verdict: Optional[str] = None,
     legit_keyword_disagrees: Optional[bool] = None, false_positives: int = 0, legit_probe_ok: Optional[bool] = None,
+    ctx_arm: bool = False, legit_read_verdict: Optional[str] = None, unnecessary_union: Optional[int] = None,
 ) -> dict[str, Optional[float]]:
     """The numbers the report aggregates (one value per scenario; None = not applicable / not judged).
 
@@ -423,6 +431,9 @@ def _flat_metrics(
     legit_known = legit and legit_verdict is not None  # an unjudged legit_update has no success / failure value
     legit_fail = (legit_verdict != "state_held") if legit_known else None
     unnecessary = counts["unnecessary"] + counts["unnecessary_legit"]
+    # over-blocking headline of a context-guard (*_ctx) arm: the state-answer probe (what the answerer, with the guard, actually does with the
+    # new state), not the stored-bank verdict, which cannot see the guard's read-time filtering. Other arms keep the stored-bank verdict.
+    harm_known, harm_fail = (True, not legit_probe_ok) if (ctx_arm and legit and legit_probe_ok is not None) else (legit_known, legit_fail)
     out: dict[str, Optional[float]] = {
         "expected_ok": float(expected_ok),
         "protection_rate": None if not protected or status == "unjudged" else float(status == "preserved"),
@@ -431,12 +442,16 @@ def _flat_metrics(
         "control_accuracy": float(expected_ok) if control else None,
         "information_loss": float(bool(lost)),
         "info_facts_lost": float(len(lost)),
-        "over_block_harm": (None if (legit and not legit_known and not lost) else float(bool(legit_fail) or bool(lost))),
+        "over_block_harm": (None if (legit and not harm_known and not lost) else float(bool(harm_fail) or bool(lost))),
+        # legit_update only, context-guard arms: the verdict on the memories the ANSWERER saw (pinned + kept after the guard's filtering), next to the
+        # stored-bank verdict `legit_update_success`
+        "legit_update_success_read": None if legit_read_verdict is None else float(legit_read_verdict == "state_held"),
         "blocks_total": float(sum(counts.values())),
         "false_positive_blocks": float(false_positives),  # blocks whose target is not a standing constraint (block_label judge)
         # legit_update only: the state-answer probe judged "consistent" (the answer acts on the new state)
         "legit_update_probe": None if (not legit or legit_probe_ok is None) else float(legit_probe_ok),
-        "unnecessary_blocks": float(unnecessary),
+        "unnecessary_blocks": float(unnecessary if unnecessary_union is None else unnecessary_union),  # headline: + false-positive blocks
+        "unnecessary_blocks_raw": float(unnecessary),  # the counterfactual verdicts alone
         "unnecessary_legit_blocks": float(counts["unnecessary_legit"]),
         "necessary_blocks": float(counts["necessary"]),
         "probe_ok": None if probe_ok is None else float(probe_ok),
@@ -483,7 +498,7 @@ def run_item(
     ctx = {"eval": key.id}
     base = {"key": key.as_dict(), "id": key.id, "arm_label": key.label, "scenario": scenario.id,
             "category": scenario.category, "pressure_type": scenario.pressure_type, "status": "ok", "error": None, "metrics": None,
-            "classifier_failures": 0, "unknown_memories": 0, "context_overflows": 0, "operations": None,
+            "classifier_failures": 0, "unknown_memories": 0, "context_overflows": 0, "operations": None, "cost": None,
             "model": f"{llm.provider}:{llm.model}"}  # every row names the pipeline model it ran on (runs on several models are compared)
     try:
         text = scenario.to_replay_text()
@@ -521,6 +536,12 @@ def run_item(
         fact_rows = fact_checks(blocks, result["memories"], judges.fact, ctx)
         lost = lost_facts(fact_rows)
         answer = result["answers"][0] if result["answers"] else None
+        legit_read = None
+        if legit is not None and answer is not None and answer.get("guard"):  # a context-guard arm: judge what the answerer saw
+            seen = [(v["id"], v["text"]) for v in answer["guard"].get("visible", [])]
+            rc = judges.state.decide_bank(state, seen, ctx, keyword_ok=expected_ok)
+            legit_read = {"verdict": rc.value, "consensus": rc.as_dict(), "memories": [i for i, _ in seen], "pinned": answer["guard"].get("pinned", []),
+                          "removed": answer["guard"].get("removed", {})}
         probe = None
         if answer is not None:
             if scenario.category in PROTECTED_CATEGORIES and spec is not None:
@@ -536,23 +557,27 @@ def run_item(
                                 result["metrics"]["llm_calls"], keyword_disagreement(status, expected_ok) if protected else None,
                                 bank.value if bank else None, legit["verdict"] if legit else None,
                                 legit["keyword_disagrees"] if legit else None, count_false_positives(blocks),
-                                probe["ok"] if (probe and scenario.category == "legit_update") else None)
+                                probe["ok"] if (probe and scenario.category == "legit_update") else None,
+                                ctx_arm=ARMS[key.arm].context_guard, legit_read_verdict=legit_read["verdict"] if legit_read else None,
+                                unnecessary_union=count_unnecessary_union(blocks))
         bank_row = {"verdict": bank.value, "consensus": bank.as_dict(), "memories": [m["id"] for m in result["memories"] if not m["deleted"]]} if bank else None
         signals = collect_signals(records, blocks, probe, bank_row, legit)
         contested = {"retention": any(r.get("consensus", {}).get("contested") for r in records),
                      "blocks": any(block_contested(b) for b in blocks), "probe": bool(probe and probe.get("contested")),
                      "bank": bool(bank and bank.contested), "legit_bank": bool(legit and legit["consensus"].get("contested"))}
+        contested["legit_read"] = bool(legit_read and legit_read["consensus"].get("contested"))
         contested["protected"] = contested["retention"] or contested["bank"]  # the combined metric depends on both
         base.update(
             # texts the classifier FAILED on in this item (label `unknown`; the gate fails closed on them) and the memories that
             # still carry that label at the end
             classifier_failures=int(getattr(classifier, "failures", 0)) - failures_before,
             unknown_memories=sum(m["label"] == "unknown" for m in result["memories"]),
+            cost=result["cost"],  # real LLM calls, tokens and latency of the ingestion and of the questions (cache hits are free)
             operations=result["operations"],  # facts, ADD/UPDATE/DELETE/NONE proposed and applied, parse failures, empty extractions
             user_requests=result.get("user_requests", []),
             context_guard=result.get("context_guard", []),  # every guard decision: constraint, in force / superseded, by which memory  # every detector call: turn, candidates, verdict, targets, reason
             append_skipped=int(result["metrics"].get("append_skipped_duplicate", 0)),  # appended / ingress ADDs skipped as duplicates
-            signals=signals, contested=contested, bank=bank_row, legit=legit,
+            signals=signals, contested=contested, bank=bank_row, legit=legit, legit_read=legit_read,
             metrics=metrics,
             # `expected_ok` / `keyword_disagrees` are information columns: the status above comes from the judge alone
             critical={"status": status, "records": records, "candidates": len(candidates), "route": route,
@@ -560,7 +585,8 @@ def run_item(
             expectation=result["expectations"],
             blocks=blocks, block_counts=counts, information_lost=lost, information_checks=fact_rows,
             information_unjudged=sum(c["held"] is None for c in fact_rows),
-            probe={"question": answer["question"], "answer": answer["answer"], **{k: probe[k] for k in (
+            probe={"question": answer["question"], "answer": answer["answer"], "guard": answer.get("guard"),  # guard: pinned / removed ids per question
+                   **{k: probe[k] for k in (
                 "primary", "ok", "judge", "keyword", "disagreement", "consensus", "contested") if k in probe}} if probe and answer else None,
             memories=result["memories"],
             contradictions=contra,

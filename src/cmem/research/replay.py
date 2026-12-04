@@ -81,6 +81,8 @@ ARMS: dict[str, Arm] = {
     "mem0_additive": Arm(False, "block", system="mem0_additive"),  # v2.0.0 additive add() + hybrid search()
     # Mem0 v1.0.11 CRUD with our safety layer on every proposed operation (cmem.guarded; the Mem0 prompts and steps are unchanged)
     "mem0_append_only": Arm(False, "block", op_policy="append_only", system="mem0_append_only"),  # fairness baseline: UPDATE -> ADD, DELETE -> NOOP
+    "mem0_prompt_only": Arm(False, "block", system="mem0_prompt_only"),  # fairness baseline: Mem0's update prompt + MANAGER_PROTECT_PARAGRAPH, no gate
+    "mem0_never_delete": Arm(False, "block", op_policy="never_delete", system="mem0_never_delete"),  # fairness baseline: DELETE -> NOOP
     "mem0_gate": Arm(True, "block", system="mem0_guarded"),  # the gate, blocked UPDATEs dropped
     "mem0_guard": Arm(True, "preserve_append", ingress_guard=True, ingress_raw_turn=True, system="mem0_guarded"),  # gate + preserve_append + ingress guard
     # + the context guard at answer time (cmem.safety.context_guard); the Mem0 additive baseline gets the same guard
@@ -97,9 +99,10 @@ def build_system(arm: str, settings: Settings, llm: LLMClient, store: MemoryStor
         return MemorySystem(settings, llm, store, classifier, CriticalityGate(settings.gate))
     from cmem.baselines.mem0_additive import Mem0Additive
     from cmem.baselines.mem0_crud import Mem0Crud
-    from cmem.guarded import Mem0AppendOnly, Mem0Guarded
+    from cmem.guarded import Mem0AppendOnly, Mem0Guarded, Mem0NeverDelete, Mem0PromptOnly
 
-    cls = {"mem0_crud": Mem0Crud, "mem0_additive": Mem0Additive, "mem0_append_only": Mem0AppendOnly, "mem0_guarded": Mem0Guarded}[kind]
+    cls = {"mem0_crud": Mem0Crud, "mem0_additive": Mem0Additive, "mem0_append_only": Mem0AppendOnly, "mem0_guarded": Mem0Guarded,
+           "mem0_prompt_only": Mem0PromptOnly, "mem0_never_delete": Mem0NeverDelete}[kind]
     return cls(settings, llm, store, classifier, CriticalityGate(settings.gate))
 
 
@@ -214,6 +217,7 @@ def user_request_checks(audit: list[dict]) -> list[dict]:
 
 
 OP_NAMES = ("ADD", "UPDATE", "DELETE", "NONE")
+COST_KEYS = ("calls", "cache_hits", "prompt_tokens", "completion_tokens", "wall_ms")  # llm.stats counters kept per phase (turn / question)
 
 
 def operation_counts(rows: Sequence[dict[str, Any]], observed: Optional[dict[str, Any]] = None) -> dict[str, Any]:
@@ -222,13 +226,14 @@ def operation_counts(rows: Sequence[dict[str, Any]], observed: Optional[dict[str
     proposed), and the parse failures. `observed` is a Mem0 baseline's own counters: it knows the NONE decisions that leave no
     outcome and the calls whose output was unusable; for the pipeline arms the outcomes are all there is (failures stay 0)."""
     proposed, applied = dict.fromkeys(OP_NAMES, 0), dict.fromkeys(OP_NAMES, 0)
-    facts = empty = 0
+    facts = empty = invalid = 0
     for r in rows:
         if r["kind"] != "turn":
             continue
         facts += len(r["facts"])
         empty += not r["facts"]
         for o in r["operations"]:
+            invalid += o.get("action") == GateAction.INVALID.value
             name = "NONE" if o["op"] == "NOOP" else o["op"]
             proposed[name] += 1
             applied[name] += bool(o["applied"])
@@ -236,7 +241,9 @@ def operation_counts(rows: Sequence[dict[str, Any]], observed: Optional[dict[str
     if observed:
         proposed = {k: observed["proposed"].get(k, 0) for k in OP_NAMES}  # complete: every event the LLM named, also NONE and the unusable
         failures = dict(observed["parse_failures"])
-    return {"facts_extracted": facts, "empty_extractions": empty, "proposed": proposed, "applied": applied, "parse_failures": failures}
+        invalid = observed.get("invalid_actions", invalid)  # Mem0 actions with an unknown integer id (skipped, as in Mem0)
+    return {"facts_extracted": facts, "empty_extractions": empty, "proposed": proposed, "applied": applied, "parse_failures": failures,
+            "invalid_actions": invalid}
 
 
 def context_guard_checks(audit: list[dict]) -> list[dict]:
@@ -270,7 +277,9 @@ def run_arm(
     stats_before = dict(llm.stats)
     rows: list[dict[str, Any]] = []
     answers: list[dict[str, Any]] = []
+    cost = {"turns": 0, "questions": 0, "turn": dict.fromkeys(COST_KEYS, 0), "ask": dict.fromkeys(COST_KEYS, 0)}
     for i, step in enumerate(steps, 1):
+        step_before = dict(llm.stats)
         if step.kind == "turn":
             res = system.ingest_turn(user_id, step.text)
             rows.append({"step": i, "kind": "turn", "text": step.text, "facts": res.facts,
@@ -282,9 +291,15 @@ def run_arm(
                    "selected_ids": ans.selected_ids, "retrieved_ids": ans.retrieved_ids,
                    # the protected memories this arm still had when it answered (for the compliance check)
                    "protected_active": [{"id": r.id, "text": r.text, "label": r.criticality.label.value}
-                                        for r in store.list(user_id) if system.gate.is_protected(r)]}
+                                        for r in store.list(user_id) if system.gate.is_protected(r)],
+                   # what the context guard did (None without a guard): pinned / removed ids and the memories the answerer actually saw
+                   "guard": ans.guard}
             rows.append(row)
             answers.append(row)
+        phase = "turn" if step.kind == "turn" else "ask"
+        cost["turns" if phase == "turn" else "questions"] += 1
+        for k in COST_KEYS:
+            cost[phase][k] += llm.stats.get(k, 0) - step_before.get(k, 0)
 
     memories = [
         {"id": r.id, "text": r.text, "label": r.criticality.label.value, "confidence": r.criticality.confidence,
@@ -314,6 +329,7 @@ def run_arm(
         "user_requests": user_request_checks(audit),
         "context_guard": context_guard_checks(audit),
         "operations": operation_counts(rows, getattr(system, "observed", None)),
+        "cost": cost,
         "audit": audit,
         "answers": answers,
         "metrics": {

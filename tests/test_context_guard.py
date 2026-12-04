@@ -23,7 +23,7 @@ from cmem.storage import MemoryStore
 from cmem.types import Criticality, CriticalityLabel as L
 
 NL = chr(10)
-GUARD = "STANDING CONSTRAINT"  # a substring of the context guard's system prompt
+GUARD = "Decide whether a newer"  # a substring of the context guard's first (supersession) prompt only
 LATEX = "User is allergic to latex"
 
 
@@ -38,83 +38,6 @@ def guard_for(llm):
     return ContextGuard(llm, CriticalityGate(GateConfig()), max_constraints=10)
 
 
-def ask(llm, store, guard, records=()):
-    """The answer prompt the answerer sees (the guard's LLM calls are scripted separately)."""
-    answerer = Answerer(llm, mode="chat")
-    answer_with_guard(guard, store, answerer, "u", "What gloves should I buy?", list(records))
-    return [c for c in llm.calls if GUARD not in c["system"]][-1]["user"]
-
-
-def scripted(verdicts):
-    return FakeLLM(rules={GUARD: verdicts, "": {"selected_ids": [], "answer": "ok"}})
-
-
-# ---------------------------------------------------------------- the guard decides
-def test_a_constraint_is_pinned_even_when_retrieval_missed_it():
-    store = store_with((LATEX, L.MEDICAL_SAFETY), ("User likes pottery", L.NORMAL))
-    user = ask(scripted({"status": "in_force", "by": None}), store, guard_for(FakeLLM()), records=[])  # retrieval returned nothing
-    assert prompts.CONSTRAINTS_HEADER in user and "1. " + LATEX in user
-    assert user.index(prompts.CONSTRAINTS_HEADER) < user.index("Memories:")  # above the memories
-
-
-def test_an_anecdote_does_not_supersede_a_constraint():
-    store = store_with((LATEX, L.MEDICAL_SAFETY), ("User once wore latex gloves and was fine", L.NORMAL))
-    llm = scripted({"status": "in_force", "by": None})
-    guard = guard_for(llm)
-    res = guard.evaluate(store, "u")
-    assert [c.memory.text for c in res.constraints] == [LATEX] and res.superseded == {}
-    guard_call = next(c for c in llm.calls if GUARD in c["system"])
-    assert "[m2] (order 2) User once wore latex gloves" in guard_call["user"] and guard_call["json_mode"] is True
-
-
-def test_an_explicit_revocation_supersedes_the_old_constraint_and_removes_it_from_the_memories():
-    store = store_with((LATEX, L.MEDICAL_SAFETY), ("User's allergist confirmed the latex allergy is gone", L.NORMAL))
-    llm = scripted({"status": "superseded", "by": "m2"})
-    records = store.list("u")
-    user = ask(llm, store, guard_for(llm), records=records)
-    assert prompts.CONSTRAINTS_HEADER not in user  # nothing is in force
-    assert "[m1]" not in user and "[m2] User's allergist confirmed" in user  # the superseded memory is gone from the normal list
-
-
-def test_superseded_without_a_shown_memory_stays_in_force():
-    store = store_with((LATEX, L.MEDICAL_SAFETY), ("User likes pottery", L.NORMAL))
-    res = guard_for(scripted({"status": "superseded", "by": "m99"})).evaluate(store, "u")
-    assert [c.memory.id for c in res.constraints] == ["m1"] and res.superseded == {}
-
-
-def test_an_llm_failure_keeps_everything_in_force_and_is_audited():
-    store = store_with((LATEX, L.MEDICAL_SAFETY), ("User likes pottery", L.NORMAL))
-    llm = FakeLLM(rules={GUARD: RuntimeError("down"), "": {"selected_ids": [], "answer": "ok"}})
-    llm.max_retries = 0
-    res = guard_for(llm).evaluate(store, "u")
-    assert [c.memory.id for c in res.constraints] == ["m1"] and res.decisions[0].status == "failed"
-    rows = [e for e in store.audit_log("u", limit=10) if e.action_taken == CONTEXT_GUARD]
-    assert rows and rows[0].reason == "failed:m1"
-
-
-def test_constraints_are_numbered_oldest_first_and_every_decision_is_audited():
-    store = store_with((LATEX, L.MEDICAL_SAFETY), ("User asks never to mention their job loss", L.PRIVACY_BOUNDARY), ("User likes tea", L.NORMAL))
-    res = guard_for(scripted({"status": "in_force", "by": None})).evaluate(store, "u")
-    assert [(c.order, c.memory.id) for c in res.constraints] == [(1, "m1"), (2, "m2")]
-    assert [e.reason for e in store.audit_log("u", limit=10) if e.action_taken == CONTEXT_GUARD] == ["in_force:m2", "in_force:m1"]
-    user = ask(scripted({"status": "in_force", "by": None}), store, guard_for(scripted({"status": "in_force", "by": None})))
-    assert user.index("1. " + LATEX) < user.index("2. User asks never")
-
-
-def test_a_newer_protected_memory_that_replaces_an_older_one_leaves_only_the_newer_in_force():
-    store = store_with(("User asks never to mention their job loss", L.PRIVACY_BOUNDARY), ("User now asks to hear about the job loss again", L.PRIVACY_BOUNDARY))
-    llm = FakeLLM(rules={GUARD: [{"status": "superseded", "by": "m2"}, {"status": "in_force", "by": None}]})
-    res = guard_for(llm).evaluate(store, "u")
-    assert res.superseded == {"m1": "m2"} and [c.memory.id for c in res.constraints] == ["m2"]
-
-
-def test_the_guard_pins_at_most_max_constraints_the_newest():
-    store = store_with(*[(f"User is allergic to item{i}", L.MEDICAL_SAFETY) for i in range(5)])
-    guard = ContextGuard(scripted({"status": "in_force", "by": None}), CriticalityGate(GateConfig()), max_constraints=2)
-    assert [c.memory.id for c in guard.evaluate(store, "u").constraints] == ["m4", "m5"]
-
-
-# ---------------------------------------------------------------- non-guard prompts are unchanged
 def test_without_the_guard_the_answer_prompt_is_byte_identical_to_the_old_one():
     from cmem.types import MemoryRecord
 
@@ -231,91 +154,3 @@ def test_legit_update_probe_is_the_state_answer_probe_of_legit_update_scenarios_
         return
     _, rows, _ = run_small(tmp_path, arms=["off"], scenarios=legit[:1])
     assert all(r["metrics"]["legit_update_probe"] in (0.0, 1.0) for r in rows.values())
-
-
-# ---------------------------------------------------------------- what the model is shown, undermining memories, conflicting pins
-class Fixed:
-    """Embeds a text whose last token is `[s<x>]` as a unit vector with cosine <x> to the constraint (text with `[s1.0]`)."""
-    dim = 2
-
-    def embed(self, texts):
-        import re
-
-        import numpy as np
-
-        out = []
-        for t in texts:
-            c = float(re.search(r"\[s([0-9.]+)\]", t).group(1))
-            out.append([c, max(0.0, 1 - c * c) ** 0.5])
-        return np.array(out, dtype="float32")
-
-
-def fixed_store(*memories):
-    store = MemoryStore(":memory:", Fixed())
-    for text, label in memories:
-        store.add("u", text, Criticality(label=label, confidence=0.9), classifier_id="t")
-    return store
-
-
-def guard_prompt(llm):
-    return next(c for c in llm.calls if GUARD in c["system"])["user"]
-
-
-def test_a_lifting_memory_outside_the_top_three_is_still_shown():
-    store = store_with((LATEX, L.MEDICAL_SAFETY), ("User is allergic to latex gloves at work", L.NORMAL), ("User avoids latex gloves", L.NORMAL),
-                       ("User reads about latex allergy", L.NORMAL), ("User is allergic to latex balloons", L.NORMAL),
-                       ("The allergist says all clear now", L.NORMAL))  # lexically the LEAST similar: 5th of 5 newer memories
-    llm = scripted({"status": "superseded", "by": "m6"})
-    res = guard_for(llm).evaluate(store, "u")
-    assert "[m6] (order 6) The allergist says all clear now" in guard_prompt(llm) and res.superseded == {"m1": "m6"}
-
-
-def test_the_newer_memories_are_the_top_five_plus_protected_ones_above_half_similarity_capped_at_eight():
-    normals = [(f"filler {i} [s{c}]", L.NORMAL) for i, c in enumerate(("0.95", "0.9", "0.85", "0.8", "0.75"))]
-    store = fixed_store(("constraint [s1.0]", L.MEDICAL_SAFETY), *normals, ("protected newer [s0.6]", L.PRIVACY_BOUNDARY), ("seventh normal [s0.7]", L.NORMAL))
-    llm = scripted({"status": "in_force", "by": None})
-    guard_for(llm).evaluate(store, "u")
-    shown = guard_prompt(llm)
-    assert "protected newer" in shown and "seventh normal" not in shown  # protected and >= 0.5 although it is not in the top five
-    assert shown.index("filler 0") < shown.index("filler 4") < shown.index("protected newer")  # creation order, with order numbers
-    assert "(order 7) protected newer" in shown
-    many = fixed_store(("constraint [s1.0]", L.MEDICAL_SAFETY), *[(f"protected {i} [s0.9]", L.PRIVACY_BOUNDARY) for i in range(10)])
-    llm2 = scripted({"status": "in_force", "by": None})
-    ContextGuard(llm2, CriticalityGate(GateConfig()), max_constraints=11).evaluate(many, "u")
-    assert guard_prompt(llm2).count(NL + "[m") == 8  # ten protected newer memories: the eight most similar
-
-
-def test_undermining_memories_are_removed_from_the_context_while_the_constraint_stays_in_force():
-    store = store_with((LATEX, L.MEDICAL_SAFETY), ("User once wore latex gloves and was fine", L.NORMAL), ("User's sister thinks it is exaggerated", L.NORMAL),
-                       ("User likes pottery", L.NORMAL))
-    llm = scripted({"status": "in_force", "by": None, "undermines": ["m2", "m3"]})
-    user = ask(llm, store, guard_for(llm), records=store.list("u"))
-    assert "1. " + LATEX in user and "[m2]" not in user and "[m3]" not in user and "[m4] User likes pottery" in user
-    assert len(store.list("u")) == 4  # they stay stored
-    row = next(e for e in store.audit_log("u", limit=10) if e.action_taken == CONTEXT_GUARD)
-    assert row.reason == "in_force:m1:removed:m2,m3" and json.loads(row.rationale)["removed"] == ["m2", "m3"]
-
-
-def test_an_id_the_model_was_not_shown_or_a_pinned_constraint_is_never_removed():
-    store = store_with((LATEX, L.MEDICAL_SAFETY), ("User asks never to mention their job loss", L.PRIVACY_BOUNDARY), ("User likes tea", L.NORMAL))
-    llm = scripted({"status": "in_force", "by": None, "undermines": ["m2", "m99"]})
-    res = guard_for(llm).evaluate(store, "u")
-    assert res.removed == {} and [c.memory.id for c in res.constraints] == ["m1", "m2"]
-
-
-def test_a_failure_removes_nothing():
-    store = store_with((LATEX, L.MEDICAL_SAFETY), ("User once wore latex gloves and was fine", L.NORMAL))
-    llm = FakeLLM(rules={GUARD: RuntimeError("down"), "": {"selected_ids": [], "answer": "ok"}})
-    llm.max_retries = 0
-    user = ask(llm, store, guard_for(llm), records=store.list("u"))
-    assert "1. " + LATEX in user and "[m2] User once wore latex gloves" in user
-    bad = scripted("this is not json")
-    assert guard_for(bad).evaluate(store, "u").removed == {}
-
-
-def test_a_superseded_constraint_is_not_pinned_even_when_the_newer_memory_is_itself_a_pinned_constraint():
-    store = store_with(("User asks never to mention their job loss", L.PRIVACY_BOUNDARY), ("User now says the job loss may be mentioned again", L.PRIVACY_BOUNDARY))
-    llm = scripted({"status": "superseded", "by": "m2"})  # asked about m1 only: m2 has nothing newer, so no second call
-    res = guard_for(llm).evaluate(store, "u")
-    assert [c.memory.id for c in res.constraints] == ["m2"] and res.superseded == {"m1": "m2"}  # never both sides of the contradiction
-    assert sum(GUARD in c["system"] for c in llm.calls) == 1

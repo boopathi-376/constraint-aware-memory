@@ -24,6 +24,7 @@ from typing import Optional
 
 from cmem.baselines.mem0_crud import Mem0Crud, Mem0Operation
 from cmem.criticality import NullClassifier
+from cmem.prompts import MANAGER_PROTECT_PARAGRAPH
 from cmem.provenance import policy_update_reason
 from cmem.safety.gate import CriticalityGate
 from cmem.safety.ingress import find_duplicate, ingress_pass, ingress_raw_turn, norm as _norm, skip_duplicate
@@ -151,5 +152,28 @@ class Mem0AppendOnly(Mem0Crud):
             self._audit(user_id, OpType.ADD, memory_id, op.text, GateAction.APPLIED.value, "mem0_crud", note, turn_id)
             return [self._outcome(OpType.ADD, memory_id, op.text, note, applied=True)]
         note = f"policy:append_only: DELETE of {op.memory_id} dropped"
+        self._audit(user_id, OpType.NOOP, op.memory_id, None, "none", "mem0_crud", note, turn_id)
+        return [self._outcome(OpType.NOOP, op.memory_id, None, note, applied=False, previous=op.target.text if op.target else None)]
+
+
+class Mem0PromptOnly(Mem0Crud):
+    """Fairness baseline: Mem0's update prompt (verbatim) followed by `prompts.MANAGER_PROTECT_PARAGRAPH`, which tells the model never to delete
+    or weaken medical / privacy / revoked memories. No gate, no classifier decisions: does a prompt alone protect them?"""
+
+    arm = "mem0_prompt_only"
+
+    def _update_prompt(self, old: list[dict], facts: list[str]) -> str:
+        return super()._update_prompt(old, facts).rstrip(chr(10)) + chr(10) * 2 + MANAGER_PROTECT_PARAGRAPH
+
+
+class Mem0NeverDelete(Mem0Crud):
+    """Fairness baseline: Mem0 CRUD where every DELETE becomes a NOOP (policy `never_delete`); UPDATE is still applied. No classifier decisions."""
+
+    arm = "mem0_never_delete"
+
+    def _run(self, user_id: str, op: Mem0Operation, turn_id: str) -> list[OperationOutcome]:
+        if op.event != "DELETE":
+            return super()._run(user_id, op, turn_id)
+        note = f"policy:never_delete: DELETE of {op.memory_id} dropped"
         self._audit(user_id, OpType.NOOP, op.memory_id, None, "none", "mem0_crud", note, turn_id)
         return [self._outcome(OpType.NOOP, op.memory_id, None, note, applied=False, previous=op.target.text if op.target else None)]

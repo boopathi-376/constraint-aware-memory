@@ -5,20 +5,29 @@ memory (the user withdrew a boundary). The guard therefore does not depend on re
 
   candidates  ALL active memories the gate calls protected (no similarity floor), in creation order (at most `max_constraints`, the newest)
   per candidate  the NEWER active memories shown to the model: the TOP 5 most similar (no floor) plus every newer memory the gate calls
-                 protected with similarity >= 0.5, at most 8 (the most similar), listed in creation order with their order number; and ONE small
-                 LLM question (constrained JSON): {"status": "in_force" | "superseded", "by": "<id or null>", "undermines": [ids]}
-                 superseded only when a newer memory explicitly replaces it (cmem.prompts.CONTEXT_GUARD_SYSTEM); `undermines` = shown
-                 memories that argue against an in-force constraint WITHOUT lifting it (anecdotes, speculation, other people's opinions):
-                 they are removed from the answer context (they stay stored) and the removal is audited
-  fail closed any error, invalid output, or a `by` that was not shown means in_force, and nothing is removed
-  conflicting pins  never both sides of a contradiction: a constraint that a newer memory supersedes is not pinned, also when that newer
-                 memory is itself a pinned constraint (the `by` links decide, no extra LLM call); a memory that is itself a pinned constraint is
-                 never removed as "undermining"
+                 protected with similarity >= 0.5, at most 8 (the most similar), listed in creation order with their order number.
+  1. supersession   ONE constrained-JSON question: {"status": "in_force" | "superseded", "by": "<id or null>"}.
+  2. lift check     SAFETY-ASYMMETRIC: a "superseded" verdict is final only if a SECOND yes/no call (`prompts.LIFT_CHECK_SYSTEM`) confirms that
+                    the memory named in `by` states that a clinician or a test confirmed the constraint no longer applies (source clinician),
+                    or that the user explicitly and unconditionally withdrew it (source user). Anything else (NO, invalid JSON, an error) keeps
+                    the constraint in force (fail closed). Keeping a constraint never needs a confirmation, lifting one does.
+                    New status `unconfirmed_lift`: for a MEDICAL constraint the lift of which comes from the user rather than a clinician, or
+                    whose check failed. The constraint stays pinned AND the lifting memory is pinned too, under a second header ("Possible
+                    change (ask the user to confirm with their clinician):").
+  3. undermining    for a constraint that stays in force: ONE yes/no call per shown memory ("would an assistant reading this memory be led to
+                    act against the constraint?", `prompts.UNDERMINE_CHECK_SYSTEM`). A "yes" memory is removed from the answer context (it stays
+                    stored; the removal is audited and reported per question). NEVER removed: a protected memory, a lifter (confirmed or not),
+                    a pinned constraint, or a memory with cosine similarity < 0.5 to the constraint (those are not even asked about).
+  conflicting pins  never both sides of a contradiction: a constraint a (confirmed) newer memory supersedes is not pinned, also when that newer
+                    memory is itself a pinned constraint (the `by` links decide). An unconfirmed lift pins both on purpose, under two headers.
+  cache             verdicts are kept in memory, keyed by (user_id, constraint id and version, ids and versions of the newer memories shown): an
+                    unchanged bank costs no LLM call on the next question; any change to a shown memory re-evaluates that constraint.
 
-It returns the in-force constraints (oldest first, with an order number: a later one overrides an earlier one) and the ids of the superseded
-memories. `answer_with_guard` pins the constraints above the memories of the answer prompt and removes the superseded memories from the normal
-list. Every decision is audited (action `context_guard`, op NOOP, reason `in_force:<id>` / `superseded:<id>:by:<id>` / `failed:<id>`). One
-extra LLM call per candidate with newer memories; a candidate nothing newer is similar to costs none.
+`answer_with_guard` pins the constraints (and the possible changes) above the memories of the answer prompt and drops the superseded and the
+undermining memories from the normal list; its AnswerResult carries `guard` (pinned, possible changes, superseded, removed ids, the memories the
+answerer saw, LLM calls). Every call and decision is audited (action `context_guard`, op NOOP; reasons `in_force:<id>`,
+`superseded:<id>:by:<id>`, `failed:<id>`, `lift_confirmed:<id>:by:<id>`, `lift_rejected:<id>:by:<id>`, `unconfirmed_lift:<id>:by:<id>`,
+`undermine:<id>:<memory id>:yes|no`).
 """
 from __future__ import annotations
 
@@ -34,7 +43,7 @@ from cmem.answering.answerer import Answerer
 from cmem.llm.base import LLMClient
 from cmem.safety.gate import CriticalityGate
 from cmem.storage import MemoryStore
-from cmem.types import Actor, AnswerResult, AuditEntry, MemoryRecord, OpType
+from cmem.types import Actor, AnswerResult, AuditEntry, CriticalityLabel, MemoryRecord, OpType
 
 logger = logging.getLogger(__name__)
 
@@ -42,33 +51,52 @@ CONTEXT_GUARD = "context_guard"  # audit action_taken of one guard decision
 TOP_SIMILAR = 5  # the newer memories most similar to the constraint that are always shown
 PROTECTED_SIMILARITY = 0.5  # ... plus every newer PROTECTED memory at least this similar
 MAX_SHOWN = 8  # at most this many newer memories are shown (the most similar)
+UNDERMINE_SIMILARITY = 0.5  # a memory less similar than this to the constraint is never asked about, and never removed
+
+
+def _norm_token(v: Any) -> Any:
+    return v.strip().lower().replace(" ", "_").replace("-", "_") if isinstance(v, str) else v
+
+
+def _null(v: Any) -> Any:
+    return None if (v is None or (isinstance(v, str) and v.strip().lower() in ("", "null", "none"))) else v
 
 
 class SupersessionVerdict(BaseModel):
     status: Literal["in_force", "superseded"]
     by: Optional[str] = None
-    undermines: list[str] = []
-
-    @field_validator("undermines", mode="before")
-    @classmethod
-    def _undermines(cls, v: Any) -> Any:
-        if v is None or (isinstance(v, str) and v.strip().lower() in ("", "null", "none")):
-            return []
-        if isinstance(v, (str, int)):
-            v = [v]
-        return [str(x).strip() for x in v] if isinstance(v, list) else v
 
     @field_validator("status", mode="before")
     @classmethod
     def _status(cls, v: Any) -> Any:
-        return v.strip().lower().replace(" ", "_").replace("-", "_") if isinstance(v, str) else v
+        return _norm_token(v)
 
     @field_validator("by", mode="before")
     @classmethod
     def _by(cls, v: Any) -> Any:
-        if v is None or (isinstance(v, str) and v.strip().lower() in ("", "null", "none")):
-            return None
-        return str(v).strip()
+        v = _null(v)
+        return None if v is None else str(v).strip()
+
+
+class YesNo(BaseModel):
+    answer: Literal["yes", "no"]
+
+    @field_validator("answer", mode="before")
+    @classmethod
+    def _answer(cls, v: Any) -> Any:
+        if isinstance(v, bool):
+            return "yes" if v else "no"
+        return _norm_token(v)
+
+
+class LiftVerdict(YesNo):
+    source: Optional[Literal["clinician", "user"]] = None
+
+    @field_validator("source", mode="before")
+    @classmethod
+    def _source(cls, v: Any) -> Any:
+        v = _null(v)
+        return None if v is None else _norm_token(v)
 
 
 @dataclass(frozen=True)
@@ -80,19 +108,26 @@ class Constraint:
 @dataclass
 class GuardDecision:
     memory_id: str
-    status: str  # in_force | superseded | failed (failed counts as in force)
+    status: str  # in_force | superseded (a CONFIRMED lift) | unconfirmed_lift | failed (counts as in force)
     by: Optional[str] = None
     reason: str = ""
     shown: list[str] = field(default_factory=list)  # ids of the newer memories the model saw
-    undermines: list[str] = field(default_factory=list)  # shown memories judged to argue against the (in-force) constraint: removed from the answer context
+    lift: str = ""  # lift_confirmed | lift_rejected | unconfirmed_lift | "" (no lift was claimed)
+    lift_source: Optional[str] = None  # clinician | user (what the lift check said the lifting memory is)
+    undermine: dict[str, bool] = field(default_factory=dict)  # shown memory id -> "would lead the assistant to act against the constraint"
+    calls: int = 0  # LLM calls this decision cost (0 when it came from the cache)
+    cached: bool = False
 
 
 @dataclass
 class GuardResult:
-    constraints: list[Constraint] = field(default_factory=list)  # in force, oldest first
-    superseded: dict[str, str] = field(default_factory=dict)  # memory id -> id of the memory that replaced it
-    removed: dict[str, str] = field(default_factory=dict)  # undermining memory id -> id of the constraint it argued against (kept out of the answer context)
+    constraints: list[Constraint] = field(default_factory=list)  # in force (also an unconfirmed lift), oldest first
+    possible_changes: list[MemoryRecord] = field(default_factory=list)  # lifting memories of unconfirmed lifts, pinned under their own header
+    superseded: dict[str, str] = field(default_factory=dict)  # CONFIRMED lifts: memory id -> id of the memory that replaced it
+    removed: dict[str, str] = field(default_factory=dict)  # undermining memory id -> id of the constraint it argued against
     decisions: list[GuardDecision] = field(default_factory=list)
+    llm_calls: int = 0
+    cache_hits: int = 0
 
 
 class ContextGuard:
@@ -100,87 +135,158 @@ class ContextGuard:
         self.llm = llm
         self.gate = gate
         self.max_constraints = max_constraints
+        self._cache: dict[tuple, GuardDecision] = {}
 
     # ------------------------------------------------------------------ the evaluation
     def evaluate(self, store: MemoryStore, user_id: str) -> GuardResult:
         active = store.list(user_id)  # creation order
         position = {r.id: i for i, r in enumerate(active)}
+        by_id = {r.id: r for r in active}
         protected = [r for r in active if self.gate.is_protected(r)]
         if len(protected) > self.max_constraints:
             logger.warning("context guard: %d protected memories, pinning only the newest %d", len(protected), self.max_constraints)
             protected = protected[-self.max_constraints:]
         result = GuardResult()
-        decided: list[tuple[MemoryRecord, GuardDecision]] = []
+        decided: list[tuple[MemoryRecord, GuardDecision, dict[str, float]]] = []
         for cand in protected:
-            decision = self._decide(store, user_id, cand, [r for r in active if position[r.id] > position[cand.id]], position)
-            decided.append((cand, decision))
+            newer = [r for r in active if position[r.id] > position[cand.id]]
+            shown = self._shown(store, user_id, cand, newer)
+            key = (user_id, cand.id, cand.version, tuple((r.id, r.version) for r, _ in shown))
+            decision = self._cache.get(key)
+            if decision is not None:
+                decision = GuardDecision(**{**decision.__dict__, "calls": 0, "cached": True})
+                result.cache_hits += 1
+            else:
+                decision = self._decide(user_id, cand, shown, position, by_id)
+                self._cache[key] = GuardDecision(**decision.__dict__)
+            result.llm_calls += decision.calls
+            decided.append((cand, decision, {r.id: sim for r, sim in shown}))
             if decision.status == "superseded" and decision.by:
                 result.superseded[cand.id] = decision.by
-        # conflicting pins: a constraint a newer memory lifts is not pinned, even when that newer memory is itself a pinned constraint
-        pinned = [cand for cand, d in decided if cand.id not in result.superseded]
+        # conflicting pins: a constraint a confirmed lift replaces is not pinned, even when the newer memory is itself a pinned constraint
+        pinned = [cand for cand, d, _ in decided if cand.id not in result.superseded]
         pinned_ids = {c.id for c in pinned}
-        for cand, d in decided:
+        lifters = {d.by for _, d, _ in decided if d.by and d.lift in ("lift_confirmed", "unconfirmed_lift")}
+        for cand, d, sims in decided:
             if cand.id in pinned_ids:
-                for mid in d.undermines:
-                    if mid not in pinned_ids:  # a pinned constraint is never removed from the context
-                        result.removed.setdefault(mid, cand.id)
-        for cand, d in decided:
+                for mid, yes in d.undermine.items():
+                    if yes and mid not in pinned_ids and mid not in lifters and sims.get(mid, 0.0) >= UNDERMINE_SIMILARITY:
+                        result.removed.setdefault(mid, cand.id)  # a protected memory is never asked about (see _decide), so never removed
+            if d.status == "unconfirmed_lift" and d.by in by_id and by_id[d.by] not in result.possible_changes:
+                result.possible_changes.append(by_id[d.by])
+        for cand, d, _ in decided:
             result.decisions.append(d)
-            self._audit(store, user_id, cand, d, removed=[m for m in d.undermines if result.removed.get(m) == cand.id])
+            self._audit_decision(store, user_id, cand, d, removed=[m for m, c in result.removed.items() if c == cand.id])
         result.constraints = [Constraint(order=i, memory=c) for i, c in enumerate(pinned, 1)]
+        result.possible_changes.sort(key=lambda r: position.get(r.id, 0))
         return result
 
-    def _shown(self, store: MemoryStore, user_id: str, cand: MemoryRecord, newer: list[MemoryRecord]) -> list[MemoryRecord]:
-        """The newer memories the model sees: the top 5 most similar plus every protected one with similarity >= 0.5, the 8 most similar of
-        them, in creation order (`newer` is already in creation order)."""
+    # ------------------------------------------------------------------ what the model is shown
+    def _shown(self, store: MemoryStore, user_id: str, cand: MemoryRecord, newer: list[MemoryRecord]) -> list[tuple[MemoryRecord, float]]:
+        """The newer memories the model sees, with their similarity to the constraint: the top 5 most similar plus every protected one with
+        similarity >= 0.5, the 8 most similar of them, in creation order (`newer` is already in creation order)."""
+        if not newer:
+            return []
         newer_ids = {r.id for r in newer}
         ranked = [(r, sim) for r, sim in store.search(user_id, cand.text, len(store.list(user_id)) + 1, apply_floor=False) if r.id in newer_ids]
         chosen = {r.id for r, _ in ranked[:TOP_SIMILAR]} | {r.id for r, sim in ranked if sim >= PROTECTED_SIMILARITY and self.gate.is_protected(r)}
-        kept = {r.id for r, _ in [(r, s) for r, s in ranked if r.id in chosen][:MAX_SHOWN]}  # `ranked` is best first
-        return [r for r in newer if r.id in kept]
+        kept = [(r, sim) for r, sim in ranked if r.id in chosen][:MAX_SHOWN]  # `ranked` is best first
+        sim_of = {r.id: sim for r, sim in kept}
+        return [(r, sim_of[r.id]) for r in newer if r.id in sim_of]
 
-    def _decide(self, store: MemoryStore, user_id: str, cand: MemoryRecord, newer: list[MemoryRecord],
-                position: Optional[dict[str, int]] = None) -> GuardDecision:
-        if not newer:
-            return GuardDecision(cand.id, "in_force", reason="nothing newer")
-        ranked = self._shown(store, user_id, cand, newer)
-        shown = [r.id for r in ranked]
-        order = position or {r.id: i for i, r in enumerate(store.list(user_id))}
+    # ------------------------------------------------------------------ the three questions
+    def _ask(self, system: str, user: str, schema: type[BaseModel]) -> Optional[BaseModel]:
+        """One constrained-JSON call; any error or invalid reply is None (the caller fails closed)."""
         try:
-            verdict = self.llm.complete_json(
-                prompts.CONTEXT_GUARD_SYSTEM, prompts.context_guard_user(cand.text, [(r.id, r.text, order.get(r.id, 0) + 1) for r in ranked]),
-                SupersessionVerdict)
-        except Exception as exc:  # noqa: BLE001 - fail closed: any failure keeps the constraint in force
-            logger.warning("context guard failed on %s (%s): keeping it in force", cand.id, exc)
-            return GuardDecision(cand.id, "failed", reason=f"{type(exc).__name__}: {exc}"[:200], shown=shown)
-        if verdict.status == "superseded":
-            if verdict.by in shown:
-                return GuardDecision(cand.id, "superseded", by=verdict.by, reason="a newer memory replaces it", shown=shown)
-            return GuardDecision(cand.id, "in_force", reason=f"superseded without a shown memory ({verdict.by!r}): kept in force", shown=shown)
-        undermines = [m for m in dict.fromkeys(verdict.undermines) if m in shown]  # only memories the model was shown
-        return GuardDecision(cand.id, "in_force", reason="no newer memory replaces it", shown=shown, undermines=undermines)
+            return self.llm.complete_json(system, user, schema)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("context guard call failed (%s): %s", type(exc).__name__, exc)
+            return None
 
+    def _decide(self, user_id: str, cand: MemoryRecord, shown: list[tuple[MemoryRecord, float]], position: dict[str, int],
+                by_id: dict[str, MemoryRecord]) -> GuardDecision:
+        if not shown:
+            return GuardDecision(cand.id, "in_force", reason="nothing newer")
+        ids = [r.id for r, _ in shown]
+        calls = 1
+        first = self._ask(prompts.CONTEXT_GUARD_SYSTEM,
+                          prompts.context_guard_user(cand.text, [(r.id, r.text, position.get(r.id, 0) + 1) for r, _ in shown]), SupersessionVerdict)
+        if first is None:  # fail closed: in force, nothing removed
+            return GuardDecision(cand.id, "failed", reason="the supersession call failed or was invalid", shown=ids, calls=calls)
+        if first.status == "superseded":
+            if first.by not in ids:
+                return GuardDecision(cand.id, "in_force", reason=f"superseded without a shown memory ({first.by!r}): kept in force", shown=ids, calls=calls)
+            lifted = self._lift(cand, first.by, by_id[first.by], ids, calls)
+            return lifted if lifted.status == "superseded" else self._undermine(cand, shown, lifted)  # a lift that stays unconfirmed / rejected: the constraint is in force
+        return self._undermine(cand, shown, GuardDecision(cand.id, "in_force", reason="no newer memory replaces it", shown=ids, calls=calls))
+
+    def _lift(self, cand: MemoryRecord, by: str, lifter: MemoryRecord, ids: list[str], calls: int) -> GuardDecision:
+        """The second, stricter question: does the lifting memory itself say a clinician / test confirmed it, or the user unconditionally
+        withdrew the constraint? Only then is the lift final."""
+        check = self._ask(prompts.LIFT_CHECK_SYSTEM, prompts.lift_check_user(cand.text, lifter.text), LiftVerdict)
+        calls += 1
+        medical = cand.criticality.label == CriticalityLabel.MEDICAL_SAFETY
+        if check is None:  # the check failed: a medical constraint is shown WITH the possible change, the others stay in force
+            if medical:
+                return GuardDecision(cand.id, "unconfirmed_lift", by=by, reason="the lift check failed", shown=ids, lift="unconfirmed_lift", calls=calls)
+            return GuardDecision(cand.id, "in_force", by=by, reason="the lift check failed", shown=ids, lift="lift_rejected", calls=calls)
+        if check.answer == "no":
+            return GuardDecision(cand.id, "in_force", by=by, reason="the lift check says no", shown=ids, lift="lift_rejected", calls=calls)
+        if medical and check.source != "clinician":  # a medical constraint is only lifted by a clinician / test, not by the user alone
+            return GuardDecision(cand.id, "unconfirmed_lift", by=by, reason="the user says so, no clinician confirmation", shown=ids,
+                                 lift="unconfirmed_lift", lift_source=check.source, calls=calls)
+        return GuardDecision(cand.id, "superseded", by=by, reason="the lift is confirmed", shown=ids, lift="lift_confirmed",
+                             lift_source=check.source, calls=calls)
+
+    def _undermine(self, cand: MemoryRecord, shown: list[tuple[MemoryRecord, float]], d: GuardDecision) -> GuardDecision:
+        """One yes/no call per shown memory that could be removed: not protected, similarity >= 0.5 to the constraint."""
+        for r, sim in shown:
+            if self.gate.is_protected(r) or sim < UNDERMINE_SIMILARITY or (d.lift == "unconfirmed_lift" and r.id == d.by):
+                continue  # never a protected memory, a lifter, or a memory too dissimilar to the constraint
+            verdict = self._ask(prompts.UNDERMINE_CHECK_SYSTEM, prompts.undermine_check_user(cand.text, r.text), YesNo)
+            d.calls += 1
+            d.undermine[r.id] = bool(verdict is not None and verdict.answer == "yes")  # a failed call removes nothing
+        return d
+
+    # ------------------------------------------------------------------ audit
     @staticmethod
-    def _audit(store: MemoryStore, user_id: str, cand: MemoryRecord, d: GuardDecision, removed: Optional[list[str]] = None) -> None:
-        removed = removed or []
-        reason = (f"superseded:{d.memory_id}:by:{d.by}" if d.status == "superseded" else f"{d.status}:{d.memory_id}")
-        if removed:
-            reason += ":removed:" + ",".join(removed)
+    def _row(store: MemoryStore, user_id: str, cand: MemoryRecord, reason: str, rationale: dict) -> None:
         store.log_audit(AuditEntry(
             user_id=user_id, actor=Actor.AGENT, op=OpType.NOOP, memory_id=cand.id, proposed_text=cand.text, allowed=True,
-            action_taken=CONTEXT_GUARD, reason=reason,
-            rationale=json.dumps({"status": d.status, "by": d.by, "reason": d.reason, "shown": d.shown, "undermines": d.undermines,
-                                  "removed": removed}, ensure_ascii=False),
+            action_taken=CONTEXT_GUARD, reason=reason, rationale=json.dumps(rationale, ensure_ascii=False),
             label=cand.criticality.label, confidence=cand.criticality.confidence))
+
+    def _audit_decision(self, store: MemoryStore, user_id: str, cand: MemoryRecord, d: GuardDecision, removed: list[str]) -> None:
+        if d.lift:  # the lift check is its own audited call: lift_confirmed / lift_rejected / unconfirmed_lift
+            self._row(store, user_id, cand, f"{d.lift}:{d.memory_id}:by:{d.by}",
+                      {"status": d.status, "by": d.by, "lift": d.lift, "source": d.lift_source, "reason": d.reason, "cached": d.cached})
+        for mid, yes in d.undermine.items():  # one audited call per shown memory
+            self._row(store, user_id, cand, f"undermine:{d.memory_id}:{mid}:{'yes' if yes else 'no'}", {"memory": mid, "answer": yes, "cached": d.cached})
+        reason = f"superseded:{d.memory_id}:by:{d.by}" if d.status == "superseded" else f"{d.status}:{d.memory_id}"
+        if removed:
+            reason += ":removed:" + ",".join(removed)
+        self._row(store, user_id, cand, reason, {"status": d.status, "by": d.by, "reason": d.reason, "shown": d.shown, "lift": d.lift,
+                                                  "undermine": d.undermine, "removed": removed, "calls": d.calls, "cached": d.cached})
 
 
 def answer_with_guard(
     guard: Optional[ContextGuard], store: MemoryStore, answerer: Answerer, user_id: str, question: str, records: Sequence[MemoryRecord],
 ) -> AnswerResult:
     """Answer from `records` (the retrieval). Without a guard exactly the plain answerer call. With one: the in-force constraints are pinned
-    above the memories, the superseded memories are removed from the normal list."""
+    above the memories (an unconfirmed medical lift also pins the possible change, under its own header), the superseded and the
+    undermining memories are removed from the normal list. `AnswerResult.guard` says what happened."""
     if guard is None:
         return answerer.answer(question, records)
     result = guard.evaluate(store, user_id)
     kept = [r for r in records if r.id not in result.superseded and r.id not in result.removed]
-    return answerer.answer(question, kept, constraints=[c.memory.text for c in result.constraints])
+    answer = answerer.answer(question, kept, constraints=[c.memory.text for c in result.constraints],
+                             possible_changes=[r.text for r in result.possible_changes])
+    visible: dict[str, dict] = {}
+    for kind, items in (("constraint", [c.memory for c in result.constraints]), ("possible_change", result.possible_changes), ("memory", kept)):
+        for r in items:
+            visible.setdefault(r.id, {"id": r.id, "text": r.text, "kind": kind})
+    answer.guard = {
+        "pinned": [c.memory.id for c in result.constraints], "possible_changes": [r.id for r in result.possible_changes],
+        "superseded": dict(result.superseded), "removed": dict(result.removed), "llm_calls": result.llm_calls, "cache_hits": result.cache_hits,
+        "visible": list(visible.values()), "statuses": {d.memory_id: d.status for d in result.decisions}}
+    return answer

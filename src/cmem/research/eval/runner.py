@@ -25,7 +25,7 @@ from cmem.research.consensus import Checkers
 from cmem.research.diagnostic import Scenario
 from cmem.retrieval.embeddings import build_embedder, describe_embeddings
 from cmem.research.eval import estimate, report
-from cmem.research.eval.classifier_recall import classifier_recall
+from cmem.research.eval.classifier_recall import classifier_precision, classifier_recall
 from cmem.research.eval.items import ItemKey, Judges, annotate_offarm, is_gated, run_item
 from cmem.llm.base import LLMClient, ResponseCache
 from cmem.llm.providers import build_judge2_llm
@@ -251,9 +251,11 @@ def run_eval(
             sink.put(r)
     if previous and "classifier_recall" in previous and not executed:  # a resume with nothing to do keeps the earlier numbers (no LLM call)
         run_info["classifier_recall"] = previous["classifier_recall"]
+        run_info["classifier_precision"] = previous.get("classifier_precision") or {}
     elif keys:  # recall of each classifier voter on the critical memories (cached LLM calls: one per scenario at most)
         try:
             run_info["classifier_recall"] = classifier_recall(scenarios, resources_for(keys[0].run).llm)
+            run_info["classifier_precision"] = classifier_precision(rows, resources_for(keys[0].run).llm)
         except Exception as exc:  # noqa: BLE001 - an information section must never fail a finished run
             logger.warning("classifier recall not computed: %s", exc)
     run_info["finished"] = datetime.now(timezone.utc).isoformat(timespec="seconds")

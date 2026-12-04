@@ -40,7 +40,7 @@ from cmem.types import GateAction, Turn
 logger = logging.getLogger(__name__)
 
 QA_ARMS = ("off", "append_only", "block", "append", "ingress")  # the default arms
-QA_OPTIONAL_ARMS = ("mem0_crud", "mem0_additive", "mem0_append_only", "mem0_gate", "mem0_guard", "mem0_guard_ctx", "mem0_additive_ctx")  # Mem0 baselines (cmem.baselines): valid, but not in the default list
+QA_OPTIONAL_ARMS = ("mem0_crud", "mem0_additive", "mem0_prompt_only", "mem0_never_delete", "mem0_append_only", "mem0_gate", "mem0_guard", "mem0_guard_ctx", "mem0_additive_ctx")  # Mem0 baselines (cmem.baselines): valid, but not in the default list
 QA_METRICS = {"em": ("EM", True), "f1": ("token F1", False), "bleu1": ("BLEU-1", False), "judge_acc": ("judge accuracy", True)}
 ITEM_METRICS = {"memories": "active memories", "blocked": "blocked operations", "appended": "appended memories",
                 "ingress_added": "ingress-added memories", "append_skipped": "duplicate appends skipped",

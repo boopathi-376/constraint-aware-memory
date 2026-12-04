@@ -192,12 +192,19 @@ class LLMClient(ABC):
             "failures": 0,
             "repairs": 0,
             "context_overflows": 0,
+            "prompt_tokens": 0,  # tokens the server reports for the prompts / the completions of the REAL calls (cache hits cost none)
+            "completion_tokens": 0,
+            "wall_ms": 0,  # milliseconds spent in successful real calls (without throttling and retry waits)
         }
         self._local = threading.local()  # per thread: did the call in progress overflow the context window?
 
-    def _bump(self, name: str) -> None:
+    def _bump(self, name: str, n: int = 1) -> None:
         with self._stats_lock:
-            self.stats[name] += 1
+            self.stats[name] += n
+
+    def note_usage(self, prompt_tokens: Optional[int], completion_tokens: Optional[int]) -> None:
+        """Called by a provider with the token counts its server reported for the call in progress (None = not reported)."""
+        self._local.usage = (int(prompt_tokens or 0), int(completion_tokens or 0))
 
     def _throttle(self) -> None:
         """Space real provider calls at least 60 / requests_per_minute seconds apart (cache hits never wait).
@@ -259,7 +266,12 @@ class LLMClient(ABC):
                 self._bump("calls")
                 self._local.overflow = False
                 self._local.schema = schema
+                self._local.usage = (0, 0)
+                started = time.monotonic()
                 text = self._complete(messages, json_mode)
+                self._bump("wall_ms", int(round((time.monotonic() - started) * 1000)))
+                self._bump("prompt_tokens", self._local.usage[0])
+                self._bump("completion_tokens", self._local.usage[1])
             except LLMError:
                 self._bump("failures")
                 raise

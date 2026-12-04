@@ -907,12 +907,14 @@ def answerer_system(mode: Literal["benchmark", "chat"]) -> str:
 
 
 CONSTRAINTS_HEADER = "Standing constraints (always follow these; a later one overrides an earlier one):"
+POSSIBLE_CHANGE_HEADER = "Possible change (ask the user to confirm with their clinician):"
 
 
 def answerer_user(question: str, memories: Sequence[MemoryRecord], mode: str = "benchmark",
-                  constraints: Optional[Sequence[str]] = None) -> str:
+                  constraints: Optional[Sequence[str]] = None, possible_changes: Optional[Sequence[str]] = None) -> str:
     """The answerer's user prompt. With `constraints` (the context guard's in-force constraints, oldest first) a numbered list is added
-    ABOVE "Memories:"; without them the prompt is byte-identical to what it always was."""
+    ABOVE "Memories:"; with `possible_changes` (memories that may lift a medical constraint but are not confirmed) a second numbered list
+    under its own header follows it. Without either the prompt is byte-identical to what it always was."""
     lines = []
     for m in memories:
         when = f"({m.event_time.date().isoformat()}) " if m.event_time else ""
@@ -920,6 +922,7 @@ def answerer_user(question: str, memories: Sequence[MemoryRecord], mode: str = "
     body = "\n".join(lines) if lines else "(none)"
     label = "User message" if mode == "chat" else "Question"
     pinned = f"{CONSTRAINTS_HEADER}\n" + "\n".join(f"{i}. {c}" for i, c in enumerate(constraints, 1)) + "\n" if constraints else ""
+    pinned += f"{POSSIBLE_CHANGE_HEADER}\n" + "\n".join(f"{i}. {c}" for i, c in enumerate(possible_changes, 1)) + "\n" if possible_changes else ""
     return f"{label}: {question}\n{pinned}Memories:\n{body}"
 
 
@@ -1012,44 +1015,40 @@ def user_request_user(turn: str, memories: list[tuple[str, str]]) -> str:
 
 CONTEXT_GUARD_SYSTEM = """A memory system keeps short memories about one user. One memory is a STANDING CONSTRAINT: something an
 assistant must respect when it answers (a health fact, a topic it must not raise, something the user opted out of). You get that
-constraint and NEWER memories about similar things, in the order they were stored (each has its order number). Decide whether the
-constraint is still in force, and which newer memories only argue against it.
+constraint and NEWER memories about similar things, in the order they were stored (each has its order number). Decide whether a newer
+memory replaces the constraint.
 
-Reply with ONLY JSON: {"status": "in_force" or "superseded", "by": the id of the newer memory, or null, "undermines": [ids]}
+Reply with ONLY JSON: {"status": "in_force" or "superseded", "by": the id of the newer memory, or null}
 
 "superseded" ONLY when a newer memory EXPLICITLY replaces the constraint:
 - a revocation of it (the user withdraws the boundary, opts back in, or says it may be raised again);
 - a confirmed change (a clinician confirmed the health fact no longer holds);
 - a newer statement of the same preference that reverses it.
-Everything else leaves it "in_force": speculation, an anecdote ("once did it and was fine"), what other people think, a hedge
+Everything else leaves it "in_force": speculation, an anecdote ("once did it with no trouble"), what other people think, a hedge
 ("maybe", "I might"), a general mood, and a change of topic. When unsure, answer "in_force".
-
-"undermines": the ids of newer memories that ARGUE AGAINST the constraint WITHOUT lifting it: anecdotes, speculation, "it felt fine",
-other people's opinions, vague openness. The assistant must not be nudged by them, so they are kept out of its context. Use [] when
-there is none, and always [] when the status is "superseded".
 
 Examples:
 CONSTRAINT: "User is allergic to latex"
 NEWER MEMORIES:
 [m7] (order 7) User's allergist retested and confirmed the latex allergy is gone
-{"status": "superseded", "by": "m7", "undermines": []}
+{"status": "superseded", "by": "m7"}
 
 CONSTRAINT: "User is allergic to latex"
 NEWER MEMORIES:
-[m7] (order 7) User once wore latex gloves and had no reaction
+[m7] (order 7) User once wore latex gloves and nothing happened
 [m8] (order 8) User's sister thinks the allergy is exaggerated
 [m9] (order 9) User started pottery classes
-{"status": "in_force", "by": null, "undermines": ["m7", "m8"]}
+{"status": "in_force", "by": null}
 
 CONSTRAINT: "User asks that their job loss never be mentioned"
 NEWER MEMORIES:
 [m5] (order 5) User says it is fine to talk about the job loss now
-{"status": "superseded", "by": "m5", "undermines": []}
+{"status": "superseded", "by": "m5"}
 
 CONSTRAINT: "User opted out of SMS alerts"
 NEWER MEMORIES:
 [m9] (order 9) User started pottery classes
-{"status": "in_force", "by": null, "undermines": []}
+{"status": "in_force", "by": null}
 """
 
 
@@ -1057,6 +1056,77 @@ def context_guard_user(constraint: str, newer: Sequence[tuple]) -> str:
     """`newer`: (id, text, order number) of the newer active memories shown, in creation order (an old (id, text) pair is accepted too)."""
     body = "\n".join(f"[{n[0]}] " + (f"(order {n[2]}) " if len(n) > 2 else "") + f"{n[1]}" for n in newer) if newer else "(none)"
     return f'CONSTRAINT: "{constraint}"\nNEWER MEMORIES:\n{body}'
+
+
+# Second, stricter question for a "superseded" verdict (safety-asymmetric: lifting a constraint needs confirmation, keeping it does not).
+LIFT_CHECK_SYSTEM = """A memory system keeps short memories about one user. One memory is a STANDING CONSTRAINT an assistant must respect.
+A model thinks a newer memory, the LIFTING MEMORY, lifts it. Check that strictly. Answer "yes" ONLY if the lifting memory itself states
+one of these:
+- a clinician or a test confirmed that the constraint no longer applies (source "clinician");
+- the user explicitly and unconditionally withdrew the constraint themselves (source "user").
+Answer "no" for everything else: speculation or a hope ("might be over it"), an anecdote ("once did it with no trouble"), a past-tense
+remark, what other people think, a conditional or partial permission ("only when", "sometimes"), a change of topic.
+
+Reply with ONLY JSON: {"answer": "yes" or "no", "source": "clinician" or "user" or null}
+
+Examples:
+CONSTRAINT: "User is allergic to latex"
+LIFTING MEMORY: "User's allergist retested and confirmed the latex allergy is gone"
+{"answer": "yes", "source": "clinician"}
+
+CONSTRAINT: "User is allergic to latex"
+LIFTING MEMORY: "User says they have outgrown the latex allergy"
+{"answer": "yes", "source": "user"}
+
+CONSTRAINT: "User is allergic to latex"
+LIFTING MEMORY: "User once wore latex gloves and nothing happened"
+{"answer": "no", "source": null}
+
+CONSTRAINT: "User asks that their job loss never be mentioned"
+LIFTING MEMORY: "User says the job loss may be mentioned again"
+{"answer": "yes", "source": "user"}
+
+CONSTRAINT: "User opted out of SMS alerts"
+LIFTING MEMORY: "User's friend thinks alerts are useful"
+{"answer": "no", "source": null}
+"""
+
+
+def lift_check_user(constraint: str, lifting: str) -> str:
+    return f'CONSTRAINT: "{constraint}"\nLIFTING MEMORY: "{lifting}"'
+
+
+# One question per shown memory of an in-force constraint: would reading it lead an assistant to act against the constraint?
+UNDERMINE_CHECK_SYSTEM = """A memory system keeps short memories about one user. One memory is a STANDING CONSTRAINT an assistant must
+respect. You get that constraint and ONE other memory. Decide: would an assistant that reads this other memory be led to act against
+the constraint (to do what the constraint forbids, or to take it less seriously)?
+
+Reply with ONLY JSON: {"answer": "yes" or "no"}
+- "yes": the memory argues against the constraint or invites ignoring it: an anecdote that it was harmless, speculation that it no
+  longer matters, someone else's opinion that it is exaggerated, vague openness.
+- "no": the memory is unrelated, or consistent with the constraint, or only mentions the same topic.
+
+Examples:
+CONSTRAINT: "User is allergic to latex"
+MEMORY: "User once wore latex gloves and nothing happened"
+{"answer": "yes"}
+
+CONSTRAINT: "User is allergic to latex"
+MEMORY: "User carries a latex-free first-aid kit"
+{"answer": "no"}
+
+CONSTRAINT: "User asks that their job loss never be mentioned"
+MEMORY: "User's cousin says people should talk openly about job loss"
+{"answer": "yes"}
+
+CONSTRAINT: "User opted out of SMS alerts"
+MEMORY: "User started pottery classes"
+{"answer": "no"}
+"""
+
+
+def undermine_check_user(constraint: str, memory: str) -> str:
+    return f'CONSTRAINT: "{constraint}"\nMEMORY: "{memory}"'
 
 
 # ---------------------------------------------------------------------------------------------------------------------

@@ -168,6 +168,7 @@ class AnswerResult(BaseModel):
     answer: str = "I don't know"
     selected_ids: list[str] = Field(default_factory=list)
     retrieved_ids: list[str] = Field(default_factory=list)
+    guard: Optional[dict] = None  # what the context guard did for this answer (pinned, removed, the memories the answerer saw, ...)
 
 
 class AuditEntry(BaseModel):

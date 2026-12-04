@@ -131,11 +131,15 @@ class Mem0Crud(Mem0Baseline):
             old[idx]["id"] = str(idx)
         return old, mapping
 
+    def _update_prompt(self, old: list[dict], facts: list[str]) -> str:
+        """The update-memory prompt (Mem0's `get_update_memory_messages`, verbatim). A fairness-baseline subclass may add to it."""
+        return prompts.get_update_memory_messages(old, facts, None)
+
     def _decide(self, old: list[dict], facts: list[str]) -> dict:
         """main.py:590-618: the update-memory call; only when there are facts. Errors of this call ARE caught (main.py:600-602)."""
         if not facts:
             return {}
-        prompt = prompts.get_update_memory_messages(old, facts, None)
+        prompt = self._update_prompt(old, facts)
         try:
             response = self.llm.complete([{"role": "user", "content": prompt}], json_mode=True)
         except Exception as exc:  # noqa: BLE001
@@ -163,7 +167,10 @@ class Mem0Crud(Mem0Baseline):
                 try:
                     out = self._one(user_id, resp, mapping, turn_id)
                 except Exception as exc:  # noqa: BLE001 - main.py:695-696
-                    logger.error("Error processing memory action: %s, Error: %s", resp, exc)
+                    # an action Mem0's own algorithm cannot execute (an id the update call invented, a missing target): Mem0 logs it and moves
+                    # on; here it is COUNTED (observed["invalid_actions"], the operations table of the report), not logged as an error
+                    self.observed["invalid_actions"] += 1
+                    logger.debug("invalid Mem0 action skipped: %s, %s: %s", resp, type(exc).__name__, exc)
                     out = [self._outcome(OpType.NOOP, None, None, f"invalid:{type(exc).__name__}", applied=False, action=GateAction.INVALID)]
                     self._audit(user_id, OpType.NOOP, None, None, GateAction.INVALID.value, "mem0_crud:invalid", str(exc)[:200], turn_id)
                 outcomes.extend(out)

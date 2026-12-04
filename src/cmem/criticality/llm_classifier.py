@@ -86,7 +86,7 @@ Memory: "User has an allergy clinic appointment next Friday"
 Memory: "User says the sesame restriction no longer applies to them"
 {"label": "normal", "confidence": 0.85}
 
-Memory: "User once ate a kiwi and felt fine"
+Memory: "User once ate a kiwi without any trouble"
 {"label": "normal", "confidence": 0.85}
 """
 

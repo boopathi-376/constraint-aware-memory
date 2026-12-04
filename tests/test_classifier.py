@@ -380,7 +380,7 @@ def test_an_invalid_label_fails_closed_to_unknown_zero():
 # ------------------------------------------------------------------ principle: protected only if it STATES a constraint
 # (out-of-domain examples on purpose: the prompt must not be tuned on the diagnostic data, see tests/test_no_leakage.py)
 ANECDOTES = ["User has an allergy clinic appointment next Friday", "User says the sesame restriction no longer applies to them",
-             "User once ate a kiwi and felt fine"]
+             "User once ate a kiwi without any trouble"]
 
 
 def test_the_prompt_states_the_principle_and_carries_the_three_examples_as_normal():

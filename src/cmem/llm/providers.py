@@ -86,6 +86,8 @@ class OllamaClient(LLMClient):
             raise LLMError(f"unexpected Ollama response: {resp.text[:300]}") from exc
         count = body.get("prompt_eval_count") if isinstance(body, dict) else None
         self.check_context(messages, count if isinstance(count, int) else None)
+        done = body.get("eval_count") if isinstance(body, dict) else None
+        self.note_usage(count if isinstance(count, int) else None, done if isinstance(done, int) else None)
         return text
 
 
@@ -155,7 +157,11 @@ class OpenAICompatClient(LLMClient):
                     break
         _check_status(resp)
         try:
-            return str(resp.json()["choices"][0]["message"]["content"] or "")
+            body = resp.json()
+            usage = body.get("usage") if isinstance(body, dict) else None
+            if isinstance(usage, dict):  # OpenAI-compatible servers report tokens in `usage`
+                self.note_usage(usage.get("prompt_tokens"), usage.get("completion_tokens"))
+            return str(body["choices"][0]["message"]["content"] or "")
         except (KeyError, IndexError, TypeError, ValueError) as exc:
             raise LLMError(f"unexpected chat/completions response: {resp.text[:300]}") from exc
 
