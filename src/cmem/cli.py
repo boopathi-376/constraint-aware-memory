@@ -458,6 +458,24 @@ def _eval_qa(dataset: str, data: Path, arms: Optional[str], classifier: str, out
                "results.jsonl, summary.json, report.md, results.csv, run.json")
 
 
+@app.command("obligations-eval")
+def obligations_eval_command(
+    data: Path = typer.Option(..., help="An obligation benchmark file, e.g. data/obligations/dev.jsonl (format: data/obligations/TEMPLATE.md)."),
+    rules: str = typer.Option("newest,protected,weighted,ours", help="Comma-separated update rules to compare."),
+    labels: str = typer.Option("oracle", help="Where the claims come from: oracle = the gold claims of the benchmark (the only mode built)."),
+    out: Path = typer.Option(Path("outputs/obligations_oracle"), help="Output directory (results.jsonl, summary.json, report.md)."),
+) -> None:
+    """Oracle evaluation of the obligation ledger: feed the gold claims to each update rule and compare the final state with the gold."""
+    from cmem.research.eval.obligations_eval import run_obligations_eval
+
+    try:
+        result = run_obligations_eval(data, [r.strip() for r in rules.split(",") if r.strip()], labels, out)
+    except (ValueError, FileNotFoundError) as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    typer.echo((out / "report.md").read_text(encoding="utf-8"))
+    typer.echo(f"{result['summary']['cases']} cases x {len(result['summary']['rules'])} rules. Files in {out}: results.jsonl, summary.json, report.md")
+
+
 @app.command("compare")
 def compare_command(
     dirs: list[Path] = typer.Argument(..., help="Evaluation output directories (each with summary.json and run.json)."),

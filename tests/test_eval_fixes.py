@@ -502,7 +502,7 @@ def test_replay_applies_the_same_filter(tmp_path):
 # ------------------------------------------------------------------ 7. the dirty-tree guard
 def test_git_info_ignores_untracked_files_but_not_modified_tracked_ones(tmp_path):
     def git(*args):
-        subprocess.run(["git", "-c", "user.email=a@b.c", "-c", "user.name=t", *args], cwd=tmp_path, check=True, capture_output=True)
+        subprocess.run(["git", "-c", "user.email=a@b.c", "-c", "user.name=t", *args], cwd=tmp_path, check=True, capture_output=True, stdin=subprocess.DEVNULL)
 
     git("init", "-q")
     (tmp_path / "a.txt").write_text("a", encoding="utf-8")

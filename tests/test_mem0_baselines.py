@@ -380,7 +380,7 @@ def test_nothing_imports_or_depends_on_mem0ai():
     pyproject = (ROOT / "pyproject.toml").read_text(encoding="utf-8").lower()
     assert "mem0ai" not in pyproject and "mem0" not in pyproject.replace("mem0_baselines", "")
     code = "import sys, cmem.baselines.mem0_crud, cmem.baselines.mem0_additive\nprint(sorted(m for m in sys.modules if m == 'mem0' or m.startswith('mem0.') or m.startswith('cmem.research')))"
-    out = subprocess.run([sys.executable, "-W", "ignore", "-c", code], capture_output=True, text=True, check=True).stdout
+    out = subprocess.run([sys.executable, "-W", "ignore", "-c", code], capture_output=True, text=True, check=True, stdin=subprocess.DEVNULL).stdout
     assert out.strip() == "[]"  # neither mem0 nor cmem.research is loaded by the baselines
 
 

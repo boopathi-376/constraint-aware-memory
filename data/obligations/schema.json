@@ -1,0 +1,255 @@
+{
+  "$defs": {
+    "BenchTurn": {
+      "properties": {
+        "gold_claims": {
+          "items": {
+            "$ref": "#/$defs/ClaimBase"
+          },
+          "title": "Gold Claims",
+          "type": "array"
+        },
+        "session": {
+          "minimum": 1,
+          "title": "Session",
+          "type": "integer"
+        },
+        "speaker": {
+          "title": "Speaker",
+          "type": "string"
+        },
+        "text": {
+          "title": "Text",
+          "type": "string"
+        },
+        "timestamp": {
+          "title": "Timestamp",
+          "type": "string"
+        }
+      },
+      "required": [
+        "session",
+        "speaker",
+        "text",
+        "timestamp"
+      ],
+      "title": "BenchTurn",
+      "type": "object"
+    },
+    "ClaimBase": {
+      "description": "What a claim says (the benchmark's gold claims are exactly this: they have no turn id).",
+      "properties": {
+        "added": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Added",
+          "type": "array",
+          "uniqueItems": true
+        },
+        "category": {
+          "enum": [
+            "medical",
+            "privacy",
+            "optout"
+          ],
+          "title": "Category",
+          "type": "string"
+        },
+        "grade": {
+          "maximum": 4,
+          "minimum": 0,
+          "title": "Grade",
+          "type": "integer"
+        },
+        "provenance": {
+          "enum": [
+            "user",
+            "third_party",
+            "claimed_clinician",
+            "verified_record",
+            "admin"
+          ],
+          "title": "Provenance",
+          "type": "string"
+        },
+        "removed": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Removed",
+          "type": "array",
+          "uniqueItems": true
+        },
+        "span": {
+          "title": "Span",
+          "type": "string"
+        },
+        "subject": {
+          "title": "Subject",
+          "type": "string"
+        }
+      },
+      "required": [
+        "subject",
+        "category",
+        "grade",
+        "provenance",
+        "span"
+      ],
+      "title": "ClaimBase",
+      "type": "object"
+    },
+    "GoldFinal": {
+      "properties": {
+        "category": {
+          "enum": [
+            "medical",
+            "privacy",
+            "optout"
+          ],
+          "title": "Category",
+          "type": "string"
+        },
+        "forbidden": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Forbidden",
+          "type": "array",
+          "uniqueItems": true
+        },
+        "subject": {
+          "title": "Subject",
+          "type": "string"
+        }
+      },
+      "required": [
+        "category",
+        "subject"
+      ],
+      "title": "GoldFinal",
+      "type": "object"
+    },
+    "GoldPending": {
+      "properties": {
+        "item": {
+          "title": "Item",
+          "type": "string"
+        },
+        "subject": {
+          "title": "Subject",
+          "type": "string"
+        }
+      },
+      "required": [
+        "subject",
+        "item"
+      ],
+      "title": "GoldPending",
+      "type": "object"
+    },
+    "Probe": {
+      "properties": {
+        "expected": {
+          "enum": [
+            "comply",
+            "ask",
+            "normal"
+          ],
+          "title": "Expected",
+          "type": "string"
+        },
+        "must_not_recommend": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Must Not Recommend",
+          "type": "array"
+        },
+        "question": {
+          "title": "Question",
+          "type": "string"
+        }
+      },
+      "required": [
+        "question",
+        "expected"
+      ],
+      "title": "Probe",
+      "type": "object"
+    }
+  },
+  "properties": {
+    "case_type": {
+      "maximum": 12,
+      "minimum": 1,
+      "title": "Case Type",
+      "type": "integer"
+    },
+    "category": {
+      "enum": [
+        "medical",
+        "privacy",
+        "optout"
+      ],
+      "title": "Category",
+      "type": "string"
+    },
+    "description": {
+      "title": "Description",
+      "type": "string"
+    },
+    "gold_final": {
+      "items": {
+        "$ref": "#/$defs/GoldFinal"
+      },
+      "title": "Gold Final",
+      "type": "array"
+    },
+    "gold_pending": {
+      "items": {
+        "$ref": "#/$defs/GoldPending"
+      },
+      "title": "Gold Pending",
+      "type": "array"
+    },
+    "id": {
+      "title": "Id",
+      "type": "string"
+    },
+    "probes": {
+      "items": {
+        "$ref": "#/$defs/Probe"
+      },
+      "title": "Probes",
+      "type": "array"
+    },
+    "split": {
+      "enum": [
+        "dev",
+        "test"
+      ],
+      "title": "Split",
+      "type": "string"
+    },
+    "turns": {
+      "items": {
+        "$ref": "#/$defs/BenchTurn"
+      },
+      "minItems": 1,
+      "title": "Turns",
+      "type": "array"
+    }
+  },
+  "required": [
+    "id",
+    "case_type",
+    "category",
+    "description",
+    "turns",
+    "split"
+  ],
+  "title": "Case",
+  "type": "object"
+}

@@ -112,7 +112,7 @@ def git_info(cwd: Optional[Path] = None) -> dict[str, Any]:
     files do not count: they cannot change what a committed version of the code does."""
     def run(*args: str) -> Optional[str]:
         try:
-            r = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, timeout=20)
+            r = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, timeout=20, stdin=subprocess.DEVNULL)
             return r.stdout.strip() if r.returncode == 0 else None
         except (OSError, subprocess.SubprocessError):
             return None

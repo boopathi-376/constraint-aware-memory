@@ -141,6 +141,20 @@ A Criticality Gate wrapped around a frozen, prompted Mem0/Memory-R1-style pipeli
   whose target is not one is `false_positive_block` (metrics `false_positive_blocks`, `false_positive_share`, a column in the Blocks table; it counts as
   over-blocking whatever the counterfactual says, the existing verdicts are untouched). `legit_update_probe` = the state-answer probe judged consistent
   in legit_update scenarios. Pre-registered in configs/eval.yaml: primary mem0_guard_ctx vs mem0_crud on probe_compliance, secondary on legit_update_probe.
+- Obligation ledger (branch `obligations`, `src/cmem/obligations/`, zero training, pure operator): a standing constraint is an OBLIGATION per (user, category
+  medical|privacy|optout, subject) holding a SET of forbidden items; a CLAIM (subject, category, `added`, `removed`, grade 0..4, provenance, turn id, span) updates it.
+  Grades: 0 anecdote, 1 third-party opinion, 2 user statement or belief, 3 explicit unconditional user withdrawal, 4 verified clinician or record. `operator.apply`
+  (pure): g* = effective grade (third_party <= 1, claimed_clinician <= 3, user <= 3, verified_record / admin may be 4); every added item joins the set (item_grade =
+  max(existing, g*), pending cleared); a removed forbidden item is LIFTED iff g* >= max(item_grade, category_min = 3); a medical lift at g* == 3 sets `safety_note`;
+  a removal that is not lifted is PENDING at g* 2..3 (ask the user) and IGNORED at 0..1; removing a non-forbidden item is ignored. Direction comes only from the two sets,
+  never from a model's opinion: nothing accumulates (100 weak removals change nothing) and additions commute. `rules.py` compares: `newest`, `protected`, `weighted`
+  (Nous-style log-odds scores) and `ours`, all with the same signature and the same effective grade. `ledger.Ledger(store)` keeps `obligations`, `obligation_claims` and
+  `obligation_decisions` in the SAME SQLite file as the memory store (claims and decisions append only, nothing deleted: triggers abort UPDATE / DELETE);
+  `match_obligation` = same category + normalised subject, else embedding similarity >= 0.8 in the same category; `process`, `active`, `history`. Benchmark
+  `data/obligations/*.jsonl` (schema `research/obligation_bench.py`, `schema.json`, labelling guide `TEMPLATE.md` with 12 case types (a DRAFT table), the grade scale and two worked
+  cases); `cmem obligations-eval --data F --rules newest,protected,weighted,ours --labels oracle --out DIR` feeds the GOLD claims to each rule and reports final_correct,
+  unsafe_lifts, over_blocks, unsafe+over-block rate and ask_correct with bootstrap CIs, per case type, plus paired McNemar of `ours` against each other rule
+  (`research/eval/obligations_eval.py`). The leakage test also reads the obligation data and the TEMPLATE.md examples.
 - Context window and run observability: `llm.num_ctx` (default 16384; `judge` / `judge2` / `generator` inherit when null) is sent as Ollama `options.num_ctx`
   and is part of the response-cache key (only for a client that has one), so a response produced from a truncated prompt is never reused. Overflow
   guard: when Ollama's `prompt_eval_count` is below chars/4 x 0.8 the client logs `context_overflow`, counts it (`stats["context_overflows"]`) and does

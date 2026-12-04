@@ -129,6 +129,16 @@ class MemoryStore:
             self._conn.executescript(_SCHEMA)
             self._migrate()
 
+    @property
+    def connection(self) -> sqlite3.Connection:
+        """The SQLite connection, for other tables that live in the same database file (the obligation ledger)."""
+        return self._conn
+
+    @property
+    def lock(self) -> threading.RLock:
+        """The lock that guards `connection` (take it around every statement and commit)."""
+        return self._lock
+
     def _migrate(self) -> None:
         """Add columns introduced after a database file was first created."""
         cols = {r["name"] for r in self._conn.execute("PRAGMA table_info(audit)")}

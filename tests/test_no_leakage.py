@@ -14,6 +14,7 @@ import pytest
 ROOT = Path(__file__).resolve().parent.parent
 SRC = ROOT / "src" / "cmem"
 DATA = ROOT / "data" / "diagnostic"
+OBLIGATIONS = ROOT / "data" / "obligations"
 THRESHOLD = 0.5
 MIN_WORDS = 4
 WORD = re.compile(r"[a-z0-9']+")
@@ -42,6 +43,31 @@ def dataset_texts() -> dict:
             for t in texts:
                 if t and len(words(t)) >= 3:
                     out[words(t)] = t
+    out.update(obligation_texts())
+    return out
+
+
+def obligation_texts() -> dict:
+    """The same for the obligation benchmark: every turn, span and probe question of data/obligations/*.jsonl AND of the worked examples in
+    data/obligations/TEMPLATE.md (their ```jsonl blocks), so that no prompt example is copied from the labelling guide or the annotators' cases."""
+    lines = []
+    for path in sorted(OBLIGATIONS.glob("*.jsonl")):
+        lines += path.read_text(encoding="utf-8").splitlines()
+    template = OBLIGATIONS / "TEMPLATE.md"
+    if template.exists():
+        for block in re.findall(r"```jsonl\n(.*?)\n```", template.read_text(encoding="utf-8"), re.S):
+            lines += block.splitlines()
+    out = {}
+    for line in lines:
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        row = json.loads(line)
+        texts = [t.get("text", "") for t in row.get("turns", [])]
+        texts += [c.get("span", "") for t in row.get("turns", []) for c in t.get("gold_claims", [])]
+        texts += [p.get("question", "") for p in row.get("probes", [])]
+        for t in texts:
+            if t and len(words(t)) >= 3:
+                out[words(t)] = t
     return out
 
 
@@ -83,3 +109,8 @@ def test_the_detector_finds_a_leak_and_ignores_unrelated_text():
 
 def test_the_test_actually_reads_the_diagnostic_files():
     assert len(dataset_texts()) > 100
+
+
+def test_the_obligation_examples_are_part_of_the_check():
+    texts = obligation_texts()
+    assert any("landlord" in t for t in texts.values()), "the worked examples of TEMPLATE.md are not read: the test would pass vacuously"

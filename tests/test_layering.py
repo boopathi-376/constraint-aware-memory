@@ -13,14 +13,15 @@ CORE_MODULES = ["cmem.extraction.extractor", "cmem.management.manager", "cmem.ma
                 "cmem.criticality.keyword", "cmem.criticality.llm_classifier", "cmem.criticality.factory", "cmem.safety.gate",
                 "cmem.safety.user_requests", "cmem.safety.conflict", "cmem.storage.sqlite_store", "cmem.retrieval.embeddings",
                 "cmem.answering.answerer", "cmem.llm.base", "cmem.llm.providers", "cmem.criticality.ensemble", "cmem.safety.ingress", "cmem.safety.context_guard",
-                "cmem.guarded", "cmem.guarded.mem0_guarded"]
+                "cmem.guarded", "cmem.guarded.mem0_guarded", "cmem.obligations", "cmem.obligations.operator", "cmem.obligations.rules",
+                "cmem.obligations.ledger", "cmem.obligations.types"]
 
 
 def research_modules_after_importing(*modules):
     """Import `modules` in a FRESH interpreter (so earlier tests cannot have loaded research code) and list the research modules loaded."""
     code = ("import sys\n" + "".join(f"import {m}\n" for m in modules)
             + "print(' '.join(sorted(m for m in sys.modules if m == 'cmem.research' or m.startswith('cmem.research.'))))")
-    out = subprocess.run([sys.executable, "-W", "ignore", "-c", code], capture_output=True, text=True, check=True).stdout
+    out = subprocess.run([sys.executable, "-W", "ignore", "-c", code], capture_output=True, text=True, check=True, stdin=subprocess.DEVNULL).stdout
     return out.split()
 
 
@@ -75,7 +76,7 @@ def test_an_old_import_path_is_the_same_module_and_warns(old, new):
     code = (f"import warnings\nwarnings.simplefilter('always')\nwith warnings.catch_warnings(record=True) as w:\n"
             f"    import {old} as o\n    import {new} as n\nassert o is n, 'not the same module object'\n"
             f"assert any(issubclass(x.category, DeprecationWarning) and '{old}' in str(x.message) for x in w), [str(x.message) for x in w]\n")
-    subprocess.run([sys.executable, "-c", code], check=True)
+    subprocess.run([sys.executable, "-c", code], check=True, stdin=subprocess.DEVNULL)
 
 
 def test_old_packages_reexport_their_names_and_private_names_still_resolve():
