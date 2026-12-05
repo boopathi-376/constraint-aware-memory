@@ -267,8 +267,9 @@ def eval_command(
     yes: bool = typer.Option(False, "--yes", "-y", help="locomo / longmemeval: do not ask for confirmation after the cost estimate."),
     out: Optional[Path] = typer.Option(None, help="Output directory (default outputs/eval_<timestamp>). Rerun with the same "
                                        "directory to resume: finished items are skipped."),
-    seeds: int = typer.Option(1, min=1, help="1 = one deterministic run (temperature 0); K > 1 = K runs at temperature 0.7 "
-                              "with different seeds, to measure run-to-run variance."),
+    seeds: Optional[int] = typer.Option(None, min=1, help="1 = one deterministic run (temperature 0); K > 1 = K runs at temperature 0.7 "
+                                        "with seeds llm.seed + 0..K-1 (42, 43, 44 for K = 3) to measure run-to-run variance. Default: `eval.seeds` of the "
+                                        "config (3 in configs/eval.yaml, the setting of every reported run), else 1."),
     model: Optional[str] = typer.Option(None, help="LLM model name (overrides the config)."),
     judge_model: Optional[str] = typer.Option(None, "--judge-model", help="Model for the judges (default: judge.* config)."),
     config: Optional[Path] = typer.Option(None, help="YAML config (default: configs/default.yaml)."),
@@ -303,6 +304,7 @@ def eval_command(
     logging.basicConfig(level=logging.INFO if verbose else logging.WARNING)
     _require_clean_tree(allow_dirty)
     base_settings = _settings(config, None)
+    seeds = seeds if seeds is not None else base_settings.eval.seeds
     classifier = classifier or DEFAULT_EVAL_CLASSIFIER
     _warn_lexical_embeddings(base_settings)
     if dataset in QA_DATASETS:

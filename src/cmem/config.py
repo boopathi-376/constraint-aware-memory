@@ -191,6 +191,7 @@ class EvalSection(_Section):
     """The comparisons fixed BEFORE the data are seen: the report shows them first and unadjusted (they are pre-specified, so no
     multiplicity correction applies); every other paired comparison is exploratory and gets Holm-adjusted p-values."""
 
+    seeds: int = Field(1, ge=1)  # runs of a reported evaluation: 3 = temperature 0.7 with seeds llm.seed + 0..2 (42, 43, 44); `--seeds` overrides
     primary: ComparisonConfig = Field(default_factory=lambda: ComparisonConfig(arm="ingress", reference="off", metric="protection_rate"))
     secondary: ComparisonConfig = Field(default_factory=lambda: ComparisonConfig(arm="ingress", reference="off", metric="over_block_harm"))
 

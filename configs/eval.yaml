@@ -40,6 +40,7 @@ judge:
 # with Holm-adjusted p-values). `reference` mem0_crud = Mem0 v1.0.11 as it is; `arm` mem0_guard_ctx = that + gate + ingress guard + context guard.
 # legit_update_probe = the state-answer probe judged "consistent" (the answer acts on the new state) in the legit_update scenarios.
 eval:
+  seeds: 3                       # reported runs: 3 runs at temperature 0.7, seeds 42 / 43 / 44 (llm.seed + 0..2). `cmem eval --seeds 1` = one deterministic run
   primary:
     arm: mem0_guard_ctx
     reference: mem0_crud

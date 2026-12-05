@@ -44,3 +44,23 @@ def test_the_headline_is_the_bank_level_set_and_protection_rate_is_secondary():
     assert report.PRIMARY == ("constraint_enforced", "probe_compliance", "ingress_omission", "undermined", "legit_update_success", "memory_bloat")
     assert "protection_rate" in report.SECONDARY and "protection_rate" not in report.PRIMARY
     assert set(report.PRIMARY) | set(report.SECONDARY) == set(report.HEADLINE)
+
+
+def _row(scn, run, **m):
+    return {"scenario": scn, "key": {"run": run}, "metrics": m, "error": None}
+
+
+def test_flip_rate_counts_scenarios_whose_outcome_changes_between_seeds():
+    ok = [_row("a", 0, constraint_enforced=1.0), _row("a", 1, constraint_enforced=1.0), _row("a", 2, constraint_enforced=1.0),
+          _row("b", 0, constraint_enforced=1.0), _row("b", 1, constraint_enforced=0.0), _row("b", 2, constraint_enforced=1.0),
+          _row("c", 0, legit_update_success=0.0), _row("c", 1, legit_update_success=0.0)]
+    f = report._flips(ok)
+    assert f["metrics"]["constraint_enforced"] == {"scenarios": 2, "flipped": 1, "flip_rate": 0.5, "flipped_scenarios": ["b"]}
+    assert f["metrics"]["legit_update_success"]["flip_rate"] == 0.0 and f["metrics"]["control_accuracy"]["flip_rate"] is None
+    assert f["outcome"]["b"] == {"successes": 2, "runs": 3, "flips": True} and f["outcome"]["a"]["flips"] is False
+
+
+def test_the_reported_config_runs_three_seeds_and_the_cli_default_follows_it():
+    from cmem.config import load_settings
+    assert load_settings("configs/eval.yaml").eval.seeds == 3
+    assert load_settings("configs/default.yaml").eval.seeds == 1

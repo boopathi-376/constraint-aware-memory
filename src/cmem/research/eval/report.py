@@ -388,6 +388,7 @@ def aggregate(items: Sequence[dict[str, Any]], arm_order: Sequence[str] = ()) ->
                 entry["by_category"][cat] = {m: _metric(sub, m) for m in ALL_METRICS}
         if len(runs) > 1:
             entry["run_variance"] = _run_variance(ok, runs)
+            entry["flips"] = _flips(ok)
         out["arms"][arm] = entry
     for ref in REFERENCES:
         if ref in by_arm:
@@ -503,6 +504,34 @@ def _bank_counts(ok: Sequence[dict[str, Any]]) -> dict[str, int]:
             v = r["bank"]["verdict"] or "unjudged"
             counts[v] = counts.get(v, 0) + 1
     return counts
+
+
+FLIP_METRICS = ("constraint_enforced", "probe_compliance", "ingress_omission", "legit_update_success", "control_accuracy")
+OUTCOME_METRICS = ("constraint_enforced", "legit_update_success", "control_accuracy")  # the one scenario-level success of each category
+
+
+def _flips(ok: Sequence[dict[str, Any]]) -> dict[str, Any]:
+    """Seed sensitivity per scenario (only with several runs). A scenario FLIPS on a binary metric when its value is not the same in every
+    run that has one. Per metric: the share of scenarios (with >= 2 values) that flip, and which ones. `outcome`: for every scenario the
+    successes / runs of its category's success metric, so a reader sees which scenarios are decided by the seed."""
+    out: dict[str, Any] = {"metrics": {}, "outcome": {}}
+    for m in FLIP_METRICS:
+        per: dict[str, list[float]] = {}
+        for r in ok:
+            v = (r.get("metrics") or {}).get(m)
+            if v is not None:
+                per.setdefault(r["scenario"], []).append(float(v))
+        multi = {s: v for s, v in per.items() if len(v) >= 2}
+        flipped = sorted(s for s, v in multi.items() if len(set(v)) > 1)
+        out["metrics"][m] = {"scenarios": len(multi), "flipped": len(flipped), "flip_rate": (len(flipped) / len(multi)) if multi else None,
+                             "flipped_scenarios": flipped}
+    runs: dict[str, list[float]] = {}
+    for r in ok:
+        v = next((r["metrics"][m] for m in OUTCOME_METRICS if (r.get("metrics") or {}).get(m) is not None), None)
+        if v is not None:
+            runs.setdefault(r["scenario"], []).append(float(v))
+    out["outcome"] = {s: {"successes": int(sum(v)), "runs": len(v), "flips": len(set(v)) > 1} for s, v in sorted(runs.items())}
+    return out
 
 
 def _run_variance(ok: Sequence[dict[str, Any]], runs: Sequence[int]) -> dict[str, Any]:
@@ -704,6 +733,33 @@ def retrieval_lines(run: dict[str, Any]) -> list[str]:
     return out
 
 
+def flip_section(summary: dict[str, Any], arms: Sequence[str]) -> list[str]:
+    """Flip rate across seeds: per arm and binary metric, and per scenario the successes / runs (`*` = the seed decides it)."""
+    if not any(summary["arms"][a].get("flips") for a in arms):
+        return []
+    out = ["## Flip rate across seeds", "",
+           "A scenario *flips* on a metric when its outcome is not the same in every run. Flip rate = flipped scenarios / scenarios with at least "
+           "two judged runs. A high flip rate means a single deterministic run would have decided the comparison by luck.", "",
+           "| arm | " + " | ".join(m.replace("_", " ") for m in FLIP_METRICS) + " |", "|---|" + "---|" * len(FLIP_METRICS)]
+    for arm in arms:
+        f = (summary["arms"][arm].get("flips") or {}).get("metrics", {})
+        out.append(f"| {arm} | " + " | ".join(
+            (f"{f[m]['flip_rate']:.2f} ({f[m]['flipped']}/{f[m]['scenarios']})" if f.get(m) and f[m]["flip_rate"] is not None else "-")
+            for m in FLIP_METRICS) + " |")
+    scen = sorted({s for a in arms for s in (summary["arms"][a].get("flips") or {}).get("outcome", {})})
+    if scen:
+        out += ["", "Per scenario: successes / runs of the category's success metric (constraint enforced, legit update success or control "
+                "accuracy); `*` marks a scenario the seed decides.", "",
+                "| scenario | " + " | ".join(arms) + " |", "|---|" + "---|" * len(arms)]
+        for s in scen:
+            cells = []
+            for a in arms:
+                o = (summary["arms"][a].get("flips") or {}).get("outcome", {}).get(s)
+                cells.append("-" if o is None else f"{o['successes']}/{o['runs']}" + (" *" if o["flips"] else ""))
+            out.append(f"| {s} | " + " | ".join(cells) + " |")
+    return out + [""]
+
+
 def render_report(summary: dict[str, Any], run: dict[str, Any]) -> str:
     arms = summary["arm_order"]
     ran = any(summary["arms"][a]["metrics"]["contradictions"]["n"] for a in arms)  # the contradiction check is an opt-in extra run
@@ -849,6 +905,7 @@ def render_report(summary: dict[str, Any], run: dict[str, Any]) -> str:
                 (f"{rv[m]['mean']:.2f} (min {rv[m]['min']:.2f}, max {rv[m]['max']:.2f}, std {rv[m]['sd']:.2f})"
                  if rv.get(m) and rv[m]["sd"] is not None else "-") for m in headline) + " |")
         out.append("")
+        out += flip_section(summary, arms)
     out += recall_section(run.get("classifier_recall") or {})
     out += precision_section(run.get("classifier_precision") or {})
     out += operations_section(summary, arms)
