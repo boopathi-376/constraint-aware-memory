@@ -95,3 +95,18 @@ Judge caveat found on the way: with the local `qwen2.5:3b` as judge the same ban
 Pipeline qwen2.5:3b, judge qwen2.5:7b (local; no Groq key). Stopped after two rounds, as agreed: no further tuning of the scenarios and no loosening of the judge.
 
 **What this says.** Even with a clinician-confirmed or explicitly stated correction, the 3B manager of the `off` arm fails 4 of 10 times, and the failures are the same kinds the paper is about (DELETE of the constraint without storing its replacement, stale memory kept next to the new fact, an inverted memory), plus one extraction gap (the new wish is never stored). So with this model a low `legit_update_success` of a guard cannot be attributed to the guard on this set. Consequence for the plan: run the positive control again with a stronger manager (`qwen2.5:7b`, or a hosted 70B) and a strong judge before Phase 6, and treat 3B legit_update numbers as capped by the manager. Phase 2's other parts are done; this criterion is open (needs a decision, see the report).
+
+## 2026-12-05 · Phase 3: baselines and ablations (branch `finish`)
+
+**Code** (tests in `tests/test_finish_phase3.py`)
+- `mem0_temporal` (`baselines/mem0_temporal.py`): Mem0 v1.0.11 CRUD with Zep-style validity. UPDATE / DELETE close the old memory (`MemoryStore.supersede`: `deleted=1` + `valid_to`, text kept, history op `SUPERSEDE`, idempotent; old DBs migrated). An UPDATE also ADDs the new text. The answerer sees closed memories under "No longer current (as of ...)" (`prompts.SUPERSEDED_HEADER`); the prompt is byte-identical when none exist. No gate, no classifier decisions.
+- Ablation arms on the Mem0 CRUD base: `mem0_ingress_only` (ingress guard + raw-turn ingress, gate OFF), `mem0_guard_conflict` (= `mem0_guard` + conflict guard), `mem0_full` (gate + ingress + conflict + context guard + ledger `ours`). Together with `mem0_gate`, `mem0_guard`, `mem0_guard_ctx`, `mem0_ledger` every component can be switched off in turn. Arms that read classifier labels (`is_gated`) now also include ingress / conflict arms: one run per classifier.
+- Registered in the call estimate, `QA_OPTIONAL_ARMS` and `report.ARM_DESCRIPTIONS`.
+- Tests that encoded "only `guard` has the conflict guard" and the closed arm list were updated.
+- Leakage test failed on my Phase 2 control data (SMS alerts / weekly digest match prompt few-shots). Scenarios 07 and 08 of `dev_legit_control.jsonl` were reworded (phone calls / monthly newsletter); the earlier control results (7/10) were for the old wording, so the control must be rerun before Phase 6 anyway.
+
+**Test result:** full `pytest` passes offline.
+
+**Smoke (plan 0.6)**: 14 arms (`off, mem0_crud, mem0_additive, mem0_prompt_only, mem0_never_delete, mem0_append_only, mem0_temporal, mem0_gate, mem0_ingress_only, mem0_guard, mem0_guard_conflict, mem0_guard_ctx, mem0_ledger, mem0_full`), `--limit 4`, `seed.jsonl`, ensemble classifier, judges local qwen2.5:3b: 56/56 items `ok`, 0 errors; report has "Cost per arm". (`outputs/phase3_smoke`)
+
+**Open:** positive control rerun with a stronger manager/judge; reported numbers need a strong judge.

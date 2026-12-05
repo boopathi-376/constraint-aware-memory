@@ -94,7 +94,7 @@ For each fix: write the failing test first (or un-xfail the existing one), imple
 
 ---
 
-## Phase 3: Missing baselines and ablations  ☐
+## Phase 3: Missing baselines and ablations  ☑
 
 1. **Temporal-validity baseline (Zep-style)**, arm `mem0_temporal`: Mem0 v1.0.11 CRUD, but UPDATE and DELETE never destroy anything. The old memory gets `valid_to = now` and stays stored. The answerer sees current memories, plus superseded ones under the header "No longer current (as of <date>):". No classifier and no gate. Implement it as an op policy plus answerer formatting, and add tests.
 2. **Ablations**, all on the Mem0 CRUD base, one component switched off at a time. Check each exists in `research.replay.ARMS`; add the missing ones with tests:
