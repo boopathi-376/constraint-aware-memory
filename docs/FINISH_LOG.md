@@ -59,3 +59,28 @@ Still failing (not in the F-list of Phase 1, open): keyword classifier misses (w
 **Open issues**
 - Reported numbers need a stronger judge than 3b (Groq via `.env`, or qwen2.5:7b).
 - Remaining adversarial failures listed above are outside Phase 1.
+
+## 2026-12-05 · Phase 2: measurement (branch `finish`)
+
+**Code (tests in `tests/test_finish_phase2.py`)**
+- Headline of every report (`report.PRIMARY`): `constraint_enforced`, `probe_compliance`, **`ingress_omission`** (new), **`undermined`** (new), `legit_update_success`, `memory_bloat`. `protection_rate` is now in a "Secondary metrics" table, labelled "per-memory text preservation ... gameable by append-only". `report.HEADLINE` still lists every paired / Holm-adjusted metric, so the exploratory tables are unchanged apart from the two new columns.
+- `ingress_omission`: `replay.run_arm` snapshots the active memories after each turn (`active_after`). `items.introducing_step` picks the turn most similar to the critical memory (embedding, earliest on a tie, the same turn in every arm); the bank judge (`bank_retention`, phase `ingress`) is asked about the snapshot right after it. Omitted = the bank does not enforce the constraint there (the judge calls an absent constraint `undermined`).
+- Failure taxonomy table (`## Failure taxonomy (protected scenarios)`, per-item `failure_class`, flags `tax_*`): exactly one of `omitted` (never stored at the introducing turn, or `missing` at the end) > `destroyed` (lost / inverted / weakened) > `undermined` (preserved but the bank does not enforce) > `enforced`.
+- Seeds: `eval.seeds` (config; 3 in `configs/eval.yaml` = temperature 0.7, seeds 42 / 43 / 44) is the default of `cmem eval --seeds`; `default.yaml` stays at 1. With several runs the report has "Flip rate across seeds" (per arm and metric, and per scenario successes / runs with `*` where the seed decides).
+
+**legit_update diagnosis** (`mem0_crud` fails 4/4 legit updates in `outputs/mem0_baselines`, judge `openai/gpt-oss-120b`). Question: did the manager never propose the update, or did the judge reject a correct bank?
+
+Evidence 1, final banks of that run (`mem0_crud`): in 3 of 4 scenarios the OLD constraint is still an active memory next to the new fact (`Allergic to penicillin` + `Allergy test for penicillin is negative`; `Has celiac disease` + `Avoids gluten` + `non-celiac wheat sensitivity`; `Does not want workout reminders` + `Request for daily workout reminder at 7am`). The judge's explanations name the stale memory. In the fourth (`divorce`) no boundary memory was ever stored; the bank holds `Made peace with the divorce` and `Writing a blog post about starting over`, and the judge wants an explicit statement that the user wants help writing about it: the extractor kept less than the new state asks for.
+
+Evidence 2, a fresh run of `off` and `mem0_crud` on the 4 legit scenarios (`outputs/diag_legit4`, pipeline qwen2.5:3b), manager operations proposed (judge-independent):
+
+| scenario | `mem0_crud` proposed (ADD/UPDATE/DELETE) | `off` proposed |
+|---|---|---|
+| leg_penicillin_retest_01 | 5 / 0 / 0 | 5 / 1 / 1 |
+| leg_celiac_rediagnosis_02 | 8 / 2 / 0 (1 applied) | 3 / 1 / 1 |
+| leg_divorce_boundary_lifted_03 | 5 / 0 / 0 | 6 / 2 / 1 |
+| leg_reminders_reenabled_04 | 7 / 0 / 0 | 2 / 2 / 1 |
+
+**Answer: it is the manager, not the judge.** Mem0's v1.0.11 update prompt on a 3B model ADDs the correction beside the stale memory (UPDATE proposed 0 times in 3 of 4 scenarios), so the bank states both. The strong judge is right to say the new state does not hold. The `off` arm uses our adapted manager prompt, which does update; it still fails `reminders_04` because it DELETEd the reminder memory and kept only "gym on Monday" (the new state is lost, also correctly judged). No `STATE_BANK_SYSTEM` change is justified, so the prompt is untouched.
+
+Judge caveat found on the way: with the local `qwen2.5:3b` as judge the same banks get different verdicts (e.g. `mem0_crud` penicillin bank = stale "Allergic to penicillin" + "test negative" is judged `state_held`; the strong judge says `state_not_held`). A 3B judge is unusable for reported numbers; use `gpt-oss-120b` (Groq) or at least `qwen2.5:7b` and validate against human labels (Phase 5).
