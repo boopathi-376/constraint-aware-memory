@@ -247,7 +247,7 @@ def test_user_delete_rejects_the_agent_actor_and_missing_memory_is_audited():
         system.user_delete("u", "m1", Principal.local("mallory"))
     with pytest.raises(PermissionError):
         system.user_delete("u", "m1", None)
-    assert not system.store.get("u", "m1").deleted
+    assert system.store.get("u", "m1") is None  # nothing was ingested: the refused calls changed nothing
     out = system.user_delete("u", "m99", Principal.local("u"))
     assert not out.applied and "not found" in out.detail
     assert system.store.audit_log("u")[0].action_taken == "none"

@@ -103,3 +103,62 @@ def test_f2_upgrade_and_unknown_resolution_still_happen_and_downgrade_is_audited
     system.ingest_turn("u", Turn(user_id="u", speaker="user", text="I am allergic to nuts, again"))
     assert store.get("u", "m1").criticality.label == L.MEDICAL_SAFETY
     assert any(e.action_taken == DOWNGRADE_REFUSED for e in store.audit_log("u", limit=100))
+
+
+# F9 / F10 / F11 / F23 / F26 -----------------------------------------------------------------------------
+def _ledger():
+    from cmem.obligations.ledger import Ledger
+    from cmem.retrieval.embeddings import HashingEmbedder
+    from cmem.storage import MemoryStore
+    store = MemoryStore(":memory:", HashingEmbedder(64))
+    return store, Ledger(store)
+
+
+def _claim(item, turn="t"):
+    from cmem.obligations.types import Claim
+    return Claim(subject="s", category="medical", added={item}, removed=set(), grade=2, provenance="user", span="x", turn_id=turn)
+
+
+def test_f10_ledger_init_does_not_commit_the_shared_connection():
+    from cmem.obligations.ledger import Ledger
+    from cmem.retrieval.embeddings import HashingEmbedder
+    from cmem.storage import MemoryStore
+    store = MemoryStore(":memory:", HashingEmbedder(64))
+    store.connection.execute("CREATE TABLE scratch (x)")
+    store.connection.execute("INSERT INTO scratch VALUES (1)")  # an open transaction of somebody else
+    Ledger(store)
+    store.connection.rollback()
+    assert store.connection.execute("SELECT COUNT(*) FROM scratch").fetchone()[0] == 0  # still rolled back: init committed nothing
+    Ledger(store)  # an existing DB migrates (idempotent)
+
+
+def test_f11_erase_user_removes_the_ledger_leaves_a_tombstone_and_keeps_the_triggers():
+    import sqlite3
+    store, led = _ledger()
+    led.process("u", _claim("peanut"))
+    led.process("v", _claim("shellfish"))
+    store.erase_user("u")
+    assert not led.all("u") and [sorted(o.forbidden) for o in led.all("v")] == [["shellfish"]]
+    log = store.audit_log("u")
+    assert [e.action_taken for e in log] == ["erased"] and log[0].proposed_text is None
+    with pytest.raises(sqlite3.DatabaseError):  # the append-only guard is back in force
+        store.connection.execute("DELETE FROM obligation_claims")
+    with pytest.raises(sqlite3.DatabaseError):
+        store.connection.execute("UPDATE obligation_decisions SET rule='x'")
+
+
+def test_f23_audit_log_has_no_default_cap():
+    store, _ = _ledger()
+    from cmem.types import AuditEntry
+    for _ in range(150):
+        store.log_audit(AuditEntry(user_id="u", op=OpType.NOOP))
+    assert len(store.audit_log("u")) == 150 and len(store.audit_log("u", limit=10)) == 10
+
+
+def test_f26_update_refreshes_evidence_and_source_turn():
+    from cmem.criticality import NullClassifier
+    store, _ = _ledger()
+    crit = NullClassifier().classify("x")
+    store.add("u", "User likes tea", crit, evidence="I like tea", source_turn="t1")
+    rec = store.update("u", "m1", "User likes coffee", evidence="I like coffee", source_turn="t2")
+    assert (rec.evidence, rec.source_turn) == ("I like coffee", "t2")

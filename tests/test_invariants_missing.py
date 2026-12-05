@@ -46,7 +46,6 @@ def test_single_cluster_is_never_significant():
     assert not stats.paired_bootstrap([1, 1, 1, 0], [0, 0, 0, 0], clusters=["c"] * 4)["excludes_zero"]
 
 
-@bug("F11: reset_user leaves the obligation ledger")
 def test_reset_user_erases_obligations():
     from cmem.retrieval.embeddings import HashingEmbedder
     from cmem.storage import MemoryStore
@@ -58,7 +57,6 @@ def test_reset_user_erases_obligations():
     assert not led.all("u")
 
 
-@bug("F9: Ledger.process has no rollback")
 def test_ledger_process_is_atomic():
     from cmem.retrieval.embeddings import HashingEmbedder
     from cmem.storage import MemoryStore

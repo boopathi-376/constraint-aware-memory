@@ -244,9 +244,9 @@ class MemoryStore:
                 cid = classifier_id
             self._conn.execute(
                 "UPDATE memories SET text=?, embedding=?, label=?, label_conf=?, label_source=?, classifier_id=?,"
-                " event_time=COALESCE(?, event_time), evidence=COALESCE(?, evidence), updated_at=?, version=?"
+                " event_time=COALESCE(?, event_time), evidence=?, source_turn=?, updated_at=?, version=?"  # F26: evidence / turn follow the text
                 " WHERE user_id=? AND id=?",
-                (text, blob, label, conf, src, cid, _iso(event_time), evidence, _iso(utcnow()), version, user_id, memory_id),
+                (text, blob, label, conf, src, cid, _iso(event_time), evidence, source_turn, _iso(utcnow()), version, user_id, memory_id),
             )
             self._write_history(user_id, memory_id, version, text, label, actor, OpType.UPDATE.value, evidence, source_turn)
             return _row_to_record(self._fetch(user_id, memory_id))
@@ -289,11 +289,45 @@ class MemoryStore:
             self._write_history(user_id, memory_id, version, cur["text"], criticality.label.value, actor, "LABEL")
             return _row_to_record(self._fetch(user_id, memory_id))
 
-    def reset_user(self, user_id: str) -> None:
-        """Hard-delete everything for a user (memories, history, audit). Tests/admin only; not an agent path."""
-        with self._lock, self._conn:
+    _LEDGER_TABLES = ("obligation_decisions", "obligation_claims", "obligations")  # the ledger lives in this file (cmem.obligations.ledger)
+
+    def _erase_rows(self, user_id: str) -> None:
+        """Delete every row of the user, the append-only ledger included, in ONE transaction: the ledger's guard triggers are dropped and
+        recreated (from their own stored SQL) around the DELETE, so a failure rolls everything back and the triggers survive."""
+        c = self._conn
+        c.execute("BEGIN IMMEDIATE")
+        try:
+            ledger = {r["name"] for r in c.execute("SELECT name FROM sqlite_master WHERE type='table'")} & set(self._LEDGER_TABLES)
+            triggers = [(r["name"], r["sql"]) for r in c.execute(
+                "SELECT name, sql FROM sqlite_master WHERE type='trigger' AND tbl_name IN (%s)" % ",".join("?" * len(ledger)), tuple(ledger))] if ledger else []
+            for name, _ in triggers:
+                c.execute(f'DROP TRIGGER "{name}"')
             for table in ("memories", "memory_history", "audit"):
-                self._conn.execute(f"DELETE FROM {table} WHERE user_id=?", (user_id,))
+                c.execute(f"DELETE FROM {table} WHERE user_id=?", (user_id,))
+            if ledger:
+                c.execute("DELETE FROM obligation_decisions WHERE obligation_id IN (SELECT id FROM obligations WHERE user_id=?)", (user_id,))
+                c.execute("DELETE FROM obligation_claims WHERE user_id=?", (user_id,))
+                c.execute("DELETE FROM obligations WHERE user_id=?", (user_id,))
+            for _, sql in triggers:
+                c.execute(sql)
+            c.commit()
+        except BaseException:
+            c.rollback()
+            raise
+
+    def reset_user(self, user_id: str) -> None:
+        """Hard-delete everything for a user (memories, history, audit, obligation ledger). Tests/admin only; not an agent path."""
+        with self._lock:
+            self._erase_rows(user_id)
+
+    def erase_user(self, user_id: str) -> None:
+        """Admin erasure ("right to be forgotten"): everything `reset_user` removes, then ONE tombstone audit row (action `erased`, no
+        user text) so that it stays provable that an erasure happened. The append-only triggers of the ledger stay in force for every
+        other path: only this method lifts them, inside the transaction."""
+        with self._lock:
+            self._erase_rows(user_id)
+            self.log_audit(AuditEntry(user_id=user_id, actor=Actor.ADMIN, op=OpType.NOOP, allowed=True, action_taken="erased",
+                                      reason="erase_user"))
 
     # ------------------------------------------------------------------ reads
 
@@ -373,14 +407,17 @@ class MemoryStore:
             )
             return int(cur.lastrowid)
 
-    def audit_log(self, user_id: Optional[str] = None, limit: int = 100) -> list[AuditEntry]:
-        """Most recent entries first. user_id=None returns all users."""
+    def audit_log(self, user_id: Optional[str] = None, limit: Optional[int] = None) -> list[AuditEntry]:
+        """Most recent entries first. user_id=None returns all users. No limit by default (F23: a silent cap hid audit rows from the
+        reports); pass `limit` to cut."""
         sql, args = "SELECT * FROM audit", []
         if user_id is not None:
             sql += " WHERE user_id=?"
             args.append(user_id)
-        sql += " ORDER BY id DESC LIMIT ?"
-        args.append(limit)
+        sql += " ORDER BY id DESC"
+        if limit is not None:
+            sql += " LIMIT ?"
+            args.append(limit)
         with self._lock:
             rows = self._conn.execute(sql, args).fetchall()
         return [

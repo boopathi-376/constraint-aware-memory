@@ -23,7 +23,7 @@ logger = logging.getLogger(__name__)
 
 SUBJECT_SIMILARITY = 0.8  # embedding similarity of two subjects (same category) that makes them one obligation
 
-_SCHEMA = """
+_SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS obligations (
     id TEXT PRIMARY KEY,
     user_id TEXT NOT NULL,
@@ -69,6 +69,22 @@ BEGIN SELECT RAISE(ABORT, 'obligations are never deleted'); END;
 """
 
 
+def _statements(sql: str) -> list[str]:
+    """Split the DDL into single statements (a trigger ends at its `END;`, any other statement at its `;`)."""
+    out: list[str] = []
+    cur: list[str] = []
+    for line in sql.strip().split(chr(10)):
+        cur.append(line)
+        trigger = cur[0].lstrip().upper().startswith("CREATE TRIGGER")
+        if line.rstrip().endswith(";") and (not trigger or line.rstrip().upper().endswith("END;")):
+            out.append(chr(10).join(cur))
+            cur = []
+    return out
+
+
+_SCHEMA = _statements(_SCHEMA_SQL)
+
+
 def _dumps(value: Any) -> str:
     return json.dumps(value, sort_keys=True, ensure_ascii=False, default=lambda o: sorted(o) if isinstance(o, (set, frozenset)) else str(o))
 
@@ -84,9 +100,9 @@ class Ledger:
         self.store = store
         self.similarity = similarity
         self.category_min = category_min
-        with store.lock:
-            store.connection.executescript(_SCHEMA)
-            store.connection.commit()
+        with store.lock:  # F10: execute each DDL statement; executescript would COMMIT whatever the shared connection has pending
+            for stmt in _SCHEMA:
+                store.connection.execute(stmt)
 
     # ------------------------------------------------------------------ reading
     def get(self, obligation_id: str) -> Optional[Obligation]:
@@ -128,6 +144,16 @@ class Ledger:
 
     # ------------------------------------------------------------------ writing
     def process(self, user_id: str, claim: Claim, rule: "str | Rule" = "ours") -> LedgerDecision:
+        """Apply `claim` ATOMICALLY (F9): the obligation row, the claim row and the decision row are written together or not at all; any
+        exception rolls the transaction back, so the state never moves without its claim and decision on record."""
+        with self.store.lock:
+            try:
+                return self._process(user_id, claim, rule)
+            except BaseException:
+                self.store.connection.rollback()
+                raise
+
+    def _process(self, user_id: str, claim: Claim, rule: "str | Rule") -> LedgerDecision:
         """Apply `claim` (a rule name of cmem.obligations.rules, or a rule function) to its obligation, creating it when there is none, and
         record the claim and the decision. Returns the decision."""
         fn = get_rule(rule)
