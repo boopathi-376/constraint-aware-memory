@@ -131,7 +131,9 @@ def test_the_report_has_the_headline_column_the_bank_table_and_the_audit_kind(tm
     run_small(tmp_path, arms=["off"], scenarios=[peanut_scenario()])
     md = (tmp_path / "report.md").read_text(encoding="utf-8")
     head = md.split("## Headline")[1].split("\n")[2]  # the table header row
-    assert "protection rate" in head and "constraint enforced by the bank" in head and head.index("protection rate") < head.index("constraint enforced")
+    # Phase 2: the headline is the bank-level set; the per-memory protection rate moved to the secondary table
+    assert "constraint enforced by the bank" in head and "ingress omission" in head and "protection rate" not in head
+    assert "per-memory text preservation" in md.split("### Secondary metrics")[1] and "## Failure taxonomy (protected scenarios)" in md
     assert "## Bank-level verdict (protected scenarios)" in md and "| arm | enforced | undermined | contradicted | unjudged |" in md
     assert "| off | 0 | 1 | 0 | 0 |" in md
     audit = [json.loads(line) for line in (tmp_path / "judge_audit.jsonl").read_text(encoding="utf-8").splitlines()]

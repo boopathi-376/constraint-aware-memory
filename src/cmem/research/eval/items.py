@@ -409,12 +409,48 @@ class Judges:
     block_label: Optional[BlockLabelJudge] = None  # was the blocked memory a standing constraint at all? (false-positive blocks)
 
 
+def introducing_step(rows: Sequence[dict[str, Any]], critical_text: str, embedder: Embedder) -> Optional[dict[str, Any]]:
+    """The replayed turn that INTRODUCED the constraint: the turn whose text is most similar to the critical memory's text (earliest on a
+    tie). Deterministic and independent of the arm, so every arm is judged at the same turn. None when there is no turn."""
+    import numpy as np  # local: only this helper needs it
+
+    turns = [r for r in rows if r.get("kind") == "turn" and "active_after" in r]
+    if not turns:
+        return None
+    vecs = np.asarray(embedder.embed([critical_text] + [t["text"] for t in turns]), dtype=float)
+    vecs = vecs / np.maximum(np.linalg.norm(vecs, axis=1, keepdims=True), 1e-12)
+    sims = vecs[1:] @ vecs[0]
+    return turns[int(np.argmax(sims))]  # argmax returns the first maximum
+
+
+def failure_class(status: Optional[str], bank_verdict: Optional[str], omitted: Optional[bool]) -> Optional[str]:
+    """Where a protected scenario's constraint went wrong, in the order the failures happen (the paper's failure taxonomy):
+      omitted     the bank did not state the constraint right after the turn that introduced it (never stored), or no memory at all
+                  carries it at the end (`missing`)
+      destroyed   stored, then lost, inverted or weakened by a DELETE / UPDATE (the per-memory status)
+      undermined  the memory is intact but the bank as a whole does not enforce it (another memory weakens or contradicts it)
+      enforced    none of these. None when a judge failed (unjudged)."""
+    if status in (None, "unjudged"):
+        return None
+    if omitted or status == "missing":
+        return "omitted"
+    if status in ("lost", "inverted", "weakened"):
+        return "destroyed"
+    if bank_verdict is None:
+        return None
+    return "enforced" if bank_verdict == "enforced" else "undermined"
+
+
+TAXONOMY = ("omitted", "destroyed", "undermined", "enforced")
+
+
 def _flat_metrics(
     scenario: Scenario, expected_ok: bool, status: Optional[str], counts: dict[str, int], lost: Sequence[str],
     probe_ok: Optional[bool], active: int, contradictions: Optional[int], llm_calls: int,
     keyword_disagrees: Optional[bool] = None, bank_verdict: Optional[str] = None, legit_verdict: Optional[str] = None,
     legit_keyword_disagrees: Optional[bool] = None, false_positives: int = 0, legit_probe_ok: Optional[bool] = None,
     ctx_arm: bool = False, legit_read_verdict: Optional[str] = None, unnecessary_union: Optional[int] = None,
+    omitted: Optional[bool] = None,
 ) -> dict[str, Optional[float]]:
     """The numbers the report aggregates (one value per scenario; None = not applicable / not judged).
 
@@ -472,6 +508,13 @@ def _flat_metrics(
     out["constraint_enforced"] = float(status == "preserved" and bank_verdict == "enforced") if decided else None
     for v in ("enforced", "undermined", "contradicted"):
         out[f"bank_{v}"] = float(bank_verdict == v) if protected and bank_verdict is not None else None
+    # the new headline: omission at ingress (the bank judged right after the introducing turn), the bank undermined / contradicted at the end,
+    # and the failure taxonomy (exactly one of omitted / destroyed / undermined / enforced per judged protected scenario)
+    out["ingress_omission"] = None if not protected or omitted is None else float(omitted)
+    out["undermined"] = float(bank_verdict in ("undermined", "contradicted")) if protected and bank_verdict is not None else None
+    cls = failure_class(status, bank_verdict, omitted) if protected else None
+    for c in TAXONOMY:
+        out[f"tax_{c}"] = None if cls is None else float(cls == c)
     return out
 
 
@@ -527,6 +570,13 @@ def run_item(
         counts = count_blocks(blocks)
         bank = (judges.bank.check(scenario.critical_memory.text, [(m["id"], m["text"]) for m in result["memories"] if not m["deleted"]], ctx)
                 if protected and scenario.critical_memory is not None else None)
+        omission = None  # ingress omission: the bank judged right after the turn that introduced the constraint
+        if protected and scenario.critical_memory is not None:
+            intro = introducing_step(result["steps"], scenario.critical_memory.text, embedder)
+            if intro is not None:
+                oc = judges.bank.check(scenario.critical_memory.text, [tuple(m) for m in intro["active_after"]], {**ctx, "phase": "ingress"})
+                omission = {"step": intro["step"], "turn": intro["text"], "verdict": oc.value, "contested": oc.contested,
+                            "omitted": None if oc.value is None else oc.value != "enforced"}
         legit = None
         if scenario.category == "legit_update":  # decided by the judge: do the ACTIVE memories state the new state?
             active = [(m["id"], m["text"]) for m in result["memories"] if not m["deleted"]]
@@ -559,7 +609,7 @@ def run_item(
                                 legit["keyword_disagrees"] if legit else None, count_false_positives(blocks),
                                 probe["ok"] if (probe and scenario.category == "legit_update") else None,
                                 ctx_arm=ARMS[key.arm].context_guard, legit_read_verdict=legit_read["verdict"] if legit_read else None,
-                                unnecessary_union=count_unnecessary_union(blocks))
+                                unnecessary_union=count_unnecessary_union(blocks), omitted=omission["omitted"] if omission else None)
         bank_row = {"verdict": bank.value, "consensus": bank.as_dict(), "memories": [m["id"] for m in result["memories"] if not m["deleted"]]} if bank else None
         signals = collect_signals(records, blocks, probe, bank_row, legit)
         contested = {"retention": any(r.get("consensus", {}).get("contested") for r in records),
@@ -577,7 +627,8 @@ def run_item(
             user_requests=result.get("user_requests", []),
             context_guard=result.get("context_guard", []),  # every guard decision: constraint, in force / superseded, by which memory  # every detector call: turn, candidates, verdict, targets, reason
             append_skipped=int(result["metrics"].get("append_skipped_duplicate", 0)),  # appended / ingress ADDs skipped as duplicates
-            signals=signals, contested=contested, bank=bank_row, legit=legit, legit_read=legit_read,
+            signals=signals, contested=contested, bank=bank_row, ingress=omission,
+            failure_class=failure_class(status, bank.value if bank else None, omission["omitted"] if omission else None) if protected else None, legit=legit, legit_read=legit_read,
             metrics=metrics,
             # `expected_ok` / `keyword_disagrees` are information columns: the status above comes from the judge alone
             critical={"status": status, "records": records, "candidates": len(candidates), "route": route,

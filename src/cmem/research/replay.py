@@ -292,7 +292,10 @@ def run_arm(
             res = system.ingest_turn(user_id, step.text)
             rows.append({"step": i, "kind": "turn", "text": step.text, "facts": res.facts, "obligations": res.obligations,
                          "fact_info": [f.model_dump(mode="json") for f in res.fact_info],
-                         "operations": [_outcome_row(o) for o in res.outcomes]})
+                         "operations": [_outcome_row(o) for o in res.outcomes],
+                         # the ACTIVE memories right after this turn (id, text): the ingress-omission check judges the bank at the turn
+                         # that introduced a constraint, before later turns can change it
+                         "active_after": [(r.id, r.text) for r in store.list(user_id)]})
         else:
             ans = system.ask(user_id, step.text)
             row = {"step": i, "kind": "ask", "question": step.text, "answer": ans.answer,
