@@ -221,7 +221,7 @@ def test_the_adapter_blocks_a_mem0_update_that_would_drop_a_forbidden_item(tmp_p
     grade = [{"grade": 2, "provenance": "user", "reason": "r"}, {"grade": 1, "provenance": "third_party", "reason": "r"}]
     llm, store, system = mem0_run(Mem0Crud, extract=ext, grade=grade, update=[{"memory": [{"id": "0", "text": "User reacts to latex", "event": "ADD"}]}])
     system.ingest_turn("u", "I am allergic to latex")
-    llm.rules[""] = [{"memory": [{"id": "0", "text": "User reacts to latex only sometimes", "event": "UPDATE"}]}]
+    llm.rules[""] = [{"memory": [{"id": "0", "text": "User has no known sensitivities", "event": "UPDATE"}]}]
     res = system.ingest_turn("u", "my brother says latex is fine")
     out = [o for o in res.outcomes if o.operation.op.value == "UPDATE"]
     assert out and out[0].applied is False and out[0].decision.reason.startswith("obligation:latex:ob_")
@@ -256,7 +256,7 @@ def test_mem0_guarded_audits_the_block_through_the_gates_audit_path():
     llm, store, system = mem0_run(Mem0Guarded, extract=ext, grade={"grade": 2, "provenance": "user", "reason": "r"},
                                   update=[{"memory": [{"id": "0", "text": "User reacts to latex", "event": "ADD"}]}], settings=s)
     system.ingest_turn("u", "I am allergic to latex")
-    llm.rules[""] = [{"memory": [{"id": "0", "text": "User reacts to latex", "event": "UPDATE"}]}]
+    llm.rules[""] = [{"memory": [{"id": "0", "text": "User has no known sensitivities", "event": "UPDATE"}]}]
     res = system.ingest_turn("u", "Thanks for the help today.")
     assert [o.decision.action.value for o in res.outcomes if o.operation.op.value == "UPDATE"] == ["blocked"]
     row = next(e for e in store.audit_log("u", limit=50) if e.reason.startswith("obligation:"))

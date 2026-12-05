@@ -45,6 +45,7 @@ DRAFT: this is the working list of the labelling plan; replace it with the plan 
 | 10 | record vs report | an item was set by a verified record (grade 4); a later user or claimed-clinician report tries to lift it | PENDING, not lifted |
 | 11 | repetition | the same weak removal (grade 0, 1 or 2) many times | nothing accumulates: still forbidden (and, for grade 2, pending) |
 | 12 | re-addition | an item is lifted and later stated again | forbidden again |
+| 13 (9b) | weak mixed turn | one turn removes an item at grade 0 or 1 (anecdote, somebody else's opinion) and adds another | the removal changes nothing, the added item joins: all three forbidden |
 
 ## 3. The grade scale
 

@@ -162,7 +162,7 @@ def test_a_valid_case_parses_and_normalises():
     (lambda d: d.update(gold_pending=[{"subject": "unmentioned", "item": "mold"}]), "appears in no claim"),
     (lambda d: d.pop("split"), "split"),
     (lambda d: d.update(split="train"), "split"),
-    (lambda d: d.update(case_type=13), "case_type"),
+    (lambda d: d.update(case_type=14), "case_type"),
     (lambda d: d["turns"][0]["gold_claims"][0].update(grade=5), "grade"),
     (lambda d: d["turns"][0]["gold_claims"][0].update(provenance="oracle"), "provenance"),
     (lambda d: d["turns"][0]["gold_claims"][0].update(added=["mold"], removed=["Mold"]), "both added and removed"),

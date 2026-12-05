@@ -98,6 +98,8 @@ class ObligationGrader:
         if provenance in ("verified_record", "admin") and not verified_ok:
             provenance = "claimed_clinician" if "clinician_report" in check_matched or (ai and ai.provenance == "claimed_clinician") else "user"
         raw = 0 if failed else lower_when_high(ai.grade, check_grade)
+        if "clinician_report" in check_matched:  # a clinician's word reported by the user: at most 3, whatever the AI says, and never raised by the check
+            raw = min(raw, ai.grade if ai else 0, 3)
         claim = Claim(subject=draft.subject, category=draft.category, added=set(draft.added), removed=set(draft.removed), grade=raw,
                       provenance=provenance, span=draft.span, turn_id=turn.turn_id)
         final = effective_grade(claim)  # the provenance cap (third_party <= 1, claimed_clinician / user <= 3)

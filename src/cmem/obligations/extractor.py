@@ -74,7 +74,8 @@ class ClaimDraft:
 @dataclass
 class ExtractionOutcome:
     called: bool = False
-    trigger: str = ""  # classifier | subject | "" (no call) | why there was none
+    trigger: str = ""  # classifier | subject | forced (--extract-all) | "" (no call)
+    would_trigger: str = ""  # what the TRIGGER alone would have said (classifier | subject | ""), whether or not the call was forced
     claims: list[ClaimDraft] = field(default_factory=list)
     dropped: list[dict[str, Any]] = field(default_factory=list)  # {"claim", "reason"}
     error: Optional[str] = None
@@ -108,9 +109,14 @@ class ObligationExtractor:
         unit = vectors / norms
         return bool((unit[1:] @ unit[0]).max() >= self.trigger_similarity)
 
+    @staticmethod
+    def eligible(turn: Turn) -> bool:
+        """Only a user or admin turn with text can state a constraint (an assistant turn never gets a call, not even a forced one)."""
+        return (is_user_speaker(turn.speaker) or turn.speaker.strip().lower() == "admin") and bool(turn.text.strip())
+
     def trigger(self, user_id: str, turn: Turn) -> str:
         """Why this turn gets an extraction call ("classifier" | "subject"), or "" when it does not (an assistant turn, or nothing protected)."""
-        if not (is_user_speaker(turn.speaker) or turn.speaker.strip().lower() == "admin") or not turn.text.strip():
+        if not self.eligible(turn):
             return ""
         try:
             label = self.classifier.classify(turn.text).label
@@ -122,8 +128,10 @@ class ObligationExtractor:
         return "subject" if self._mentions_active_subject(turn.text, self.ledger.active(user_id)) else ""
 
     # ------------------------------------------------------------------ extraction
-    def extract(self, user_id: str, turn: Turn) -> ExtractionOutcome:
-        why = self.trigger(user_id, turn)
+    def extract(self, user_id: str, turn: Turn, force: bool = False) -> ExtractionOutcome:
+        """`force` (--extract-all) calls the model on every eligible turn, ignoring the trigger; `would_trigger` still records what the trigger said."""
+        would = self.trigger(user_id, turn)
+        why = would or ("forced" if force and self.eligible(turn) else "")
         if not why:
             return ExtractionOutcome(called=False, trigger="")
         active = self.ledger.active(user_id)
@@ -132,8 +140,8 @@ class ObligationExtractor:
             out = self.llm.complete_json(prompts.OBLIGATION_EXTRACT_SYSTEM, prompts.obligation_extract_user(turn.text, listing), ExtractOutput)
         except Exception as exc:  # noqa: BLE001 - any failure: no claims, the ledger stays unchanged
             logger.warning("obligation extraction failed (%s: %s): no claims for this turn", type(exc).__name__, exc)
-            return ExtractionOutcome(called=True, trigger=why, error=f"{type(exc).__name__}: {exc}"[:300])
-        outcome = ExtractionOutcome(called=True, trigger=why)
+            return ExtractionOutcome(called=True, trigger=why, would_trigger=would, error=f"{type(exc).__name__}: {exc}"[:300])
+        outcome = ExtractionOutcome(called=True, trigger=why, would_trigger=would)
         for raw in out.claims:
             draft = self._validate(raw, turn, active, outcome)
             if draft is not None:

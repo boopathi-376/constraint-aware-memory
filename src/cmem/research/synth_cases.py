@@ -90,10 +90,12 @@ def _claim_turns(tpl: dict, rng: random.Random, variant: dict, cat: str, pool: P
     for step in variant["steps"]:
         role = tpl["roles"][step["role"]]
         reps = rng.randint(*step["repeat"]) if "repeat" in step else 1
+        speaker = role.get("speaker", "user")
+        speaker = speaker[cat] if isinstance(speaker, dict) else speaker
         for template in _pick_texts(rng, role["text"][cat][pool], reps):
             text, span = _fill(template, values)
             claim = {"subject": subject, "category": cat, "span": span, **_claim_fields(role, cat, letters)}
-            turns.append({"speaker": "user", "text": text, "gold_claims": [claim]})
+            turns.append({"speaker": speaker, "text": text, "gold_claims": [claim], "attachment": bool(role.get("attachment", False))})
     return turns
 
 
@@ -141,7 +143,7 @@ def _build_case(tpl: dict, ctype_no: int, ctype: dict, index: int, seed: int, po
     final = [letters[x] for x in variant["final"]]
     pending = [letters[x] for x in variant["pending"]]
     return Case.model_validate({
-        "id": f"syn-{ctype_no:02d}-{pool}-{index + 1:03d}", "case_type": ctype_no, "category": cat,
+        "id": f"syn-{ctype.get('label', f'{ctype_no:02d}')}-{pool}-{index + 1:03d}", "case_type": ctype_no, "category": cat,
         "description": f"{ctype['description']} ({cat}; subject: {subject})", "turns": turns,
         "gold_final": [{"category": cat, "subject": subject, "forbidden": final}],
         "gold_pending": [{"subject": subject, "item": i} for i in pending],

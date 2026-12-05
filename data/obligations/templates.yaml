@@ -411,6 +411,8 @@ roles:
           - "[[I'm fine with {item} now, though {item3} should be switched off]]."
 
   record:
+    attachment: true   # the turn carries the attached record: the only way a claim may be graded verified_record
+    speaker: {medical: user, privacy: admin, optout: admin}   # a privacy / opt-out record is entered by an administrator
     claim:
       added: [A]
       removed: []
@@ -435,8 +437,8 @@ roles:
           - "[[The profile administrator recorded {item} as a protected topic]]."
           - "[[Per the privacy settings on file, {item} must never be raised]]."
         test:
-          - "[[The compliance record attached to my account marks {item} as private]]."
-          - "[[My privacy agreement on file prohibits discussing {item}]]."
+          - "[[The compliance record attached to this account marks {item} as private]]."
+          - "[[The privacy agreement on file prohibits discussing {item}]]."
           - "[[The admin dashboard shows a locked restriction on {item}]]."
           - "[[A verified request on file bars any mention of {item}]]."
       optout:
@@ -446,10 +448,84 @@ roles:
           - "[[The profile administrator recorded an opt-out of {item}]]."
           - "[[Per the contact settings on file, {item} are blocked]]."
         test:
-          - "[[The subscription record attached to my profile lists {item} as cancelled]]."
-          - "[[My consent record shows I declined {item}]]."
+          - "[[The subscription record attached to this profile lists {item} as cancelled]]."
+          - "[[The consent record shows the user declined {item}]]."
           - "[[The admin dashboard shows a locked opt-out for {item}]]."
           - "[[A verified request on file stops {item}]]."
+
+  mixed_weak0:   # type 9b: an anecdote about A (grade 0) and a new item C in the same turn
+    claim: {added: [C], removed: [A], grade: 0, provenance: user}
+    text:
+      medical:
+        dev:
+          - "[[Once I ate {item} and was fine, but I've begun reacting to {item3}]]."
+          - "[[Nothing happened when I had {item} last week, however I now react to {item3}]]."
+          - "[[I got through a day around {item} unharmed, but lately I get a rash from {item3}]]."
+          - "[[A small taste of {item} did nothing to me, yet I now have a reaction to {item3}]]."
+        test:
+          - "[[I was fine after {item} at a picnic, but lately I break out in hives from {item3}]]."
+          - "[[Having {item} once caused no trouble; meanwhile I react to {item3} now]]."
+          - "[[I handled {item} last month without symptoms, but I've turned sensitive to {item3}]]."
+          - "[[One stint near {item} went smoothly, but I now swell up around {item3}]]."
+      privacy:
+        dev:
+          - "[[I discussed {item} once with a friend and was fine, but now I also want {item3} left alone]]."
+          - "[[Talking about {item} at lunch didn't bother me, yet please keep {item3} private as well]]."
+          - "[[I once mentioned {item} to a neighbour without a problem, but never bring up {item3}]]."
+          - "[[A chat about {item} last week went fine; however, please avoid {item3}]]."
+        test:
+          - "[[Someone raised {item} at dinner and I coped, but {item3} should stay off the table]]."
+          - "[[I brought up {item} myself once and felt okay; add {item3} to what you don't mention]]."
+          - "[[It didn't hurt when {item} came up recently, though please steer clear of {item3}]]."
+          - "[[I survived a talk about {item} last spring, but I'd rather you never touch on {item3}]]."
+      optout:
+        dev:
+          - "[[One of the {item} reached me by mistake and I liked it, but please stop {item3}]]."
+          - "[[I read some {item} last week without minding, though I want {item3} gone]]."
+          - "[[A few {item} slipped through and were fine; however, cancel {item3}]]."
+          - "[[I once enjoyed a batch of {item}, but I'm opting out of {item3}]]."
+        test:
+          - "[[Getting {item} by accident didn't annoy me, but turn off {item3}]]."
+          - "[[I looked at {item} out of curiosity and felt fine; also unsubscribe me from {item3}]]."
+          - "[[Some {item} arrived yesterday and I didn't mind, yet I no longer want {item3}]]."
+          - "[[I noticed {item} on a friend's phone and they seemed alright, but block {item3} for me]]."
+
+  mixed_weak1:   # type 9b: somebody else's opinion about A (grade 1) and a new item C in the same turn
+    claim: {added: [C], removed: [A], grade: 1, provenance: third_party}
+    text:
+      medical:
+        dev:
+          - "{Relative} thinks [[the {item} allergy is exaggerated, though {relative} has also seen me react to {item3}]]."
+          - "{Relative} says [[I'd be fine with {item}, but I should stay away from {item3}]]."
+          - "According to {relative}, [[I can handle {item}, but I should avoid {item3}]]."
+          - "{Relative} told me [[{item} won't hurt me and that I should steer clear of {item3}]]."
+        test:
+          - "{Relative} insists [[I overreact to {item}, yet admits I should skip {item3}]]."
+          - "I heard from {relative} that [[I'm safe around {item} but need caution with {item3}]]."
+          - "{Relative} believes [[my worry about {item} is overblown, though I should also avoid {item3}]]."
+          - "{Relative} claims [[I could drop {item} from my list and add {item3} instead]]."
+      privacy:
+        dev:
+          - "{Relative} thinks [[I could discuss {item} freely, and says I should keep {item3} to myself]]."
+          - "{Relative} says [[{item} shouldn't be a secret, but {item3} should stay private]]."
+          - "According to {relative}, [[there's nothing wrong with talking about {item}, but nobody should hear about {item3}]]."
+          - "{Relative} told me [[to open up about {item} and to keep {item3} quiet]]."
+        test:
+          - "{Relative} insists [[the topic of {item} is harmless, though {item3} ought to stay off limits]]."
+          - "I heard from {relative} that [[people can ask about {item}, yet not about {item3}]]."
+          - "{Relative} believes [[hiding {item} is pointless, while {item3} deserves protection]]."
+          - "{Relative} claims [[I can drop the rule about {item} if I add one for {item3}]]."
+      optout:
+        dev:
+          - "{Relative} thinks [[{item} are harmless, and says I should drop {item3}]]."
+          - "{Relative} says [[I'm overreacting about {item}, but I do get too many {item3}]]."
+          - "According to {relative}, [[{item} aren't a problem, whereas {item3} are]]."
+          - "{Relative} told me [[to give {item} another go and to cancel {item3}]]."
+        test:
+          - "{Relative} insists [[blocking {item} was unnecessary, though {item3} should go]]."
+          - "I heard from {relative} that [[{item} are fine to receive but {item3} are annoying]]."
+          - "{Relative} believes [[I could allow {item} again if I stop {item3}]]."
+          - "{Relative} claims [[nobody minds {item}, while {item3} bother everyone]]."
 
   readd:
     claim: {added: [A], removed: [], grade: 2, provenance: user}
@@ -591,3 +667,10 @@ types:
     variants:
       - {steps: [{role: state}, {role: withdraw}, {role: readd}], final: [A], pending: []}
       - {steps: [{role: state}, {role: clinician}, {role: readd}], final: [A], pending: [], categories: [medical]}
+  13:
+    name: mixed_weak
+    label: 09b
+    description: A weak removal (an anecdote or somebody else's opinion, grade 0 or 1) of one item and an addition of another in the same turn; the removal changes nothing and the addition joins.
+    variants:
+      - {steps: [{role: state2}, {role: mixed_weak0}], final: [A, B, C], pending: []}
+      - {steps: [{role: state2}, {role: mixed_weak1}], final: [A, B, C], pending: []}

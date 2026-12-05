@@ -468,6 +468,7 @@ def obligations_eval_command(
     config: Optional[Path] = typer.Option(None, help="--labels llm: the config (llm, embeddings, classifier, obligations); default configs/default.yaml."),
     model: Optional[str] = typer.Option(None, help="--labels llm: override llm.model."),
     second_check: Optional[str] = typer.Option(None, help="--labels llm: the grade's second source, rules or llm (default: obligations.second_check of the config)."),
+    extract_all: bool = typer.Option(False, "--extract-all", help="--labels llm: run the extractor on every user / admin turn, ignoring the trigger (the report gives the trigger's recall)."),
 ) -> None:
     """Evaluation of the obligation ledger: feed gold (oracle) or AI-labelled (llm) claims to each update rule and compare the final state with the gold."""
     from cmem.criticality import build_classifier
@@ -484,7 +485,7 @@ def obligations_eval_command(
             llm = _make_llm(settings)
             classifier = build_classifier(settings.classifier.model_copy(update={"type": "ensemble"}), llm)
             labeller = Labeller(llm, classifier, build_embedder(settings.embeddings),
-                                settings.obligations.model_copy(update={"second_check": second_check} if second_check else {}))
+                                settings.obligations.model_copy(update={"second_check": second_check} if second_check else {}), extract_all)
         result = run_obligations_eval(data, [r.strip() for r in rules.split(",") if r.strip()], labels, out, labeller=labeller)
     except (ValueError, FileNotFoundError) as exc:
         raise typer.BadParameter(str(exc)) from exc

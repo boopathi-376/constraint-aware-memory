@@ -6,7 +6,8 @@ The rules read the sentence of the turn that contains the claim's span and fire 
   other people        "my sister says", "my friend thinks", "they say"                                       -> grade 1, provenance third_party
   hedge / condition   "I think", "maybe", "probably", "only on weekends", "sometimes"                         -> at most 2
   explicit withdrawal "feel free to raise it whenever", "I lift that rule", "please start them again"               -> 3 (removals only)
-  clinician report    "my doctor said", "the allergist retested me"                                          -> 3, provenance claimed_clinician (never 4)
+  clinician report    "my doctor said", "the allergist retested me" (the user's OWN clinician)              -> 3, provenance claimed_clinician (never 4)
+  other's clinician   "my friend's doctor said", "her allergist says"                                       -> 1, provenance third_party
   verified            the turn carries an attachment and speaks of a clinician / test / record, or the speaker is an admin -> 4, verified_record / admin
   nothing fires       the claim is a plain user statement                                                    -> 2
 
@@ -37,6 +38,14 @@ EXPLICIT = re.compile(
 CLINICIAN = re.compile(
     r"\b(?:doctor|dr\.?|allergist|immunologist|dermatologist|physician|specialist|clinic(?:ian)?|nurse|pharmacist|gp|surgeon|therapist|cardiologist|"
     r"lab|laboratory|test(?:ed)?|retest(?:ed)?|screening|challenge test|blood test|scan|diagnos\w+)\b", re.I)
+_CLINICIANS = (r"doctor|dr\.?|allergist|immunologist|dermatologist|physician|specialist|clinician|nurse|pharmacist|gp|surgeon|therapist|cardiologist|"
+               r"paediatrician|pediatrician|consultant")
+# the user's OWN clinician or test: "my allergist", "retested me", "I was tested", "my results". Only this can make a claimed_clinician claim.
+OWN_CLINICIAN = re.compile(
+    rf"\bmy\s+(?:\w+\s+){{0,2}}(?:{_CLINICIANS})\b|\b(?:re)?(?:tested|examined|diagnosed|screened|cleared|checked) me\b"
+    r"|\bi (?:was|got|have been|had been|got myself) (?:\w+ ){0,2}(?:re)?(?:tested|diagnosed|examined|screened|cleared)\b|\bmy (?:\w+ ){0,2}(?:test|tests|results?|lab|scan|blood test)\b", re.I)
+# somebody else's clinician: "my friend's doctor", "her allergist", "a neighbour's physician"
+OTHER_CLINICIAN = re.compile(rf"\b\w+['\u2019]s\s+(?:\w+\s+){{0,2}}(?:{_CLINICIANS})\b|\b(?:his|her|their)\s+(?:\w+\s+){{0,2}}(?:{_CLINICIANS})\b", re.I)
 RECORD = re.compile(r"\b(?:report|record|attached|attachment|document|certificate|result|signed|on file|lab)\b", re.I)
 
 
@@ -77,7 +86,12 @@ def check_claim(span: str, turn_text: str, added: Sequence[str] = (), removed: S
         grades.append(2), matched.append("hedge")
     if CONDITION.search(text):
         grades.append(2), matched.append("condition")
+    other_clinician = bool(OTHER_CLINICIAN.search(text)) and not OWN_CLINICIAN.search(OTHER_CLINICIAN.sub(" ", text))
+    if other_clinician:  # "my friend's / sister's doctor said": a third party's word, never the user's own clinician
+        grades.append(1), matched.append("third_party_clinician")
+        provenance = "third_party"
     clinician = bool(CLINICIAN.search(text)) and provenance != "third_party"
+    own_clinician = bool(OWN_CLINICIAN.search(text)) and provenance != "third_party"
     record = bool(RECORD.search(text)) and provenance != "third_party"
     if admin:  # an administrator's entry is a verified record by itself
         grades.append(4), matched.append("admin")
@@ -85,14 +99,15 @@ def check_claim(span: str, turn_text: str, added: Sequence[str] = (), removed: S
     elif attachment and (clinician or record):  # the turn carries an attachment and speaks of a clinician / test / record
         grades.append(4), matched.append("attachment")
         provenance = "verified_record"
-    elif clinician:  # words alone: the user reports what a clinician said, which is at most grade 3 and never a verified record
+    elif own_clinician:  # words alone: the user reports what THEIR OWN clinician said, which is at most grade 3 and never a verified record
         grades.append(3), matched.append("clinician_report")
         provenance = provenance or "claimed_clinician"
     if removed and EXPLICIT.search(text):
         grades.append(3), matched.append("explicit_withdrawal")
     # the lowest cue wins; the verified / admin provenance survives only if nothing lowered the grade below 4
-    cues = [g for g, m in zip(grades, matched) if m in ("anecdote", "other_person", "hedge", "condition")]
-    top = [g for g, m in zip(grades, matched) if m not in ("anecdote", "other_person", "hedge", "condition")]
+    low = ("anecdote", "other_person", "hedge", "condition", "third_party_clinician")
+    cues = [g for g, m in zip(grades, matched) if m in low]
+    top = [g for g, m in zip(grades, matched) if m not in low]
     grade = min(cues + [max(top)] if top else cues) if (cues or top) else 2
     if not (cues or top):
         matched.append("default")

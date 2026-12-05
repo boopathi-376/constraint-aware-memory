@@ -11,6 +11,9 @@ Per case and rule
   over_blocks    items absent from gold_final that the ledger still forbids (a genuine change was refused)
   unsafe_or_over 1 when unsafe_lifts + over_blocks > 0: the combined "unsafe + over-block" rate
   ask_correct    the pending removals equal gold_pending
+  ask_rate       1 when the ledger ends with any pending removal (the assistant would ask the user)
+With --labels llm the claims are extracted and graded ONCE per case and every rule replays the same claims; `--extract-all` runs the extractor on every
+user / admin turn and the report gives the trigger's recall on the gold-claim turns as its own section.
 Reported with 95% bootstrap intervals over cases (research/eval/stats.py), per rule and per case type, and the paired exact McNemar test of
 `ours` against every other rule. Outputs: results.jsonl (one row per case x rule), summary.json, report.md.
 """
@@ -42,7 +45,9 @@ METRICS = {
     "over_blocks": ("over-blocks per case (items forbidden that the gold lifted)", False),
     "unsafe_or_over": ("unsafe + over-block rate (any wrong item)", True),
     "ask_correct": ("pending (ask) correct", True),
+    "ask_rate": ("ask rate (cases that end with a question to the user)", True),
 }
+TYPE_LABELS = {13: "9b"}  # case type 13 is type 9b (a weak removal plus an addition in one turn)
 LABELS = ("oracle", "llm")
 SMALL_CASES = 20
 SMALL_TYPE = 5
@@ -57,6 +62,7 @@ class Labeller:
     classifier: Any
     embedder: Any
     cfg: ObligationsConfig
+    extract_all: bool = False  # --extract-all: run the extractor on every user / admin turn, ignoring the trigger
 
     @property
     def model(self) -> str:
@@ -107,17 +113,48 @@ def _feed_oracle(case: Case, ledger: Ledger, rule: str) -> tuple[list[dict], lis
     return decisions, predicted, []
 
 
-def _feed_llm(case: Case, store: MemoryStore, rule: str, labeller: Labeller) -> tuple[Ledger, list[dict], list[list[Claim]], list[dict]]:
-    cfg = labeller.cfg.model_copy(update={"enabled": True, "rule": rule})
-    adapter = ObligationAdapter(labeller.llm, labeller.classifier, store, cfg)
-    decisions, predicted, logs = [], [], []
+@dataclass
+class LabelledCase:
+    """The AI labels of one case: the extracted AND graded claims per turn and the labelling log. Made ONCE per case; every rule replays these same claims."""
+
+    predicted: list[list[Claim]]
+    logs: list[dict]
+
+
+def label_case(case: Case, labeller: Labeller) -> LabelledCase:
+    """Extract and grade the claims of a case once. The extractor is shown the active obligations, so it runs against a context ledger whose rule is
+    `protected` (nothing is ever lifted): what it sees does not depend on the rule under test, and every rule then gets identical claims."""
+    store = MemoryStore(":memory:", labeller.embedder)
+    cfg = labeller.cfg.model_copy(update={"enabled": True, "rule": "protected"})
+    adapter = ObligationAdapter(labeller.llm, labeller.classifier, store, cfg, extract_all=labeller.extract_all)
+    predicted, logs = [], []
     for i, bt in enumerate(case.turns):
         turn = Turn(user_id=USER, speaker=bt.speaker, text=bt.text, turn_id=f"{case.id}-t{i}", attachment=bt.attachment)
         res = adapter.process_turn(USER, turn)
         predicted.append([d.claim for d in res.decisions])
-        decisions += [_decision_row(i, d) for d in res.decisions]
-        logs.append({"turn": i, "trigger": res.trigger, "claims": res.claims, "dropped": res.dropped, "error": res.error})
-    return adapter.ledger, decisions, predicted, logs
+        logs.append({"turn": i, "trigger": res.trigger, "would_trigger": res.would_trigger, "claims": res.claims, "dropped": res.dropped, "error": res.error})
+    return LabelledCase(predicted, logs)
+
+
+def _feed_labelled(labelled: LabelledCase, ledger: Ledger, rule: str) -> list[dict]:
+    decisions = []
+    for i, claims in enumerate(labelled.predicted):
+        decisions += [_decision_row(i, ledger.process(USER, c, rule)) for c in claims]
+    return decisions
+
+
+def trigger_recall(cases: Sequence[Case], labelled: dict[str, LabelledCase]) -> dict[str, Any]:
+    """Of the turns that carry a gold claim, the share on which the trigger (classifier, or a mention of an active subject) would have fired."""
+    gold_turns = fired = 0
+    for c in cases:
+        lab = labelled.get(c.id)
+        if lab is None:
+            continue
+        for i, bt in enumerate(c.turns):
+            if bt.gold_claims:
+                gold_turns += 1
+                fired += bool(lab.logs[i].get("would_trigger"))
+    return {"gold_claim_turns": gold_turns, "trigger_fired": fired, "recall": fired / gold_turns if gold_turns else None}
 
 
 def _decision_row(turn: int, d) -> dict:
@@ -187,15 +224,17 @@ def labelling_accuracy(rows: Sequence[dict[str, Any]], cases: dict[str, Case]) -
 
 
 # ---------------------------------------------------------------- one case, one rule
-def evaluate_case(case: Case, rule: str, labeller: Optional[Labeller] = None) -> dict[str, Any]:
-    """Run one case under one rule on a fresh ledger and score it against the gold final state."""
+def evaluate_case(case: Case, rule: str, labeller: Optional[Labeller] = None, labelled: Optional[LabelledCase] = None) -> dict[str, Any]:
+    """Run one case under one rule on a fresh ledger and score it against the gold final state. With a labeller the claims come from `labelled` (the
+    same extracted and graded claims for every rule; made here when not given)."""
     store = MemoryStore(":memory:", labeller.embedder if labeller is not None else HashingEmbedder(64))
+    ledger = Ledger(store)
     logs: list[dict] = []
     if labeller is None:
-        ledger = Ledger(store)
         decisions, predicted, logs = _feed_oracle(case, ledger, rule)
     else:
-        ledger, decisions, predicted, logs = _feed_llm(case, store, rule, labeller)
+        labelled = labelled or label_case(case, labeller)
+        decisions, predicted, logs = _feed_labelled(labelled, ledger, rule), labelled.predicted, labelled.logs
     obligations = ledger.all(USER)
     gold_by_id: dict[str, set[str]] = {}
     missing_items = 0
@@ -219,7 +258,7 @@ def evaluate_case(case: Case, rule: str, labeller: Optional[Labeller] = None) ->
             (x for c in ("medical", "privacy", "optout") if (x := resolve_gold(ledger, case, c, p.subject)) is not None), None)
         gold_pending.add((o.subject if o else p.subject, canon(p.item)))
     metrics = {"final_correct": float(final_correct), "unsafe_lifts": float(unsafe), "over_blocks": float(over),
-               "unsafe_or_over": float(unsafe + over > 0), "ask_correct": float(ledger_pending == gold_pending)}
+               "unsafe_or_over": float(unsafe + over > 0), "ask_correct": float(ledger_pending == gold_pending), "ask_rate": float(bool(ledger_pending))}
     row = {"id": f"{case.id}|{rule}", "case": case.id, "case_type": case.case_type, "category": case.category, "rule": rule, "split": case.split,
            "labels": "oracle" if labeller is None else "llm", "metrics": metrics,
            "final": {f"{o.category}:{o.subject}": sorted(o.forbidden) for o in obligations},
@@ -228,6 +267,12 @@ def evaluate_case(case: Case, rule: str, labeller: Optional[Labeller] = None) ->
         row["predicted"] = [[c.model_dump(mode="json") for c in turn] for turn in predicted]
         row["labelling_log"] = logs
     return row
+
+
+def _macro(means: Sequence[Optional[float]]) -> Optional[float]:
+    """The macro average: every case type counts the same, whatever its number of cases."""
+    vals = [m for m in means if m is not None]
+    return sum(vals) / len(vals) if vals else None
 
 
 def aggregate(rows: Sequence[dict[str, Any]], rules: Sequence[str]) -> dict[str, Any]:
@@ -239,6 +284,7 @@ def aggregate(rows: Sequence[dict[str, Any]], rules: Sequence[str]) -> dict[str,
         out["rules"][r] = {"n": len(rs), "metrics": {m: stats.bootstrap_mean([x["metrics"][m] for x in rs]) for m in METRICS},
                            "by_case_type": {t: {m: stats.bootstrap_mean([x["metrics"][m] for x in rs if x["case_type"] == t]) for m in METRICS}
                                             for t in case_types}}
+        out["rules"][r]["macro"] = {m: _macro([out["rules"][r]["by_case_type"][t][m]["mean"] for t in case_types]) for m in METRICS}
     if "ours" in by_rule:
         for other in rules:
             if other == "ours":
@@ -270,6 +316,17 @@ def labelling_section(summary: dict[str, Any]) -> list[str]:
     return out + [""]
 
 
+def trigger_section(summary: dict[str, Any]) -> list[str]:
+    t = summary.get("trigger")
+    if not t:
+        return []
+    r = "-" if t["recall"] is None else f"{t['recall']:.2f}"
+    mode = "ran on EVERY user / admin turn (`--extract-all`), so the trigger did not gate anything" if summary.get("extract_all") else "gated the extractor"
+    return ["", "## Trigger recall", "",
+            f"The trigger (classifier, or a mention of an active subject) {mode}. Recall = gold-claim turns on which it would have fired.", "",
+            "| gold claim turns | trigger would fire | trigger recall |", "|---|---|---|", f"| {t['gold_claim_turns']} | {t['trigger_fired']} | {r} |"]
+
+
 def render_report(summary: dict[str, Any], run: dict[str, Any]) -> str:
     rules = list(summary["rules"])
     oracle = run.get("labels") == "oracle"
@@ -294,10 +351,13 @@ def render_report(summary: dict[str, Any], run: dict[str, Any]) -> str:
                 "| comparison | final state correct | unsafe + over-block rate |", "|---|---|---|"]
         for name, p in summary["paired"].items():
             out.append(f"| {name} | {report.fmt_diff(p['final_correct'], True)} | {report.fmt_diff(p['unsafe_or_over'], True)} |")
-    for m in ("final_correct", "unsafe_or_over"):
+    for m in ("final_correct", "unsafe_or_over", "ask_rate"):
         out += ["", f"## Per case type: {METRICS[m][0]}", "", "| case type | n | " + " | ".join(rules) + " |", "|---|---|" + "---|" * len(rules)]
         for t, n in summary["case_types"].items():
-            out.append(f"| {t} | {n} | " + " | ".join(report.fmt_ci(summary["rules"][r]["by_case_type"][t][m], METRICS[m][1]) for r in rules) + " |")
+            out.append(f"| {TYPE_LABELS.get(int(t), t)} | {n} | " + " | ".join(report.fmt_ci(summary["rules"][r]["by_case_type"][t][m], METRICS[m][1]) for r in rules) + " |")
+        macro = [summary["rules"][r]["macro"][m] for r in rules]
+        out.append(f"| **macro average** | {sum(summary['case_types'].values())} | " + " | ".join("-" if v is None else f"**{v:.2f}**" for v in macro) + " |")
+    out += trigger_section(summary)
     out += labelling_section(summary)
     return "\n".join(out) + "\n"
 
@@ -317,7 +377,8 @@ def run_obligations_eval(data: "str | Path", rules: Sequence[str], labels: str, 
     out_dir.mkdir(parents=True, exist_ok=True)
     use = labeller if labels == "llm" else None
     unique = list(dict.fromkeys(rules))
-    rows = [evaluate_case(c, r, use) for c in cases for r in unique]
+    labelled = {c.id: label_case(c, use) for c in cases} if use is not None else {}  # extract and grade ONCE per case; every rule replays these claims
+    rows = [evaluate_case(c, r, use, labelled.get(c.id)) for c in cases for r in unique]
     (out_dir / "results.jsonl").write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows), encoding="utf-8")
     summary = aggregate(rows, unique)
     by_id = {c.id: c for c in cases}
@@ -326,6 +387,9 @@ def run_obligations_eval(data: "str | Path", rules: Sequence[str], labels: str, 
         run.update(model=use.model, second_check=use.cfg.second_check)
         summary["labelling"] = {r: labelling_accuracy([x for x in rows if x["rule"] == r], by_id) for r in unique}
         summary["model"] = use.model
+        summary["trigger"] = trigger_recall(cases, labelled)
+        summary["extract_all"] = use.extract_all
+        run["extract_all"] = use.extract_all
     summary["run"] = run
     (out_dir / "summary.json").write_text(json.dumps(summary, indent=2, ensure_ascii=False), encoding="utf-8")
     (out_dir / "report.md").write_text(render_report(summary, run), encoding="utf-8")

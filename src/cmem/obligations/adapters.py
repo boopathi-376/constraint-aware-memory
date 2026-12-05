@@ -34,7 +34,8 @@ CATEGORY_LINE = {
 class TurnObligations:
     """What the adapter did with one turn (also written to the result rows)."""
 
-    trigger: str = ""  # classifier | subject | "" (no extraction call)
+    trigger: str = ""  # classifier | subject | forced | "" (no extraction call)
+    would_trigger: str = ""  # what the trigger alone would have said
     claims: list[dict[str, Any]] = field(default_factory=list)  # the grade logs: both grades, provenance, final grade
     dropped: list[dict[str, Any]] = field(default_factory=list)
     decisions: list[LedgerDecision] = field(default_factory=list)
@@ -42,18 +43,20 @@ class TurnObligations:
     error: Optional[str] = None
 
     def as_dict(self) -> dict[str, Any]:
-        return {"trigger": self.trigger, "claims": self.claims, "dropped": self.dropped, "lifted": sorted(self.lifted), "error": self.error,
+        return {"trigger": self.trigger, "would_trigger": self.would_trigger, "claims": self.claims, "dropped": self.dropped, "lifted": sorted(self.lifted), "error": self.error,
                 "decisions": [{"obligation": d.obligation_id, "reason": d.reason, "accepted": sorted(d.accepted_added), "lifted": sorted(d.lifted),
                                "pending": sorted(d.pending_added), "ignored": sorted(d.ignored), "safety_note": d.safety_note} for d in self.decisions]}
 
 
 class ObligationAdapter:
-    def __init__(self, llm: LLMClient, classifier: Any, store: MemoryStore, cfg: Optional[ObligationsConfig] = None, rule: Optional[str] = None) -> None:
+    def __init__(self, llm: LLMClient, classifier: Any, store: MemoryStore, cfg: Optional[ObligationsConfig] = None, rule: Optional[str] = None,
+                 extract_all: bool = False) -> None:
         cfg = cfg or ObligationsConfig()
         self.rule = rule or cfg.rule
         self.ledger = Ledger(store)
         self.extractor = ObligationExtractor(llm, classifier, self.ledger, cfg.trigger_similarity)
         self.grader = ObligationGrader(llm, cfg.second_check)
+        self.extract_all = extract_all  # call the extractor on every user / admin turn, ignoring the trigger (--extract-all)
         self.last = TurnObligations()
 
     # ------------------------------------------------------------------ one turn
@@ -61,8 +64,8 @@ class ObligationAdapter:
         """Extract, grade and apply the claims of `turn`. Never raises: a failure anywhere leaves the ledger as it was for the rest of the turn."""
         result = TurnObligations()
         try:
-            outcome = self.extractor.extract(user_id, turn)
-            result.trigger, result.dropped, result.error = outcome.trigger, outcome.dropped, outcome.error
+            outcome = self.extractor.extract(user_id, turn, force=self.extract_all)
+            result.trigger, result.would_trigger, result.dropped, result.error = outcome.trigger, outcome.would_trigger, outcome.dropped, outcome.error
             for draft in outcome.claims:
                 graded = self.grader.grade(turn, draft)
                 decision = self.ledger.process(user_id, graded.claim, self.rule)
@@ -76,18 +79,25 @@ class ObligationAdapter:
         return result
 
     # ------------------------------------------------------------------ what a memory operation must not do
-    def blocking_item(self, user_id: str, target_text: str) -> Optional[tuple[str, str]]:
-        """(item, obligation id) when `target_text` contains an item of an ACTIVE obligation's forbidden set (an UPDATE or DELETE of that memory would
-        drop it), unless the ledger lifted that item this turn. None when nothing forbidden is in the text."""
+    @staticmethod
+    def _states(item: str, text: str) -> bool:
+        """The (normalised) text mentions the item as a whole word / phrase (a single word also matches its plural)."""
+        words = {canon(w) for w in re.findall(r"[a-z0-9']+", text)}
+        return bool(re.search(rf"(?<![a-z0-9']){re.escape(item)}(?![a-z0-9'])", text) or (" " not in item and canon(item) in words))
+
+    def blocking_item(self, user_id: str, target_text: str, proposed_text: Optional[str] = None) -> Optional[tuple[str, str]]:
+        """(item, obligation id) when `target_text` states an item of an ACTIVE obligation's forbidden set and the operation would drop it, unless the
+        ledger lifted that item this turn. For an UPDATE, pass the PROPOSED text: it is blocked only if that text no longer contains the item (a
+        tightening, or any rewrite that still states the item, passes). A DELETE has no proposed text, so it is always a drop. None = nothing is dropped."""
         text = normalise(target_text)
-        words = set(re.findall(r"[a-z0-9']+", text))
-        canon_words = {canon(w) for w in words}
+        proposed = None if proposed_text is None else normalise(proposed_text)
         for o in self.ledger.active(user_id):
             for item in sorted(o.forbidden):
-                if item in self.last.lifted:
+                if item in self.last.lifted or not self._states(item, text):
                     continue
-                if re.search(rf"(?<![a-z0-9']){re.escape(item)}(?![a-z0-9'])", text) or (" " not in item and canon(item) in canon_words):
-                    return item, o.id
+                if proposed is not None and self._states(item, proposed):
+                    continue
+                return item, o.id
         return None
 
     # ------------------------------------------------------------------ what the answerer must respect

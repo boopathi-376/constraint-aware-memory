@@ -187,7 +187,7 @@
   },
   "properties": {
     "case_type": {
-      "maximum": 12,
+      "maximum": 13,
       "minimum": 1,
       "title": "Case Type",
       "type": "integer"

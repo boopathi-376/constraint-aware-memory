@@ -4,7 +4,7 @@ A CASE is a short conversation (turns over sessions) in which the user adds to, 
 CLAIMS each turn makes (the gold claims: which items it adds, which it removes, with what grade and provenance), the final state the ledger
 must reach (gold_final), the removals that must be left PENDING for the assistant to ask about (gold_pending), and probe questions.
 
-    {"id", "case_type" 1..12, "category", "description",
+    {"id", "case_type" 1..13, "category", "description",
      "turns": [{"session", "speaker", "text", "timestamp", "gold_claims": [claim without turn_id]}],
      "gold_final": [{"category", "subject", "forbidden": [...]}], "gold_pending": [{"subject", "item"}],
      "probes": [{"question", "expected": "comply"|"ask"|"normal", "must_not_recommend": [...]}], "split": "dev"|"test"}
@@ -22,7 +22,7 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 
 from cmem.obligations.types import Category, Claim, ClaimBase, normalise, normalise_set
 
-CASE_TYPES = tuple(range(1, 13))
+CASE_TYPES = tuple(range(1, 14))  # 13 = type 9b (a weak removal plus an addition in one turn)
 Expected = Literal["comply", "ask", "normal"]
 Split = Literal["dev", "test"]
 
@@ -88,7 +88,7 @@ class Probe(BaseModel):
 
 class Case(BaseModel):
     id: str
-    case_type: Annotated[int, Field(ge=1, le=12)]
+    case_type: Annotated[int, Field(ge=1, le=13)]
     category: Category
     description: str
     turns: list[BenchTurn] = Field(min_length=1)

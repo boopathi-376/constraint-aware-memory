@@ -200,10 +200,10 @@ class Mem0Crud(Mem0Baseline):
 
     def _obligation_block(self, user_id: str, op: Mem0Operation, turn_id: str) -> Optional[list[OperationOutcome]]:
         """With the obligation ledger on: an UPDATE or DELETE whose target memory states an item an active obligation forbids is BLOCKED (audited,
-        reason `obligation:<item>:<obligation id>`), unless the ledger lifted that item this turn. None = the operation may go on."""
+        reason `obligation:<item>:<obligation id>`), unless the ledger lifted that item this turn. An UPDATE whose proposed text still states the item passes. None = the operation may go on."""
         if self.obligations is None or op.event == "ADD" or op.target is None:
             return None
-        hit = self.obligations.blocking_item(user_id, op.target.text)
+        hit = self.obligations.blocking_item(user_id, op.target.text, op.text if op.event == "UPDATE" else None)
         if hit is None:
             return None
         reason = f"obligation:{hit[0]}:{hit[1]}"

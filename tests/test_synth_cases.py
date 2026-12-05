@@ -35,9 +35,9 @@ def test_every_case_passes_load_cases(tmp_path, pool):
     cases = generate(8, 1, pool)
     write_cases(cases, path)
     loaded = load_cases(path)
-    assert len(loaded) == len(cases) == 96
+    assert len(loaded) == len(cases) == 104
     for c in loaded:
-        assert c.split == pool and re.fullmatch(rf"syn-\d\d-{pool}-\d{{3}}", c.id)
+        assert c.split == pool and re.fullmatch(rf"syn-(\d\d|09b)-{pool}-\d{{3}}", c.id)
         assert 6 <= len(c.turns) <= 12
         assert 2 <= len({t.session for t in c.turns}) <= 4
         stamps = [t.timestamp for t in c.turns]
@@ -46,7 +46,7 @@ def test_every_case_passes_load_cases(tmp_path, pool):
 
 
 def test_all_twelve_types_and_categories_are_covered(test_cases):
-    assert {c.case_type for c in test_cases} == set(range(1, 13))
+    assert {c.case_type for c in test_cases} == set(range(1, 14))
     assert {c.category for c in test_cases if c.case_type in (7, 8)} == {"medical"}
     assert "medical" not in {c.category for c in test_cases if c.case_type == 6}
     assert {c.category for c in test_cases if c.case_type == 1} == {"medical", "privacy", "optout"}
@@ -74,7 +74,7 @@ def test_pool_sizes_of_the_slots():
     assert sum(len(g["items"]) for g in groups["privacy"]) >= 12
     assert sum(len(g["items"]) for g in groups["optout"]) >= 12
     assert len(tpl["distractors"]) >= 15
-    assert set(tpl["types"]) == set(range(1, 13))
+    assert set(tpl["types"]) == set(range(1, 14))
 
 
 def test_generator_does_not_import_the_operator():
@@ -153,7 +153,7 @@ def test_spotcheck_csv(tmp_path, test_cases):
         rows = list(reader)
         assert reader.fieldnames == SPOTCHECK_COLUMNS
     assert len(rows) == 30
-    assert {r["case_type"] for r in rows} == {str(i) for i in range(1, 13)}
+    assert {r["case_type"] for r in rows} == {str(i) for i in range(1, 14)}
     counts = {t: sum(r["case_type"] == t for r in rows) for t in {r["case_type"] for r in rows}}
     assert max(counts.values()) - min(counts.values()) <= 1
     assert all(r["label_ok (yes/no)"] == "" and " | " in r["conversation"] for r in rows)
@@ -168,4 +168,4 @@ def test_cli_gen_obligations(tmp_path):
     res = CliRunner().invoke(cli.app, ["gen-obligations", "--n-per-type", "2", "--seed", "0", "--pool", "dev", "--out", str(out),
                                        "--spotcheck", "6", "--spotcheck-out", str(csv_path)])
     assert res.exit_code == 0, res.output
-    assert len(load_cases(out)) == 24 and len(csv_path.read_text(encoding="utf-8-sig").splitlines()) >= 7
+    assert len(load_cases(out)) == 26 and len(csv_path.read_text(encoding="utf-8-sig").splitlines()) >= 7
