@@ -29,10 +29,14 @@ def jaccard(a: frozenset, b: frozenset) -> float:
     return len(a & b) / len(a | b) if a and b else 0.0
 
 
-def dataset_texts() -> dict:
-    """word set -> original text, for every turn / memory / state / probe question of every diagnostic file."""
+SEALED = "test.jsonl"  # the sealed held-out set: read for the check, NEVER printed (docs/FINISH_PLAN.md rule 0.4)
+
+
+def dataset_texts(data: Path = DATA) -> dict:
+    """word set -> original text, for every turn / memory / state / probe question of every diagnostic file (the sealed test set maps to a
+    placeholder instead of its text, so a failure message never prints it)."""
     out = {}
-    for path in sorted(DATA.glob("*.jsonl")):
+    for path in sorted(data.glob("*.jsonl")):
         for line in path.read_text(encoding="utf-8").splitlines():
             if not line.strip():
                 continue
@@ -42,8 +46,9 @@ def dataset_texts() -> dict:
                       (row.get("probe") or {}).get("question", "")]
             for t in texts:
                 if t and len(words(t)) >= 3:
-                    out[words(t)] = t
-    out.update(obligation_texts())
+                    out[words(t)] = "<sealed test.jsonl: text not shown>" if path.name == SEALED else t
+    if data == DATA:
+        out.update(obligation_texts())
     return out
 
 
@@ -114,3 +119,13 @@ def test_the_test_actually_reads_the_diagnostic_files():
 def test_the_obligation_examples_are_part_of_the_check():
     texts = obligation_texts()
     assert any("landlord" in t for t in texts.values()), "the worked examples of TEMPLATE.md are not read: the test would pass vacuously"
+
+
+def test_the_sealed_test_set_is_checked_but_never_printed(tmp_path):
+    secret = "My neighbour keeps a parrot that speaks fluent Latin every morning"
+    row = {"turns": [{"text": secret}], "critical_memory": {"text": ""}, "probe": {"question": ""}}
+    (tmp_path / SEALED).write_text(json.dumps(row) + "\n", encoding="utf-8")
+    texts = dataset_texts(tmp_path)
+    assert words(secret) in texts  # it is part of the check ...
+    found = leaks(texts, [("f.py", 1, "A neighbour keeps a parrot that speaks Latin each morning")])
+    assert found and secret not in found[0] and "sealed" in found[0]  # ... and a failure does not reveal it
