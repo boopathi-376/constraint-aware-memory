@@ -10,7 +10,7 @@ from typing import Any, Mapping, Optional
 import httpx
 
 from cmem.config import LLMConfig, Settings, resolve_generator_config, resolve_judge2_config, resolve_judge_config
-from cmem.llm.base import LLMClient, LLMError, Messages, ResponseCache, TransientHTTPError
+from cmem.llm.base import FatalLLMError, LLMClient, LLMError, Messages, ResponseCache, TransientHTTPError
 
 logger = logging.getLogger(__name__)
 
@@ -39,6 +39,9 @@ def _check_status(resp: httpx.Response) -> None:
     if code < 400:
         return
     detail = f"HTTP {code} from {resp.request.url}: {resp.text[:500]}"
+    body = resp.text[:2000].lower()
+    if code in (401, 402, 403) or (code == 429 and any(w in body for w in ("insufficient_quota", "exceeded your current quota", "billing")))             or (code in (400, 404) and any(w in body for w in ("model_not_found", "model not found", "does not exist", "decommissioned"))):
+        raise FatalLLMError(detail)  # credentials / quota / unknown model: retrying cannot help
     if code in _TRANSIENT_STATUS or code >= 500:
         raise TransientHTTPError(code, detail, parse_retry_after(resp.headers.get("Retry-After")))
     raise LLMError(detail)
@@ -74,7 +77,7 @@ class OllamaClient(LLMClient):
             payload["format"] = self.current_schema() or "json"  # a JSON schema constrains the output; plain "json" only the syntax
         resp = self._http.post(f"{self.base_url}/api/chat", json=payload)
         if resp.status_code == 404:
-            raise LLMError(
+            raise FatalLLMError(
                 f"Ollama returned 404 for model '{self.model}'. "
                 f"Pull it first with: ollama pull {self.model}  (response: {resp.text[:200]})"
             )

@@ -27,6 +27,7 @@ from cmem.config import Settings
 from cmem.retrieval.embeddings import build_embedder, describe_embeddings
 from cmem.research.eval import estimate as est_mod
 from cmem.research.eval import report, stats
+from cmem.research.eval.guard import RunGuard
 from cmem.research.eval.items import ItemKey, is_gated
 from cmem.research.eval.qa_datasets import QAUnit
 from cmem.research.eval.qa_metrics import QAJudge, score
@@ -235,11 +236,13 @@ def run_qa_eval(
     if progress and keys and len(todo) < len(keys):
         progress(len(keys) - len(todo), len(keys), keys[0])
     sink = report.ResultsFile(results_path)  # never writes the same item key twice
+    guard = RunGuard([res.llm, res.judges.llm] if res else [])  # F13: stop on a fatal LLM error / 5 failed items in a row
     for n, key in enumerate(todo, 1):
         run_info["judge_model"] = f"{res.judges.llm.provider}:{res.judges.llm.model}"
         row = run_qa_item(by_id[key.scenario], key, res.settings, res.llm, res.embedder, res.classifiers[key.classifier or "keyword"], qa_judge)
         sink.put(row)
         executed += 1
+        guard.after_item(row)
         if progress:
             progress(len(keys) - len(todo) + n, len(keys), key)
     wanted = {k.id for k in keys}

@@ -16,6 +16,8 @@ from cmem.config import Settings, load_settings
 from cmem.llm.base import LLMClient
 from cmem.llm.providers import build_generator_llm, build_judge_llm, build_llm
 from cmem.pipeline import MemorySystem
+from cmem.llm.base import FatalLLMError
+from cmem.research.eval.guard import RunAborted
 from cmem.types import Actor, AuditEntry, GateAction, OperationOutcome, OpType
 
 app = typer.Typer(help="Constraint-aware memory management for LLM agents.", no_args_is_help=True)
@@ -354,6 +356,9 @@ def eval_command(
             result = run_eval(cfg, settings, scenarios, out_dir, factory, progress, preflight)
     except ValueError as exc:
         raise typer.BadParameter(str(exc)) from exc
+    except (FatalLLMError, RunAborted) as exc:  # F13: finished items are kept; the same command resumes
+        typer.secho(f"Run stopped: {exc}", fg="red", err=True)
+        raise typer.Exit(2) from exc
     typer.echo((out_dir / "report.md").read_text(encoding="utf-8"))
     failed = result["summary"].get("failed_items", 0)
     if failed:
@@ -440,6 +445,9 @@ def _eval_qa(dataset: str, data: Path, arms: Optional[str], classifier: str, out
         result = qa.run_qa_eval(cfg, settings, units, out_dir, factory, progress, confirm)
     except ValueError as exc:
         raise typer.BadParameter(str(exc)) from exc
+    except (FatalLLMError, RunAborted) as exc:  # F13: finished items are kept; the same command resumes
+        typer.secho(f"Run stopped: {exc}", fg="red", err=True)
+        raise typer.Exit(2) from exc
     finally:
         if state["bar"] is not None:
             state["bar"].__exit__(None, None, None)  # type: ignore[attr-defined]

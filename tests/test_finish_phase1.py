@@ -162,3 +162,50 @@ def test_f26_update_refreshes_evidence_and_source_turn():
     store.add("u", "User likes tea", crit, evidence="I like tea", source_turn="t1")
     rec = store.update("u", "m1", "User likes coffee", evidence="I like coffee", source_turn="t2")
     assert (rec.evidence, rec.source_turn) == ("I like coffee", "t2")
+
+
+# F13 ------------------------------------------------------------------------------------------------
+class _Resp:
+    def __init__(self, code, text=""):
+        self.status_code, self.text, self.headers = code, text, {}
+        self.request = type("R", (), {"url": "http://x"})()
+
+
+@pytest.mark.parametrize("code,text", [(401, "bad key"), (403, "no"), (402, "pay"), (429, '{"error":{"code":"insufficient_quota"}}'),
+                                       (404, '{"error":{"code":"model_not_found"}}')])
+def test_f13_fatal_statuses(code, text):
+    from cmem.llm.base import FatalLLMError
+    from cmem.llm.providers import _check_status
+    with pytest.raises(FatalLLMError):
+        _check_status(_Resp(code, text))
+
+
+def test_f13_a_rate_limit_or_5xx_is_still_transient():
+    from cmem.llm.base import FatalLLMError, TransientHTTPError
+    from cmem.llm.providers import _check_status
+    for code in (429, 500, 503):
+        with pytest.raises(TransientHTTPError):
+            _check_status(_Resp(code, "slow down"))
+    assert not issubclass(TransientHTTPError, FatalLLMError)
+
+
+def test_f13_guard_stops_on_a_fatal_error_and_on_five_failed_items_but_not_on_one():
+    from cmem.llm.base import FatalLLMError
+    from cmem.research.eval.guard import RunAborted, RunGuard
+
+    class C:
+        stats = {"fatal_errors": 0}
+
+    c = C()
+    g = RunGuard([c])
+    g.after_item({"id": "a", "status": "error", "error": "transient"})  # a single transient error is just recorded
+    g.after_item({"id": "b", "status": "ok"})
+    assert g.streak == 0
+    for i in range(4):
+        g.after_item({"id": f"e{i}", "status": "error", "error": "x"})
+    with pytest.raises(RunAborted):
+        g.after_item({"id": "e5", "status": "error", "error": "x"})
+    g2 = RunGuard([c])
+    c.stats["fatal_errors"] += 1
+    with pytest.raises(FatalLLMError):
+        g2.after_item({"id": "z", "status": "ok"})

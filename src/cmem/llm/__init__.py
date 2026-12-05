@@ -1,4 +1,4 @@
-from cmem.llm.base import LLMClient, LLMError, LLMOutputError, ResponseCache, extract_json
+from cmem.llm.base import FatalLLMError, LLMClient, LLMError, LLMOutputError, ResponseCache, extract_json
 from cmem.llm.providers import (
     OllamaClient,
     OpenAICompatClient,
@@ -10,6 +10,7 @@ from cmem.llm.providers import (
 
 __all__ = [
     "LLMClient",
+    "FatalLLMError",
     "LLMError",
     "LLMOutputError",
     "ResponseCache",

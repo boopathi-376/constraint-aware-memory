@@ -24,6 +24,11 @@ class LLMError(Exception):
     """Permanent LLM failure (bad request, missing model, ...). Never retried."""
 
 
+class FatalLLMError(LLMError):
+    """A failure no retry or later item can fix: bad / missing credentials (401, 403), exhausted quota or billing (402, insufficient_quota),
+    a model the server does not have. An evaluation run stops at the first one instead of recording hundreds of `error` items."""
+
+
 class TransientHTTPError(Exception):
     """A retryable HTTP failure (429, 5xx, ...). `retry_after` is the server's Retry-After in seconds, if it sent one."""
 
@@ -195,6 +200,7 @@ class LLMClient(ABC):
             "cache_hits": 0,
             "retries": 0,
             "failures": 0,
+            "fatal_errors": 0,  # FatalLLMError raised (credentials, quota, model not found): a run aborts when this moves
             "unavailable": 0,  # calls that failed after ALL retries on a transient error (rate limit, 5xx, network): the service, not the model, said no
             "repairs": 0,
             "context_overflows": 0,
@@ -305,8 +311,10 @@ class LLMClient(ABC):
                 self._bump("prompt_tokens", self._local.usage[0])
                 self._bump("completion_tokens", self._local.usage[1])
                 self._settle_tokens(booking, self._local.usage)
-            except LLMError:
+            except LLMError as exc:
                 self._bump("failures")
+                if isinstance(exc, FatalLLMError):
+                    self._bump("fatal_errors")
                 raise
             except Exception as exc:  # transient: network, 5xx, 429, ...
                 last_exc = exc

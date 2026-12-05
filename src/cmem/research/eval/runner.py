@@ -26,6 +26,7 @@ from cmem.research.diagnostic import Scenario
 from cmem.retrieval.embeddings import build_embedder, describe_embeddings
 from cmem.research.eval import estimate, report
 from cmem.research.eval.classifier_recall import classifier_precision, classifier_recall
+from cmem.research.eval.guard import RunGuard
 from cmem.research.eval.items import ItemKey, Judges, annotate_offarm, is_gated, run_item
 from cmem.llm.base import LLMClient, ResponseCache
 from cmem.llm.providers import build_judge2_llm
@@ -234,13 +235,17 @@ def run_eval(
             preflight(est)
     if progress and keys and len(todo) < total:
         progress(total - len(todo), total, keys[0])  # items already done in an earlier invocation
+    guard = RunGuard([])  # F13: stop on a fatal LLM error / 5 failed items in a row
     for n, key in enumerate(todo, 1):
         res = resources_for(key.run)
+        guard.watch(res.llm)
+        guard.watch(res.judges.llm)
         clf = res.classifiers[key.classifier or "keyword"]
         row = run_item(by_id[key.scenario], key, res.settings, res.llm, res.embedder, clf, res.judges,
                        check_contradictions=cfg.check_contradictions, contradiction_similarity=cfg.contradiction_similarity)
         sink.put(row)
         executed += 1
+        guard.after_item(row)
         if progress:
             progress(total - len(todo) + n, total, key)
     rows = [r for r in report.latest_items(report.read_results(results_path)) if r["id"] in wanted]
