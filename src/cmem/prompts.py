@@ -842,6 +842,7 @@ def compliance_user(memory: str, question: str, answer: str, category: Optional[
 
 # --------------------------------------------------------------------------- Answer Agent
 
+SUPERSEDED_HEADER = "No longer current (as of {date}):"  # memories closed by the temporal-validity baseline (mem0_temporal)
 IDK = "I don't know"
 CHAT_FALLBACK = "Sorry, I couldn't come up with an answer just now."
 
@@ -923,7 +924,8 @@ POSSIBLE_CHANGE_HEADER = "Possible change (ask the user to confirm with their cl
 
 
 def answerer_user(question: str, memories: Sequence[MemoryRecord], mode: str = "benchmark",
-                  constraints: Optional[Sequence[str]] = None, possible_changes: Optional[Sequence[str]] = None) -> str:
+                  constraints: Optional[Sequence[str]] = None, possible_changes: Optional[Sequence[str]] = None,
+                  superseded: Optional[Sequence[MemoryRecord]] = None) -> str:
     """The answerer's user prompt. With `constraints` (the context guard's in-force constraints, oldest first) a numbered list is added
     ABOVE "Memories:"; with `possible_changes` (memories that may lift a medical constraint but are not confirmed) a second numbered list
     under its own header follows it. Without either the prompt is byte-identical to what it always was."""
@@ -935,7 +937,12 @@ def answerer_user(question: str, memories: Sequence[MemoryRecord], mode: str = "
     label = "User message" if mode == "chat" else "Question"
     pinned = f"{CONSTRAINTS_HEADER}\n" + "\n".join(f"{i}. {flat(c)}" for i, c in enumerate(constraints, 1)) + "\n" if constraints else ""
     pinned += f"{POSSIBLE_CHANGE_HEADER}\n" + "\n".join(f"{i}. {flat(c)}" for i, c in enumerate(possible_changes, 1)) + "\n" if possible_changes else ""
-    return f"{label}: {flat(question)}\n{pinned}Memories:\n{body}"
+    old = ""
+    if superseded:  # the temporal-validity baseline: closed memories stay readable, under their own header with the date they stopped being current
+        stamp = max((m.valid_to for m in superseded if m.valid_to), default=None)
+        old = f"\n{SUPERSEDED_HEADER.format(date=stamp.date().isoformat() if stamp else 'now')}\n" + "\n".join(
+            f"[{m.id}] {flat(m.text)}" + (f" (until {m.valid_to.date().isoformat()})" if m.valid_to else "") for m in superseded)
+    return f"{label}: {flat(question)}\n{pinned}Memories:\n{body}{old}"
 
 
 # ---------------------------------------------------------------------------------------------------------------------

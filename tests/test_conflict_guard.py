@@ -291,7 +291,7 @@ def test_the_guard_arm_is_append_plus_ingress_plus_the_conflict_guard_and_every_
     assert (g.gate, g.on_blocked_update, g.ingress_guard, g.conflict_guard) == (True, "preserve_append", True, True)
     config_says_on = Settings(gate={"conflict_guard": True})
     for name, arm in ARMS.items():
-        assert _arm_settings(config_says_on, name).gate.conflict_guard is (name == "guard"), name  # whatever the config says
+        assert _arm_settings(config_says_on, name).gate.conflict_guard is (name in ("guard", "mem0_guard_conflict", "mem0_full")), name  # whatever the config says
     assert _arm_settings(Settings(), "guard").gate.ingress_guard is True and _arm_settings(Settings(), "ingress").gate.conflict_guard is False
 
 

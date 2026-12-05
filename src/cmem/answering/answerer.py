@@ -49,16 +49,16 @@ class Answerer:
         return CHAT_FALLBACK if self.mode == "chat" else IDK
 
     def answer(self, question: str, memories: Sequence[MemoryRecord], constraints: Optional[Sequence[str]] = None,
-               possible_changes: Optional[Sequence[str]] = None) -> AnswerResult:
+               possible_changes: Optional[Sequence[str]] = None, superseded: Optional[Sequence[MemoryRecord]] = None) -> AnswerResult:
         """Never raises: failures degrade to a fallback answer. `constraints` (the context guard's in-force constraints, oldest first) are
         pinned above the memories in the prompt; without them the prompt is the one it always was."""
         retrieved = [m.id for m in memories]
-        if not memories and not constraints and not possible_changes and self.mode == "benchmark":
+        if not memories and not constraints and not possible_changes and not superseded and self.mode == "benchmark":
             return AnswerResult(question=question, answer=IDK)  # no evidence, no LLM call
         try:
             out = self.llm.complete_json(
                 prompts.answerer_system(self.mode),
-                prompts.answerer_user(question, memories, self.mode, constraints, possible_changes),
+                prompts.answerer_user(question, memories, self.mode, constraints, possible_changes, superseded),
                 AnswerOutput,
             )
         except LLMError as exc:

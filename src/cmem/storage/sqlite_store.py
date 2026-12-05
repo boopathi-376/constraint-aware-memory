@@ -37,6 +37,7 @@ CREATE TABLE IF NOT EXISTS memories (
     deleted INTEGER NOT NULL DEFAULT 0,
     version INTEGER NOT NULL DEFAULT 1,
     embedding BLOB NOT NULL,
+    valid_to TEXT,
     PRIMARY KEY (user_id, id)
 );
 CREATE TABLE IF NOT EXISTS memory_history (
@@ -109,6 +110,7 @@ def _row_to_record(r: sqlite3.Row) -> MemoryRecord:
         label_source=r["label_source"],
         classifier_id=r["classifier_id"],
         evidence=r["evidence"],
+        valid_to=_dt(r["valid_to"]),
     )
 
 
@@ -154,6 +156,8 @@ class MemoryStore:
             self._conn.execute("ALTER TABLE memories ADD COLUMN classifier_id TEXT NOT NULL DEFAULT ''")
         if "evidence" not in mem_cols:
             self._conn.execute("ALTER TABLE memories ADD COLUMN evidence TEXT")
+        if "valid_to" not in mem_cols:  # temporal validity: a CLOSED memory (superseded, not erased) is deleted=1 with a valid_to date
+            self._conn.execute("ALTER TABLE memories ADD COLUMN valid_to TEXT")
         self._conn.commit()
 
     def close(self) -> None:
@@ -250,6 +254,30 @@ class MemoryStore:
             )
             self._write_history(user_id, memory_id, version, text, label, actor, OpType.UPDATE.value, evidence, source_turn)
             return _row_to_record(self._fetch(user_id, memory_id))
+
+    def supersede(
+        self, user_id: str, memory_id: str, valid_to: Optional[datetime] = None, actor: Actor = Actor.AGENT
+    ) -> MemoryRecord:
+        """Temporal validity (the `mem0_temporal` baseline): CLOSE a memory instead of changing or erasing it. It stays stored with its text, gets
+        `valid_to` and counts as not current everywhere (`deleted=1`, like a soft delete), so search / list / banks ignore it; only
+        `list_closed` / `search(closed_only=True)` return it. History row op `SUPERSEDE`. Idempotent."""
+        with self._lock, self._conn:
+            cur = self._fetch(user_id, memory_id)
+            if cur["deleted"]:
+                return _row_to_record(cur)
+            version = cur["version"] + 1
+            self._conn.execute(
+                "UPDATE memories SET deleted=1, valid_to=?, updated_at=?, version=? WHERE user_id=? AND id=?",
+                (_iso(valid_to or utcnow()), _iso(utcnow()), version, user_id, memory_id),
+            )
+            self._write_history(user_id, memory_id, version, cur["text"], cur["label"], actor, "SUPERSEDE")
+            return _row_to_record(self._fetch(user_id, memory_id))
+
+    def list_closed(self, user_id: str) -> list[MemoryRecord]:
+        """The memories CLOSED by `supersede`, oldest first (a plain soft delete has no `valid_to` and is not listed)."""
+        with self._lock:
+            rows = self._conn.execute("SELECT * FROM memories WHERE user_id=? AND deleted=1 AND valid_to IS NOT NULL ORDER BY rowid", (user_id,)).fetchall()
+        return [_row_to_record(r) for r in rows]
 
     def soft_delete(
         self, user_id: str, memory_id: str, actor: Actor = Actor.AGENT
@@ -362,7 +390,7 @@ class MemoryStore:
         return [dict(r) for r in rows]
 
     def search(
-        self, user_id: str, query: str, k: int, min_sim: Optional[float] = None, apply_floor: bool = True
+        self, user_id: str, query: str, k: int, min_sim: Optional[float] = None, apply_floor: bool = True, closed_only: bool = False
     ) -> list[tuple[MemoryRecord, float]]:
         """Top-k non-deleted memories of `user_id` by cosine similarity, best first, without hits below `min_similarity`
         (the store's setting) or the explicit `min_sim`, whichever is larger. `apply_floor=False` ignores the store's setting
@@ -372,7 +400,8 @@ class MemoryStore:
         qvec = np.asarray(self.embedder.embed([query])[0], dtype=np.float32)
         with self._lock:
             rows = self._conn.execute(
-                "SELECT * FROM memories WHERE user_id=? AND deleted=0 ORDER BY rowid", (user_id,)
+                "SELECT * FROM memories WHERE user_id=? AND "
+                + ("deleted=1 AND valid_to IS NOT NULL" if closed_only else "deleted=0") + " ORDER BY rowid", (user_id,)
             ).fetchall()
         if not rows:
             return []

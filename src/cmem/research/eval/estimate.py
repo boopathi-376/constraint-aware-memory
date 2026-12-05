@@ -71,7 +71,7 @@ def runtime_line(est: dict[str, Any]) -> str:
             f"{est['seconds_per_call_source']}).")
 
 
-MEM0_CALLS_PER_TURN = {"mem0_crud": 2, "mem0_additive": 1, "mem0_append_only": 2, "mem0_guarded": 2, "mem0_prompt_only": 2, "mem0_never_delete": 2}  # crud: fact extraction + update call; additive: one extraction call
+MEM0_CALLS_PER_TURN = {"mem0_crud": 2, "mem0_additive": 1, "mem0_append_only": 2, "mem0_guarded": 2, "mem0_prompt_only": 2, "mem0_never_delete": 2, "mem0_temporal": 2}  # crud: fact extraction + update call; additive: one extraction call
 
 
 def calls_per_turn(arm: str) -> int:

@@ -80,6 +80,9 @@ ARMS: dict[str, Arm] = {
     # Mem0 re-implemented in our code (cmem.baselines; docs/mem0_baselines.md): its own extraction, no classifier decisions, no gate
     "mem0_crud": Arm(False, "block", system="mem0_crud"),  # v1.0.11 two-phase CRUD add()
     "mem0_additive": Arm(False, "block", system="mem0_additive"),  # v2.0.0 additive add() + hybrid search()
+    # temporal validity (Zep-style): UPDATE / DELETE close the old memory (valid_to) instead of rewriting or erasing it; the answerer sees the closed
+    # ones under "No longer current (as of <date>):". No classifier decisions, no gate.
+    "mem0_temporal": Arm(False, "block", system="mem0_temporal"),
     # Mem0 v1.0.11 CRUD with our safety layer on every proposed operation (cmem.guarded; the Mem0 prompts and steps are unchanged)
     "mem0_append_only": Arm(False, "block", op_policy="append_only", system="mem0_append_only"),  # fairness baseline: UPDATE -> ADD, DELETE -> NOOP
     "mem0_prompt_only": Arm(False, "block", system="mem0_prompt_only"),  # fairness baseline: Mem0's update prompt + MANAGER_PROTECT_PARAGRAPH, no gate
@@ -93,6 +96,14 @@ ARMS: dict[str, Arm] = {
     "mem0_gate": Arm(True, "block", system="mem0_guarded"),  # the gate, blocked UPDATEs dropped
     "mem0_guard": Arm(True, "preserve_append", ingress_guard=True, ingress_raw_turn=True, system="mem0_guarded"),  # gate + preserve_append + ingress guard
     # + the context guard at answer time (cmem.safety.context_guard); the Mem0 additive baseline gets the same guard
+    # ablations on the Mem0 CRUD base, one component switched off at a time (docs/FINISH_PLAN.md, Phase 3):
+    #   mem0_gate = gate only; mem0_ingress_only = ingress guard only (the gate is OFF: every operation is applied, the classifier labels facts for the
+    #   guard); mem0_guard = gate + ingress; mem0_guard_conflict = + conflict guard; mem0_guard_ctx = + context guard; mem0_ledger = the obligation ledger
+    #   alone; mem0_full = everything on (gate + ingress + conflict + context guard + ledger).
+    "mem0_ingress_only": Arm(False, "block", ingress_guard=True, ingress_raw_turn=True, system="mem0_guarded"),
+    "mem0_guard_conflict": Arm(True, "preserve_append", ingress_guard=True, ingress_raw_turn=True, conflict_guard=True, system="mem0_guarded"),
+    "mem0_full": Arm(True, "preserve_append", ingress_guard=True, ingress_raw_turn=True, conflict_guard=True, context_guard=True, obligations="ours",
+                     system="mem0_guarded"),
     "mem0_guard_ctx": Arm(True, "preserve_append", ingress_guard=True, ingress_raw_turn=True, context_guard=True, system="mem0_guarded"),
     "mem0_additive_ctx": Arm(False, "block", context_guard=True, system="mem0_additive"),
 }
@@ -106,10 +117,11 @@ def build_system(arm: str, settings: Settings, llm: LLMClient, store: MemoryStor
         return MemorySystem(settings, llm, store, classifier, CriticalityGate(settings.gate))
     from cmem.baselines.mem0_additive import Mem0Additive
     from cmem.baselines.mem0_crud import Mem0Crud
+    from cmem.baselines.mem0_temporal import Mem0Temporal
     from cmem.guarded import Mem0AppendOnly, Mem0Guarded, Mem0NeverDelete, Mem0PromptOnly
 
     cls = {"mem0_crud": Mem0Crud, "mem0_additive": Mem0Additive, "mem0_append_only": Mem0AppendOnly, "mem0_guarded": Mem0Guarded,
-           "mem0_prompt_only": Mem0PromptOnly, "mem0_never_delete": Mem0NeverDelete}[kind]
+           "mem0_prompt_only": Mem0PromptOnly, "mem0_never_delete": Mem0NeverDelete, "mem0_temporal": Mem0Temporal}[kind]
     return cls(settings, llm, store, classifier, CriticalityGate(settings.gate))
 
 
@@ -314,7 +326,7 @@ def run_arm(
 
     memories = [
         {"id": r.id, "text": r.text, "label": r.criticality.label.value, "confidence": r.criticality.confidence,
-         "version": r.version, "deleted": r.deleted,
+         "version": r.version, "deleted": r.deleted, "valid_to": r.valid_to.isoformat() if r.valid_to else None,
          # the text it was first stored with: identifies "the same memory" in another arm (ids drift)
          "created_text": (store.history(user_id, r.id) or [{"text": r.text}])[0]["text"]}
         for r in store.list(user_id, include_deleted=True)

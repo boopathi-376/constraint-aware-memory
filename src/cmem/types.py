@@ -70,6 +70,7 @@ class MemoryRecord(BaseModel):
     label_source: str = "classifier"  # classifier | manual | classifier_failed
     evidence: Optional[str] = None  # the exact quote(s) of the turn the memory's text is based on (the extractor's `evidence`)
     classifier_id: str = ""  # which classifier (type:model:version) produced the label; "" = unknown / legacy / manual
+    valid_to: Optional[datetime] = None  # set when the memory was CLOSED (superseded, kept; see MemoryStore.supersede): then `deleted` is True too
 
 
 class ProposedOperation(BaseModel):
