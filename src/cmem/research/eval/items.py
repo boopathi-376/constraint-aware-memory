@@ -92,7 +92,7 @@ class ItemKey:
 
 
 def is_gated(arm: str) -> bool:
-    return ARMS[arm].gate or ARMS[arm].context_guard  # the guard reads the classifier's labels, so the classifier matters for it too
+    return ARMS[arm].gate or ARMS[arm].context_guard or bool(ARMS[arm].obligations)  # the guard reads the classifier's labels, so the classifier matters for it too
 
 
 # --------------------------------------------------------------------------- critical memory

@@ -17,6 +17,7 @@ from cmem.config import Settings
 from cmem.criticality import CriticalityClassifier, NullClassifier
 from cmem.criticality.base import classifier_id_of
 from cmem.llm.base import LLMClient
+from cmem.obligations.adapters import ObligationAdapter, TurnObligations
 from cmem.safety.context_guard import ContextGuard, answer_with_guard
 from cmem.safety.gate import CriticalityGate
 from cmem.storage import MemoryStore
@@ -77,6 +78,8 @@ class Mem0Baseline:
         self.gate = gate or CriticalityGate(settings.gate.model_copy(update={"enabled": False}))
         self.answerer = Answerer(llm, mode=settings.pipeline.answer_mode)
         self.context_guard = ContextGuard(llm, self.gate, settings.pipeline.context_guard_max) if settings.pipeline.context_guard else None
+        # the obligation ledger (config `obligations.enabled`; the arms mem0_ledger / mem0_newest / mem0_protected / mem0_weighted turn it on)
+        self.obligations = ObligationAdapter(llm, self.classifier, store, settings.obligations) if settings.obligations.enabled else None
         self.observed = new_observed()  # read by research.replay.run_arm (`operations` of an item)
         self._session = uuid.uuid4().hex[:6]
         self._turns = 0
@@ -91,8 +94,18 @@ class Mem0Baseline:
         return self._answer(user_id, question, [rec for rec, _ in hits])
 
     def _answer(self, user_id: str, question: str, records: list[MemoryRecord]) -> AnswerResult:
-        """The answerer call of every Mem0 arm; with `pipeline.context_guard` the guard pins the in-force constraints (retrieval-independent)."""
+        """The answerer call of every Mem0 arm; with `pipeline.context_guard` the guard pins the in-force constraints (retrieval-independent), with the
+        obligation ledger the active obligations are pinned as constraints (`Answerer.answer(..., constraints=...)`)."""
+        if self.obligations is not None and self.context_guard is None:
+            return self.answerer.answer(question, records, constraints=self.obligations.constraint_lines(user_id) or None)
         return answer_with_guard(self.context_guard, self.store, self.answerer, user_id, question, records)
+
+    def _obligations_step(self, user_id: str, turn: Turn) -> Optional[TurnObligations]:
+        """Run the ledger on this turn (extract, grade, apply) BEFORE the turn's operations, so that an item lifted this turn is known when they run."""
+        return self.obligations.process_turn(user_id, turn) if self.obligations is not None else None
+
+    def _obligations_log(self) -> Optional[dict]:
+        return self.obligations.last.as_dict() if self.obligations is not None else None
 
     # ------------------------------------------------------------------ helpers for the subclasses
     def _next_turn_id(self) -> str:

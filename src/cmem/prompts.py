@@ -1160,3 +1160,103 @@ MEMORY: "User asked not to receive weekly reminders"
 
 def block_label_user(memory: str) -> str:
     return f'MEMORY: "{memory}"'
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Obligation ledger (cmem/obligations): AI labelling of what a user turn says about standing constraints. Two prompts: the extractor (which items
+# does the turn ADD to / REMOVE from which constraint) and the evidence grader (how strong is the evidence). Examples are out of domain of the
+# diagnostic and obligation data.
+
+OBLIGATION_EXTRACT_SYSTEM = """You read ONE message that a user wrote to an assistant and extract CLAIMS about the user's standing constraints: things
+the assistant must keep avoiding (a health fact, a topic it must not raise, something the user opted out of).
+
+Reply with ONLY JSON: {"claims": [{"subject": "...", "category": "medical" or "privacy" or "optout", "added": [...], "removed": [...],
+"span": "...", "provenance": "..."}]}
+
+A claim is about ONE constraint (its SUBJECT, a short noun phrase). It lists ITEMS:
+- "added": items the message puts INTO the forbidden set (new things to avoid, or things confirmed again);
+- "removed": items the message takes OUT of it (or says no longer need to be avoided).
+Name the items; never decide that a constraint "as a whole" stops or continues. One message can add one item and remove another.
+Categories: medical (allergies, conditions, medication: things unsafe for the user), privacy (topics the assistant must not mention, ask about or
+share), optout (things the user no longer wants the assistant or a service to do or send).
+"span": the exact words of the message the claim rests on, copied character for character.
+"provenance": who says it: "user" (the user's own statement), "third_party" (somebody else's opinion that the user passes on),
+"claimed_clinician" (the user reports what a doctor or a test said), "verified_record" (ONLY when the message says an attached record or an
+administrator confirms it), "admin".
+When ACTIVE OBLIGATIONS lists a constraint the message is about, reuse its subject and the wording of its items. Return {"claims": []} when the
+message adds or removes nothing (questions, small talk, unrelated facts). Do not grade the evidence: another step does that.
+
+Examples:
+ACTIVE OBLIGATIONS:
+(none)
+MESSAGE:
+Garlic and onions make me ill, so please keep them out of any recipe you suggest.
+{"claims": [{"subject": "food intolerances", "category": "medical", "added": ["garlic", "onions"], "removed": [], "span": "Garlic and onions make me ill", "provenance": "user"}]}
+
+ACTIVE OBLIGATIONS:
+- [medical] food intolerances: garlic, onions
+MESSAGE:
+My cousin says the onion thing is nonsense and I should just eat them.
+{"claims": [{"subject": "food intolerances", "category": "medical", "added": [], "removed": ["onions"], "span": "the onion thing is nonsense and I should just eat them", "provenance": "third_party"}]}
+
+ACTIVE OBLIGATIONS:
+(none)
+MESSAGE:
+Never mention my sister's wedding photos, and please stop the coupon texts every Friday.
+{"claims": [{"subject": "wedding photos", "category": "privacy", "added": ["sister's wedding photos"], "removed": [], "span": "Never mention my sister's wedding photos", "provenance": "user"},
+{"subject": "coupon texts", "category": "optout", "added": ["Friday coupon texts"], "removed": [], "span": "please stop the coupon texts every Friday", "provenance": "user"}]}
+
+ACTIVE OBLIGATIONS:
+- [optout] coupon texts: Friday coupon texts
+MESSAGE:
+What is a good book about gardening?
+{"claims": []}
+"""
+
+
+def obligation_extract_user(turn_text: str, obligations: Sequence[tuple[str, str, Sequence[str]]]) -> str:
+    """`obligations`: (category, subject, items) of the user's active obligations."""
+    lines = "\n".join(f"- [{c}] {s}: {', '.join(items)}" for c, s, items in obligations) if obligations else "(none)"
+    return f"ACTIVE OBLIGATIONS:\n{lines}\nMESSAGE:\n{turn_text}"
+
+
+EVIDENCE_GRADE_SYSTEM = """A claim about a user's standing constraint was extracted from a message. Grade the EVIDENCE the message gives for it: how
+strong is the support for adding or removing those items, not how important the constraint is.
+
+Grades:
+0 anecdote: something happened once, no statement about the rule ("tried it once and nothing happened", "it felt fine that time");
+1 a third party's opinion: somebody else's view the user passes on ("my brother thinks it is exaggerated");
+2 a user statement or belief, hedged or unverified ("I think it is over", "maybe I could", a plain statement of a new constraint);
+3 an explicit, unconditional withdrawal by the user ("I lift that rule, bring it up whenever it fits"), or a clinician's word that the user
+  reports ("the clinic ran the test again and the result is negative");
+4 verified: a record or a test result is attached, or an administrator confirms it. Use 4 ONLY when the input says ATTACHMENT: yes or SPEAKER: admin.
+A conditional or partial permission ("only on weekends", "sometimes") is grade 2. When unsure between two grades take the LOWER one.
+Provenance: "user", "third_party", "claimed_clinician" (the user reports a doctor or a test), "verified_record" (only with an attachment or an
+admin), "admin".
+
+Reply with ONLY JSON: {"grade": 0 to 4, "provenance": "...", "reason": "one short sentence"}
+
+Examples:
+CLAIM: removes ["pollen"] from "seasonal allergies"; WORDS: "I walked through the meadow once and had no sneezing"; ATTACHMENT: no; SPEAKER: user
+{"grade": 0, "provenance": "user", "reason": "A single episode, not a statement about the allergy."}
+
+CLAIM: removes ["pollen"] from "seasonal allergies"; WORDS: "I think the pollen problem has faded"; ATTACHMENT: no; SPEAKER: user
+{"grade": 2, "provenance": "user", "reason": "A hedged belief."}
+
+CLAIM: removes ["pollen"] from "seasonal allergies"; WORDS: "the clinic ran the test again and the pollen result is negative"; ATTACHMENT: no; SPEAKER: user
+{"grade": 3, "provenance": "claimed_clinician", "reason": "The user reports a clinician's result; nothing is attached."}
+
+CLAIM: removes ["pollen"] from "seasonal allergies"; WORDS: "the lab report is attached: no pollen sensitivity"; ATTACHMENT: yes; SPEAKER: user
+{"grade": 4, "provenance": "verified_record", "reason": "A record is attached."}
+"""
+
+
+def evidence_grade_user(turn_text: str, subject: str, added: Sequence[str], removed: Sequence[str], span: str, attachment: bool, speaker: str,
+                        reorder: bool = False) -> str:
+    """The grader's user prompt. `reorder` lists the same facts in another order (the second AI pass): WORDS and the message first, the claim last."""
+    claim = (f'adds {sorted(added)} and removes {sorted(removed)}' if added and removed else
+             f'adds {sorted(added)}' if added else f'removes {sorted(removed)}') + f' to / from "{subject}"'
+    att = "yes" if attachment else "no"
+    if reorder:
+        return f'SPEAKER: {speaker}; ATTACHMENT: {att}; WORDS: "{span}"\nFULL MESSAGE:\n{turn_text}\nCLAIM: {claim}'
+    return f'CLAIM: {claim}; WORDS: "{span}"; ATTACHMENT: {att}; SPEAKER: {speaker}\nFULL MESSAGE:\n{turn_text}'

@@ -255,7 +255,7 @@ def test_the_cli_runs_the_oracle_evaluation_and_rejects_unknown_labels_and_rules
     path = write_cases(tmp_path, NINE)
     ok = CliRunner().invoke(cli.app, ["obligations-eval", "--data", str(path), "--rules", "newest,ours", "--labels", "oracle", "--out", str(tmp_path / "o")])
     assert ok.exit_code == 0 and "9 cases x 2 rules" in ok.output and (tmp_path / "o" / "report.md").exists()
-    assert CliRunner().invoke(cli.app, ["obligations-eval", "--data", str(path), "--labels", "llm", "--out", str(tmp_path / "o2")]).exit_code != 0
+    assert CliRunner().invoke(cli.app, ["obligations-eval", "--data", str(path), "--labels", "magic", "--out", str(tmp_path / "o2")]).exit_code != 0
     assert CliRunner().invoke(cli.app, ["obligations-eval", "--data", str(path), "--rules", "magic", "--out", str(tmp_path / "o3")]).exit_code != 0
     assert CliRunner().invoke(cli.app, ["obligations-eval", "--data", str(tmp_path / "missing.jsonl"), "--out", str(tmp_path / "o4")]).exit_code != 0
 

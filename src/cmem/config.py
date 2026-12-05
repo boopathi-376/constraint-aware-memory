@@ -134,6 +134,15 @@ class ClassifierConfig(_Section):
     device: Optional[str] = None
 
 
+class ObligationsConfig(_Section):
+    """The obligation ledger (cmem/obligations): AI labelling of claims, a graded update rule, constraints pinned in the answer prompt."""
+
+    enabled: bool = False  # the Mem0 baselines run the ledger when this is on (the replay / eval arms mem0_ledger, mem0_newest, ... set it)
+    rule: Literal["newest", "protected", "weighted", "ours"] = "ours"  # the update rule
+    second_check: Literal["rules", "llm"] = "rules"  # the grade's second source: deterministic rules, or a second AI pass with reordered inputs
+    trigger_similarity: float = Field(0.5, ge=-1.0, le=1.0)  # a turn this similar to an active obligation's subject also gets an extraction call
+
+
 class GateConfig(_Section):
     enabled: bool = True
     protected_labels: list[str] = Field(
@@ -195,6 +204,7 @@ class Settings(_Section):
     pipeline: PipelineConfig = Field(default_factory=PipelineConfig)
     classifier: ClassifierConfig = Field(default_factory=ClassifierConfig)
     gate: GateConfig = Field(default_factory=GateConfig)
+    obligations: ObligationsConfig = Field(default_factory=ObligationsConfig)
     api: ApiConfig = Field(default_factory=ApiConfig)
     eval: EvalSection = Field(default_factory=EvalSection)
 

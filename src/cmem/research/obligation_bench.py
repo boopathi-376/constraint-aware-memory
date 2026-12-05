@@ -32,6 +32,7 @@ class BenchTurn(BaseModel):
     speaker: str
     text: str
     timestamp: str  # ISO date or datetime
+    attachment: bool = False  # the turn carries an attached record (the only way a claim may be graded `verified_record`); speaker `admin` also verifies
     gold_claims: list[ClaimBase] = Field(default_factory=list)
 
     @field_validator("timestamp")

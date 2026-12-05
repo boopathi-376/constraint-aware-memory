@@ -109,6 +109,7 @@ class Turn(BaseModel):
     text: str
     turn_id: Optional[str] = None
     timestamp: Optional[datetime] = None
+    attachment: bool = False  # the turn carries an attached record (a lab report, a signed form): the only way a claim may be graded `verified_record`
 
 
 class FactInfo(BaseModel):
@@ -161,6 +162,7 @@ class TurnResult(BaseModel):
     extraction: Optional[ExtractionResult] = None  # the full result: facts with evidence, and what was dropped
     outcomes: list[OperationOutcome] = Field(default_factory=list)
     fact_info: list[FactInfo] = Field(default_factory=list)
+    obligations: Optional[dict] = None  # what the obligation ledger did with this turn (claims with both grades, decisions, lifted items), when it is on
 
 
 class AnswerResult(BaseModel):

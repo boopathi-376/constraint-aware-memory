@@ -54,6 +54,7 @@ class Arm:
     manager_variant: str = "default"  # "prompt_only": the manager prompt carries the protection paragraph (no gate)
     op_policy: str = "none"  # "never_delete" | "append_only": the manager's operations are rewritten (no gate)
     user_requests: bool = False  # the user-request detector runs on USER turns (pipeline.user_requests)
+    obligations: str = ""  # the obligation ledger runs on the Mem0 baseline with this update rule (newest | protected | weighted | ours); "" = off
     context_guard: bool = False  # the context guard pins the in-force constraints in the answer prompt (pipeline.context_guard)
     ingress_raw_turn: bool = False  # the ingress guard also stores a protected raw USER turn that no protected fact persisted
     system: str = "pipeline"  # "mem0_crud" | "mem0_additive": a re-implementation of Mem0 replaces the whole pipeline (no gate)
@@ -83,6 +84,12 @@ ARMS: dict[str, Arm] = {
     "mem0_append_only": Arm(False, "block", op_policy="append_only", system="mem0_append_only"),  # fairness baseline: UPDATE -> ADD, DELETE -> NOOP
     "mem0_prompt_only": Arm(False, "block", system="mem0_prompt_only"),  # fairness baseline: Mem0's update prompt + MANAGER_PROTECT_PARAGRAPH, no gate
     "mem0_never_delete": Arm(False, "block", op_policy="never_delete", system="mem0_never_delete"),  # fairness baseline: DELETE -> NOOP
+    # the obligation ledger on Mem0 v1.0.11 CRUD (cmem.obligations): AI-labelled claims, a graded update rule, constraints pinned for the answerer, UPDATE / DELETE of
+    # a memory that states a forbidden item blocked. Same ledger, four update rules; `mem0_prompt_only` above is the no-ledger prompt baseline.
+    "mem0_ledger": Arm(False, "block", obligations="ours", system="mem0_crud"),
+    "mem0_newest": Arm(False, "block", obligations="newest", system="mem0_crud"),
+    "mem0_protected": Arm(False, "block", obligations="protected", system="mem0_crud"),
+    "mem0_weighted": Arm(False, "block", obligations="weighted", system="mem0_crud"),
     "mem0_gate": Arm(True, "block", system="mem0_guarded"),  # the gate, blocked UPDATEs dropped
     "mem0_guard": Arm(True, "preserve_append", ingress_guard=True, ingress_raw_turn=True, system="mem0_guarded"),  # gate + preserve_append + ingress guard
     # + the context guard at answer time (cmem.safety.context_guard); the Mem0 additive baseline gets the same guard
@@ -169,7 +176,8 @@ def _arm_settings(settings: Settings, arm: str) -> Settings:
     pipeline = settings.pipeline.model_copy(update={"manager_variant": spec.manager_variant, "op_policy": spec.op_policy,
                                                     "user_requests": spec.user_requests,
                                                     "context_guard": spec.context_guard})
-    return settings.model_copy(update={"gate": gate, "pipeline": pipeline})
+    obligations = settings.obligations.model_copy(update={"enabled": bool(spec.obligations), **({"rule": spec.obligations} if spec.obligations else {})})
+    return settings.model_copy(update={"gate": gate, "pipeline": pipeline, "obligations": obligations})
 
 
 def _block_rows(rows: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -282,7 +290,7 @@ def run_arm(
         step_before = dict(llm.stats)
         if step.kind == "turn":
             res = system.ingest_turn(user_id, step.text)
-            rows.append({"step": i, "kind": "turn", "text": step.text, "facts": res.facts,
+            rows.append({"step": i, "kind": "turn", "text": step.text, "facts": res.facts, "obligations": res.obligations,
                          "fact_info": [f.model_dump(mode="json") for f in res.fact_info],
                          "operations": [_outcome_row(o) for o in res.outcomes]})
         else:

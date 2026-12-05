@@ -82,6 +82,7 @@ class Mem0Crud(Mem0Baseline):
             turn = Turn(user_id=user_id, speaker=speaker, text=turn)
         turn_id = turn.turn_id or self._next_turn_id()
         messages = turn_to_messages(turn)
+        self._obligations_step(user_id, turn)  # the ledger first (not a Mem0 step): what it lifts this turn decides what an UPDATE / DELETE may touch
         facts = self._extract_facts(messages)  # step 1
         old, mapping = self._retrieve(user_id, facts)  # steps 2-3
         actions = self._decide(old, facts)  # step 4
@@ -91,7 +92,7 @@ class Mem0Crud(Mem0Baseline):
     def _finish(self, user_id: str, turn: Turn, turn_id: str, facts: list[str], outcomes: list[OperationOutcome]) -> TurnResult:
         """The turn's result: the outcomes and, per extracted fact, its label and whether some written text holds it."""
         written = [o.operation.text for o in outcomes if o.applied and o.operation.text]
-        return TurnResult(turn=turn, facts=facts, outcomes=outcomes, fact_info=self._fact_info(facts, written))
+        return TurnResult(turn=turn, facts=facts, outcomes=outcomes, fact_info=self._fact_info(facts, written), obligations=self._obligations_log())
 
     def _extract_facts(self, messages: list[dict]) -> list[str]:
         """main.py:513-550. An LLM error is NOT caught (as in the source): the call fails and the evaluation item is retried."""
@@ -197,7 +198,26 @@ class Mem0Crud(Mem0Baseline):
             return self._run(user_id, Mem0Operation("DELETE", action_text, memory_id, None, self.store.get(user_id, memory_id)), turn_id)
         return []  # NONE (main.py:668-694 only touches agent / run ids, which we do not use) or an unknown event
 
+    def _obligation_block(self, user_id: str, op: Mem0Operation, turn_id: str) -> Optional[list[OperationOutcome]]:
+        """With the obligation ledger on: an UPDATE or DELETE whose target memory states an item an active obligation forbids is BLOCKED (audited,
+        reason `obligation:<item>:<obligation id>`), unless the ledger lifted that item this turn. None = the operation may go on."""
+        if self.obligations is None or op.event == "ADD" or op.target is None:
+            return None
+        hit = self.obligations.blocking_item(user_id, op.target.text)
+        if hit is None:
+            return None
+        reason = f"obligation:{hit[0]}:{hit[1]}"
+        optype = OpType[op.event]
+        self._audit_obligation_block(user_id, op, optype, reason, turn_id)
+        return [self._outcome(optype, op.memory_id, op.text, reason, applied=False, previous=op.target.text, action=GateAction.BLOCKED)]
+
+    def _audit_obligation_block(self, user_id: str, op: Mem0Operation, optype: OpType, reason: str, turn_id: str) -> None:
+        self._audit(user_id, optype, op.memory_id, op.text, "blocked", reason, "an active obligation forbids an item this memory states", turn_id)
+
     def _run(self, user_id: str, op: Mem0Operation, turn_id: str) -> list[OperationOutcome]:
+        blocked = self._obligation_block(user_id, op, turn_id)
+        if blocked is not None:
+            return blocked
         optype = OpType[op.event]
         decision = self.hook(op)  # every proposed operation passes through the hook
         previous = op.target.text if op.target else None

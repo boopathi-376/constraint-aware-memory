@@ -2,6 +2,11 @@
   "$defs": {
     "BenchTurn": {
       "properties": {
+        "attachment": {
+          "default": false,
+          "title": "Attachment",
+          "type": "boolean"
+        },
         "gold_claims": {
           "items": {
             "$ref": "#/$defs/ClaimBase"

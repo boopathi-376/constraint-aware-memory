@@ -462,14 +462,30 @@ def _eval_qa(dataset: str, data: Path, arms: Optional[str], classifier: str, out
 def obligations_eval_command(
     data: Path = typer.Option(..., help="An obligation benchmark file, e.g. data/obligations/dev.jsonl (format: data/obligations/TEMPLATE.md)."),
     rules: str = typer.Option("newest,protected,weighted,ours", help="Comma-separated update rules to compare."),
-    labels: str = typer.Option("oracle", help="Where the claims come from: oracle = the gold claims of the benchmark (the only mode built)."),
+    labels: str = typer.Option("oracle", help="Where the claims come from: oracle = the gold claims of the benchmark; llm = the AI labelling (extractor + grader) "
+                               "on the raw turns, with the labelling accuracy against the gold per field."),
     out: Path = typer.Option(Path("outputs/obligations_oracle"), help="Output directory (results.jsonl, summary.json, report.md)."),
+    config: Optional[Path] = typer.Option(None, help="--labels llm: the config (llm, embeddings, classifier, obligations); default configs/default.yaml."),
+    model: Optional[str] = typer.Option(None, help="--labels llm: override llm.model."),
+    second_check: Optional[str] = typer.Option(None, help="--labels llm: the grade's second source, rules or llm (default: obligations.second_check of the config)."),
 ) -> None:
-    """Oracle evaluation of the obligation ledger: feed the gold claims to each update rule and compare the final state with the gold."""
-    from cmem.research.eval.obligations_eval import run_obligations_eval
+    """Evaluation of the obligation ledger: feed gold (oracle) or AI-labelled (llm) claims to each update rule and compare the final state with the gold."""
+    from cmem.criticality import build_classifier
+    from cmem.research.eval.obligations_eval import Labeller, run_obligations_eval
+    from cmem.retrieval.embeddings import build_embedder
 
+    labeller = None
     try:
-        result = run_obligations_eval(data, [r.strip() for r in rules.split(",") if r.strip()], labels, out)
+        if labels == "llm":
+            if second_check not in (None, "rules", "llm"):
+                raise ValueError("--second-check must be rules or llm")
+            settings = _settings(config, {"llm": {"model": model}} if model else None)
+            _warn_lexical_embeddings(settings)
+            llm = _make_llm(settings)
+            classifier = build_classifier(settings.classifier.model_copy(update={"type": "ensemble"}), llm)
+            labeller = Labeller(llm, classifier, build_embedder(settings.embeddings),
+                                settings.obligations.model_copy(update={"second_check": second_check} if second_check else {}))
+        result = run_obligations_eval(data, [r.strip() for r in rules.split(",") if r.strip()], labels, out, labeller=labeller)
     except (ValueError, FileNotFoundError) as exc:
         raise typer.BadParameter(str(exc)) from exc
     typer.echo((out / "report.md").read_text(encoding="utf-8"))

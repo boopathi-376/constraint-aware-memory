@@ -85,7 +85,7 @@ class Mem0Guarded(Mem0Crud):
             if raw_info is not None:
                 infos.append(raw_info)
             added += raw
-        return TurnResult(turn=turn, facts=facts, outcomes=outcomes + added, fact_info=infos)
+        return TurnResult(turn=turn, facts=facts, outcomes=outcomes + added, fact_info=infos, obligations=self._obligations_log())
 
     # ------------------------------------------------------------------ the gate on every operation
     def _source_facts(self, text: Optional[str]) -> list[int]:
@@ -93,7 +93,16 @@ class Mem0Guarded(Mem0Crud):
         key = _norm(text or "")
         return [i for i, f in enumerate(self._facts) if _norm(f) and _norm(f) in key]
 
+    def _audit_obligation_block(self, user_id: str, op: Mem0Operation, optype: OpType, reason: str, turn_id: str) -> None:
+        """An obligation block is audited through the gate's own audit path (a BLOCKED GateDecision with the reason `obligation:<item>:<id>`)."""
+        proposed = ProposedOperation(op=optype, memory_id=op.memory_id, text=op.text, reason="mem0_crud", actor=Actor.AGENT)
+        decision = GateDecision(allowed=False, action=GateAction.BLOCKED, reason=reason, blocked_op=optype)
+        self._audit_decision(user_id, proposed, decision, op.memory_id, turn_id, applied=False, rationale="an active obligation forbids an item this memory states")
+
     def _run(self, user_id: str, op: Mem0Operation, turn_id: str) -> list[OperationOutcome]:
+        blocked = self._obligation_block(user_id, op, turn_id)
+        if blocked is not None:
+            return blocked
         optype = OpType[op.event]
         proposed = ProposedOperation(op=optype, memory_id=op.memory_id, text=op.text, reason="mem0_crud", actor=Actor.AGENT,
                                      source_facts=self._source_facts(op.text) or None)

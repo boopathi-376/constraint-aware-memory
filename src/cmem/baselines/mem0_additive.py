@@ -142,9 +142,10 @@ class Mem0Additive(Mem0Baseline):
             turn = Turn(user_id=user_id, speaker=speaker, text=turn)
         turn_id = turn.turn_id or self._next_turn_id()
         messages = turn_to_messages(turn)
+        self._obligations_step(user_id, turn)  # the ledger (not a Mem0 step); the additive algorithm never updates or deletes, so nothing is blocked
         texts, outcomes = self._add(user_id, messages, turn_id)
         written = [o.operation.text for o in outcomes if o.applied and o.operation.text]
-        return TurnResult(turn=turn, facts=texts, outcomes=outcomes, fact_info=self._fact_info(texts, written))
+        return TurnResult(turn=turn, facts=texts, outcomes=outcomes, fact_info=self._fact_info(texts, written), obligations=self._obligations_log())
 
     def _save(self, user_id: str, messages: list[dict[str, str]]) -> None:
         saved = self._recent.setdefault(user_id, [])

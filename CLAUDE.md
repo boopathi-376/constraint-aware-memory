@@ -155,6 +155,21 @@ A Criticality Gate wrapped around a frozen, prompted Mem0/Memory-R1-style pipeli
   cases); `cmem obligations-eval --data F --rules newest,protected,weighted,ours --labels oracle --out DIR` feeds the GOLD claims to each rule and reports final_correct,
   unsafe_lifts, over_blocks, unsafe+over-block rate and ask_correct with bootstrap CIs, per case type, plus paired McNemar of `ours` against each other rule
   (`research/eval/obligations_eval.py`). The leakage test also reads the obligation data and the TEMPLATE.md examples.
+- Obligation labelling (`obligations/extractor.py`, `grader.py`, `grade_rules.py`, `adapters.py`; config section `obligations`: enabled, rule, second_check rules|llm,
+  trigger_similarity): the ledger on real conversations. EXTRACTOR: one constrained-JSON call (`prompts.OBLIGATION_EXTRACT_SYSTEM`) per user / admin turn that the
+  classifier (the ensemble) marks protected or that is >= 0.5 similar to an active obligation's subject; it returns claims {subject, category, added, removed, span,
+  provenance}; a claim with an unknown category, a span that is not in the turn, nothing to add or remove, or an item on both sides is DROPPED and logged; items are
+  normalised and mapped to an existing obligation's items / subject (plural folded); any failure = no claims, the ledger unchanged. GRADER: the grade has two
+  independent sources, the AI (`EVIDENCE_GRADE_SYSTEM`: {grade, provenance, reason}) and the CHECK, the wording rules of `grade_rules.py` (hedges -> at most 2, reports of other
+  people -> 1 / third_party, anecdotes -> 0, explicit withdrawal -> 3, a clinician's reported word -> 3 / claimed_clinician, a verified_record only with `Turn.attachment`
+  or an admin speaker -> 4) or, with `second_check: llm`, a second AI pass with the same facts reordered; final = the LOWER of the two whenever either is >= 3, else the AI
+  grade, then the provenance cap of `operator.effective_grade`; any failure -> grade 0; both grades are logged per claim (`TurnResult.obligations`, results rows).
+  ADAPTER: `ObligationAdapter.process_turn` runs extractor, grader and `ledger.process` BEFORE the turn's Mem0 operations (so "lifted this turn" is known), blocks a
+  Mem0 UPDATE / DELETE whose target memory states a forbidden item (audit reason `obligation:<item>:<obligation id>`, through the gate's audit path in Mem0Guarded) and
+  gives the answerer the active obligations as `constraints` (pending lifts say "ask the user"). Arms (gate-like: once per classifier): `mem0_ledger` (rule ours),
+  `mem0_newest`, `mem0_protected`, `mem0_weighted` (Mem0 v1.0.11 CRUD + ledger); `mem0_prompt_only` is the no-ledger prompt baseline. `cmem obligations-eval --labels llm
+  [--config C --model M --second-check rules|llm]` runs extractor + grader instead of the gold claims and adds "Labelling accuracy against the gold claims" (subject match,
+  added / removed set F1, grade exact / within one, provenance) per model and rule (`research/eval/obligations_eval.py`).
 - Context window and run observability: `llm.num_ctx` (default 16384; `judge` / `judge2` / `generator` inherit when null) is sent as Ollama `options.num_ctx`
   and is part of the response-cache key (only for a client that has one), so a response produced from a truncated prompt is never reused. Overflow
   guard: when Ollama's `prompt_eval_count` is below chars/4 x 0.8 the client logs `context_overflow`, counts it (`stats["context_overflows"]`) and does

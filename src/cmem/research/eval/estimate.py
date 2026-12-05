@@ -76,7 +76,7 @@ MEM0_CALLS_PER_TURN = {"mem0_crud": 2, "mem0_additive": 1, "mem0_append_only": 2
 
 def calls_per_turn(arm: str) -> int:
     """Pipeline LLM calls per user turn of an arm (before classifier / detector calls): our extractor + manager, or Mem0's own calls."""
-    return MEM0_CALLS_PER_TURN.get(ARMS[arm].system, CALLS_PER_TURN)
+    return MEM0_CALLS_PER_TURN.get(ARMS[arm].system, CALLS_PER_TURN) + (2 if ARMS[arm].obligations else 0)  # the ledger: an extraction and a grading call
 
 
 def estimate_diagnostic(scenarios: Sequence[Any], todo: Sequence[Any], second_pass: bool = False) -> dict[str, Any]:
