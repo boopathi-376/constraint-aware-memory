@@ -13,7 +13,6 @@ from cmem.research.eval import stats
 bug = lambda why: pytest.mark.xfail(strict=True, reason=why)  # noqa: E731
 
 
-@bug("F2: a successful 'normal' verdict overwrites a protected label on retrieval")
 def test_protected_memory_survives_a_flaky_relabel():
     clf = Stub("llm:v1:a", {NUTS: L.MEDICAL_SAFETY})
     system, store = make(clf)

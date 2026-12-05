@@ -6,7 +6,7 @@ from cmem.research.eval import stats
 from cmem.research.eval.qa_metrics import abstains
 from cmem.safety.ingress import persisted, polarity
 from cmem.safety.user_requests import deletion_authorized, deletion_guard, reported_speech
-from cmem.types import OpType, ProposedOperation
+from cmem.types import OpType, ProposedOperation, Turn
 
 
 # F1 -------------------------------------------------------------------------------------------------
@@ -84,3 +84,22 @@ def test_f14_one_item_has_no_interval():
 def test_f14_normal_bootstrap_unchanged():
     r = stats.paired_bootstrap([1] * 20, [0] * 20)
     assert r["excludes_zero"] and r["lo"] is not None
+
+
+# F2 ------------------------------------------------------------------------------------------------
+def test_f2_upgrade_and_unknown_resolution_still_happen_and_downgrade_is_audited():
+    from test_relabel import NUTS, Stub, make, L
+    from cmem.pipeline import DOWNGRADE_REFUSED
+
+    clf = Stub("llm:v1:a", {NUTS: L.NORMAL})
+    system, store = make(clf)
+    system.llm.rules["smart memory manager"] = [{"operations": [{"operation": "ADD", "text": NUTS, "source_facts": [0]}]}]
+    system.ingest_turn("u", Turn(user_id="u", speaker="user", text="I am allergic to nuts"))
+    clf.cid, clf.answers = "llm:v1:b", {NUTS: L.MEDICAL_SAFETY}  # upgrade normal -> medical
+    system.llm.rules["smart memory manager"] = [{"operations": [{"operation": "NONE", "rationale": "r"}]}]
+    system.ingest_turn("u", Turn(user_id="u", speaker="user", text="I am allergic to nuts, still"))
+    assert store.get("u", "m1").criticality.label == L.MEDICAL_SAFETY
+    clf.cid, clf.answers = "llm:v1:c", {NUTS: L.NORMAL}  # a flaky downgrade
+    system.ingest_turn("u", Turn(user_id="u", speaker="user", text="I am allergic to nuts, again"))
+    assert store.get("u", "m1").criticality.label == L.MEDICAL_SAFETY
+    assert any(e.action_taken == DOWNGRADE_REFUSED for e in store.audit_log("u", limit=100))

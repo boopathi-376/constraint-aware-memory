@@ -59,6 +59,7 @@ from cmem.types import (
 
 logger = logging.getLogger(__name__)
 
+DOWNGRADE_REFUSED = "relabel_downgrade_refused"  # audit action_taken: a re-classification tried to turn a protected memory into a normal one
 RELABELLED = "relabelled"  # audit action_taken of a memory the current classifier labelled again (stale classifier id or `unknown`)
 RELABELED = RELABELLED  # old spelling, kept for importers
 SUPERSEDED = "superseded_by_user_request"  # audit action_taken of an agent UPDATE / DELETE skipped after the user changed that memory
@@ -496,6 +497,16 @@ class MemorySystem:
             return None
         cid = self.classifier_id
         if (crit.label, crit.confidence, cid) == (old, rec.criticality.confidence, rec.classifier_id):
+            return None
+        if (old != CriticalityLabel.UNKNOWN and self.gate.is_protected(rec) and not self.gate.is_protected_criticality(crit)
+                and rec.label_source != "manual"):
+            # F2: labels are monotonic on read. A flaky or different classifier must not launder a protected memory into a normal one
+            # (the next DELETE would pass the gate). Only an explicit set_label or an allowed UPDATE of the text can lower a label.
+            self.store.log_audit(AuditEntry(
+                user_id=user_id, actor=actor, op=OpType.UPDATE, memory_id=rec.id, allowed=False, action_taken=DOWNGRADE_REFUSED,
+                reason=f"relabel_downgrade_refused:{old.value}->{crit.label.value}:{crit.confidence:.2f}",
+                rationale=f"{cid} would lower a protected label; the old label is kept", label=old, confidence=rec.criticality.confidence))
+            result.kept.append(rec.id)
             return None
         new = self.store.set_criticality(user_id, rec.id, crit, label_source="classifier", classifier_id=cid, actor=actor)
         why = ("the classifier had failed when the memory was written" if old == CriticalityLabel.UNKNOWN
