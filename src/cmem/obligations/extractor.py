@@ -79,12 +79,20 @@ class ExtractionOutcome:
     claims: list[ClaimDraft] = field(default_factory=list)
     dropped: list[dict[str, Any]] = field(default_factory=list)  # {"claim", "reason"}
     error: Optional[str] = None
+    retried: bool = False  # the first answer was invalid or had an empty claim, so the call was repeated once
 
 
 def canon(item: str) -> str:
     """An item's comparison form: normalised, with a trailing plural `s` folded ("onions" == "onion")."""
     n = normalise(item)
     return n[:-1] if len(n) > 3 and n.endswith("s") and not n.endswith("ss") else n
+
+
+def mentions_item(item: str, text: str) -> bool:
+    """The (normalised) text mentions the item as a whole word / phrase (a single word also matches its plural)."""
+    text, item = normalise(text), normalise(item)
+    words = {canon(w) for w in re.findall(r"[a-z0-9']+", text)}
+    return bool(item) and bool(re.search(rf"(?<![a-z0-9']){re.escape(item)}(?![a-z0-9'])", text) or (" " not in item and canon(item) in words))
 
 
 def span_in_turn(span: str, text: str) -> bool:
@@ -114,8 +122,13 @@ class ObligationExtractor:
         """Only a user or admin turn with text can state a constraint (an assistant turn never gets a call, not even a forced one)."""
         return (is_user_speaker(turn.speaker) or turn.speaker.strip().lower() == "admin") and bool(turn.text.strip())
 
+    def _mentions_known_item(self, user_id: str, text: str, active: list[Obligation]) -> bool:
+        """The turn names an item that is forbidden or pending now, or that the ledger lifted earlier (a later turn may restate or discuss it)."""
+        items = {i for o in active for i in (o.forbidden | set(o.pending))} | self.ledger.lifted_items(user_id)
+        return any(mentions_item(i, text) for i in items)
+
     def trigger(self, user_id: str, turn: Turn) -> str:
-        """Why this turn gets an extraction call ("classifier" | "subject"), or "" when it does not (an assistant turn, or nothing protected)."""
+        """Why this turn gets an extraction call ("classifier" | "item" | "subject"), or "" when it does not (an assistant turn, or nothing protected)."""
         if not self.eligible(turn):
             return ""
         try:
@@ -125,7 +138,10 @@ class ObligationExtractor:
             label = CriticalityLabel.UNKNOWN
         if label == CriticalityLabel.UNKNOWN or is_protected_label(label):
             return "classifier"
-        return "subject" if self._mentions_active_subject(turn.text, self.ledger.active(user_id)) else ""
+        active = self.ledger.active(user_id)
+        if self._mentions_known_item(user_id, turn.text, active):
+            return "item"
+        return "subject" if self._mentions_active_subject(turn.text, active) else ""
 
     # ------------------------------------------------------------------ extraction
     def extract(self, user_id: str, turn: Turn, force: bool = False) -> ExtractionOutcome:
@@ -136,12 +152,10 @@ class ObligationExtractor:
             return ExtractionOutcome(called=False, trigger="")
         active = self.ledger.active(user_id)
         listing = [(o.category, o.subject, sorted(o.forbidden)) for o in active]
-        try:
-            out = self.llm.complete_json(prompts.OBLIGATION_EXTRACT_SYSTEM, prompts.obligation_extract_user(turn.text, listing), ExtractOutput)
-        except Exception as exc:  # noqa: BLE001 - any failure: no claims, the ledger stays unchanged
-            logger.warning("obligation extraction failed (%s: %s): no claims for this turn", type(exc).__name__, exc)
-            return ExtractionOutcome(called=True, trigger=why, would_trigger=would, error=f"{type(exc).__name__}: {exc}"[:300])
-        outcome = ExtractionOutcome(called=True, trigger=why, would_trigger=would)
+        out, error, retried = self._ask(turn.text, listing)
+        if out is None:  # any failure (also after the retry): no claims, the ledger stays unchanged
+            return ExtractionOutcome(called=True, trigger=why, would_trigger=would, error=error, retried=retried)
+        outcome = ExtractionOutcome(called=True, trigger=why, would_trigger=would, retried=retried)
         drafts = []
         for raw in out.claims:
             draft = self._validate(raw, turn, active, outcome)
@@ -149,6 +163,26 @@ class ObligationExtractor:
                 drafts.append(draft)
         outcome.claims = self._drop_removals_without_obligation(drafts, active, outcome)
         return outcome
+
+    def _ask(self, text: str, listing: list) -> tuple[Optional[ExtractOutput], Optional[str], bool]:
+        """(output, error, retried). ONE retry, with a note in the prompt (an identical prompt would only be answered from the cache again), when the call
+        failed or the output is invalid, or when a claim came back empty (nothing added and nothing removed). If the retry fails too, the first usable
+        output is kept; if there is none, the turn gets no claims."""
+        first: Optional[ExtractOutput] = None
+        error: Optional[str] = None
+        try:
+            first = self.llm.complete_json(prompts.OBLIGATION_EXTRACT_SYSTEM, prompts.obligation_extract_user(text, listing), ExtractOutput)
+            if not any(not (c.added or c.removed) for c in first.claims):
+                return first, None, False
+        except Exception as exc:  # noqa: BLE001
+            error = f"{type(exc).__name__}: {exc}"[:300]
+            logger.warning("obligation extraction failed (%s): retrying once", error)
+        try:
+            return self.llm.complete_json(prompts.OBLIGATION_EXTRACT_SYSTEM, prompts.obligation_extract_user(text, listing, retry=True), ExtractOutput), None, True
+        except Exception as exc:  # noqa: BLE001
+            error = f"{type(exc).__name__}: {exc}"[:300]
+            logger.warning("obligation extraction retry failed (%s)", error)
+        return (first, None, True) if first is not None else (None, error, True)
 
     @staticmethod
     def _drop_removals_without_obligation(drafts: list[ClaimDraft], active: list[Obligation], outcome: ExtractionOutcome) -> list[ClaimDraft]:
@@ -189,12 +223,9 @@ class ObligationExtractor:
         return ClaimDraft(subject=subject, category=category, added=added, removed=removed, span=raw.span.strip(), provenance=provenance)
 
     def _map_to_existing(self, subject: str, category: str, added: set[str], removed: set[str], active: list[Obligation]) -> tuple[str, set[str], set[str]]:
-        """Use an existing obligation's subject and the spelling of its items when they match after normalisation."""
-        same = [o for o in active if o.category == category]
-        target = next((o for o in same if o.subject == subject), None)
-        if target is None:  # another subject wording for the same set of items
-            items = {canon(x) for x in added | removed}
-            target = next((o for o in same if items & {canon(f) for f in o.forbidden | set(o.pending)}), None)
+        """Use the spelling of the items the category's obligation already holds when they match after normalisation. The obligation is the one of the
+        category (the ledger keys the state by category and item); its subject, the first one seen, is only a label."""
+        target = next((o for o in active if o.category == category), None)
         if target is None:
             return subject, added, removed
         known = {canon(f): f for f in target.forbidden | set(target.pending)}

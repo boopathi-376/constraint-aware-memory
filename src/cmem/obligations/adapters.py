@@ -14,7 +14,7 @@ from typing import Any, Optional
 
 from cmem.config import ObligationsConfig
 from cmem.llm.base import LLMClient
-from cmem.obligations.extractor import ObligationExtractor, canon
+from cmem.obligations.extractor import ObligationExtractor, mentions_item
 from cmem.obligations.grader import ObligationGrader
 from cmem.obligations.ledger import Ledger
 from cmem.obligations.types import LedgerDecision, Obligation, normalise
@@ -82,8 +82,7 @@ class ObligationAdapter:
     @staticmethod
     def _states(item: str, text: str) -> bool:
         """The (normalised) text mentions the item as a whole word / phrase (a single word also matches its plural)."""
-        words = {canon(w) for w in re.findall(r"[a-z0-9']+", text)}
-        return bool(re.search(rf"(?<![a-z0-9']){re.escape(item)}(?![a-z0-9'])", text) or (" " not in item and canon(item) in words))
+        return mentions_item(item, text)
 
     def _additions_only(self, obligation_id: str) -> bool:
         """This turn's ACCEPTED claims on the obligation are additions only: at least one claim added something and none of them removed anything."""

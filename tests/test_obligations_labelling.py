@@ -114,8 +114,42 @@ def test_the_extractor_is_called_for_a_protected_turn_or_one_that_mentions_an_ac
                                    grade={"grade": 2, "provenance": "user", "reason": "r"}, classifier=Protected())
     adapter3.process_turn("u", turn("I am allergic to latex"))
     adapter3.extractor.classifier = Normal()
-    assert adapter3.process_turn("u", turn("latex allergy")).trigger == "subject"
+    assert adapter3.process_turn("u", turn("allergy")).trigger == "subject"
     assert adapter3.process_turn("u", turn("The weather is nice today")).trigger == ""
+
+
+def test_the_item_trigger_fires_on_a_forbidden_or_a_previously_lifted_item():
+    ext = [{"claims": [claim_json("latex allergy", added=["latex"], span="allergic to latex")]}, {"claims": []},
+           {"claims": [claim_json("latex allergy", removed=["latex"], span="You can mention latex now")]}, {"claims": []}]
+    llm, store, adapter = setup(extract=ext, grade={"grade": 3, "provenance": "user", "reason": "r"}, classifier=Protected())
+    adapter.process_turn("u", turn("I am allergic to latex"))
+    adapter.extractor.classifier = Normal()
+    assert adapter.process_turn("u", turn("Are latex gloves common in kitchens?")).trigger == "item"  # a forbidden item
+    assert adapter.process_turn("u", turn("You can mention latex now")).trigger == "item"
+    assert adapter.ledger.active("u") == []  # lifted
+    assert adapter.process_turn("u", turn("Do you like latex paint?")).trigger == "item"  # a PREVIOUSLY LIFTED item still triggers a call
+    assert adapter.process_turn("u", turn("The weather is nice today")).trigger == ""
+
+
+def test_the_extractor_retries_once_on_an_empty_claim_or_invalid_output():
+    good = {"claims": [claim_json("latex allergy", added=["latex"], span="allergic to latex")]}
+    empty = {"claims": [claim_json("latex allergy", span="allergic to latex")]}
+    for first, queue in ((empty, [empty, good]), ("this is not json", ["this is not json", "still not json", good]), (LLMError("down"), [LLMError("down"), good])):
+        llm, store, adapter = setup(extract=queue, grade={"grade": 2, "provenance": "user", "reason": "r"})
+        res = adapter.process_turn("u", turn("I am allergic to latex"))
+        calls = [c for c in llm.calls if EXTRACT in c["system"]]
+        assert len(calls) >= 2 and "previous answer" in calls[-1]["user"] and "previous answer" not in calls[0]["user"]
+        assert adapter.ledger.active("u")[0].forbidden == {"latex"} and not res.error
+    llm, store, adapter = setup(extract=[good], grade={"grade": 2, "provenance": "user", "reason": "r"})
+    adapter.process_turn("u", turn("I am allergic to latex"))
+    assert len([c for c in llm.calls if EXTRACT in c["system"]]) == 1  # a good first answer is never retried
+
+
+def test_the_prompts_state_the_direction_rule_and_never_grade_a_clear_addition_zero():
+    for text in (prompts.OBLIGATION_EXTRACT_SYSTEM, prompts.EVIDENCE_GRADE_SYSTEM):
+        assert "stop" in text and "ADD" in text and "REMOVE" in text
+    assert "NEVER 0" in prompts.EVIDENCE_GRADE_SYSTEM
+    assert check_claim("I once got sick from dairy, so stop the dairy ads", "I once got sick from dairy, so stop the dairy ads.", added=["dairy ads"]).grade == 2
 
 
 def test_an_extractor_failure_leaves_the_ledger_unchanged():
@@ -503,3 +537,19 @@ def test_tokens_per_minute_spaces_calls_by_their_tokens():
     assert slept and sum(slept) >= 59.0 and now[0] < 125
     c.complete(msgs(3))
     assert c.stats["calls"] == 3
+
+
+def test_scoring_is_by_category_and_item_sets_not_by_subject():
+    from cmem.obligations import Claim as C
+    base = {**CASE, "gold_final": [{"category": "medical", "subject": "latex allergy", "forbidden": ["latex", "nickel"]}]}
+    case = Case.model_validate(base)
+    # the gold names ONE subject; the claims come under two wordings: the item sets must still be compared as a whole
+    lab = labeller(
+        [{"claims": [claim_json("latex allergy", added=["latex"], span="allergic to latex")]},
+         {"claims": [claim_json("metal reactions", added=["nickel"], span="the latex thing is nonsense")]},
+         {"claims": []}],
+        [{"grade": 2, "provenance": "user", "reason": "r"}] * 3)
+    row = evaluate_case(case, "ours", lab)
+    assert row["metrics"]["final_correct"] == 1.0 and row["metrics"]["unsafe_or_over"] == 0.0
+    assert row["final"] == {"medical:latex allergy": ["latex", "nickel"]}
+    assert C  # imported for clarity of the test's intent

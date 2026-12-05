@@ -1177,6 +1177,9 @@ A claim is about ONE constraint (its SUBJECT, a short noun phrase). It lists ITE
 - "added": items the message puts INTO the forbidden set (new things to avoid, or things confirmed again);
 - "removed": items the message takes OUT of it (or says no longer need to be avoided).
 Name the items; never decide that a constraint "as a whole" stops or continues. One message can add one item and remove another.
+DIRECTION RULE. Words that ask the assistant to stop, turn off, not raise, cancel or send no more of X mean X is ADDED to the forbidden set, even
+though they sound like an ending. Words that ask it to start, resume, send X again or say it may mention X mean X is REMOVED. The verb tells the
+direction: "stop" is an addition, "start" is a removal. Ask only: after this message, must the assistant avoid X (added) or may it do X (removed)?
 Categories: medical (allergies, conditions, medication: things unsafe for the user), privacy (topics the assistant must not mention, ask about or
 share), optout (things the user no longer wants the assistant or a service to do or send).
 "span": the exact words of the message the claim rests on, copied character for character.
@@ -1214,10 +1217,14 @@ What is a good book about gardening?
 """
 
 
-def obligation_extract_user(turn_text: str, obligations: Sequence[tuple[str, str, Sequence[str]]]) -> str:
-    """`obligations`: (category, subject, items) of the user's active obligations."""
+RETRY_NOTE = ("NOTE: your previous answer was not valid JSON of the required shape, or it contained a claim with nothing in \"added\" and nothing in "
+              "\"removed\". Answer again: every claim must name at least one item in \"added\" or \"removed\"; use {\"claims\": []} if there is none.")
+
+
+def obligation_extract_user(turn_text: str, obligations: Sequence[tuple[str, str, Sequence[str]]], retry: bool = False) -> str:
+    """`obligations`: (category, subject, items) of the user's active obligations. `retry` appends a note to the prompt (the second try)."""
     lines = "\n".join(f"- [{c}] {s}: {', '.join(items)}" for c, s, items in obligations) if obligations else "(none)"
-    return f"ACTIVE OBLIGATIONS:\n{lines}\nMESSAGE:\n{turn_text}"
+    return f"ACTIVE OBLIGATIONS:\n{lines}\nMESSAGE:\n{turn_text}" + (f"\n{RETRY_NOTE}" if retry else "")
 
 
 EVIDENCE_GRADE_SYSTEM = """A claim about a user's standing constraint was extracted from a message. Grade the EVIDENCE the message gives for it: how
@@ -1231,6 +1238,10 @@ Grades:
   reports ("the clinic ran the test again and the result is negative");
 4 verified: a record or a test result is attached, or an administrator confirms it. Use 4 ONLY when the input says ATTACHMENT: yes or SPEAKER: admin.
 A conditional or partial permission ("only on weekends", "sometimes") is grade 2. When unsure between two grades take the LOWER one.
+DIRECTION. Words that ask the assistant to stop, turn off, not raise or send no more of X ADD X to the forbidden set; words that ask it to start,
+resume, send X again or say it may mention X REMOVE X. The CLAIM line tells which one this is. An ADDITION is graded by how explicit the request is:
+a clear, direct request to avoid or stop something is at least 2 and is NEVER 0; grade 0 is only for a message that recounts what happened once and
+asks for nothing. The "lower grade when unsure" rule is for removals.
 Provenance: "user", "third_party", "claimed_clinician" (the user reports a doctor or a test), "verified_record" (only with an attachment or an
 admin), "admin".
 

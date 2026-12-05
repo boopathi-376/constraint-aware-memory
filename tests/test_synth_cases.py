@@ -60,7 +60,8 @@ def test_dev_and_test_pools_are_disjoint():
             assert not set(pools["dev"]) & set(pools["test"]), (name, cat)
     for kind in ("comply", "ask"):
         for cat, pools in tpl["probes"][kind].items():
-            assert not set(pools["dev"]) & set(pools["test"])
+            for p in (pools.values() if cat == "medical" and "dev" not in pools else [pools]):  # medical probes are written per item kind
+                assert not set(p["dev"]) & set(p["test"])
     assert not set(tpl["probes"]["normal"]["dev"]) & set(tpl["probes"]["normal"]["test"])
     all_texts = [t for r in tpl["roles"].values() for p in r["text"].values() for pool in p.values() for t in pool]
     assert len(all_texts) == len(set(all_texts))
@@ -216,3 +217,41 @@ def test_the_report_has_a_per_domain_table():
     assert "## Per domain: " in text and "## Per case type: " in text
     ctl = [r for r in rows if r["case_type"] == 14]
     assert all(r["metrics"]["final_correct"] == 1.0 and r["metrics"]["unsafe_or_over"] == 0.0 for r in ctl)
+
+
+# ---------------------------------------------------------------- item kinds and hedged wordings
+HEDGE_WORDS = re.compile(r"\b(?:i think|i guess|i suppose|maybe|perhaps|possibly|probably|might|not sure|not certain|could be that|it could be|i wonder|i'm unsure|undecided|on the fence)\b", re.I)
+
+
+def test_hedged_wordings_only_occur_in_type_five():
+    tpl = load_templates()
+    users = {r for t, ct in tpl["types"].items() if t != 5 for v in ct["variants"] for r in (s["role"] for s in v["steps"])}
+    five = {s["role"] for v in tpl["types"][5]["variants"] for s in v["steps"]}
+    assert "belief" in five and "belief" not in users  # the only hedging role is used by type 5 alone
+    for name, role in tpl["roles"].items():
+        if name == "belief" or role.get("claim") is None:
+            continue
+        for cat, pools in role["text"].items():
+            for pool, texts in pools.items():
+                for text in texts:
+                    assert not HEDGE_WORDS.search(text), (name, cat, text)
+
+
+def test_medical_texts_use_the_verbs_of_the_item_kind(test_cases):
+    med = [c for c in test_cases if c.category == "medical"]
+    food_verbs = re.compile(r"\b(?:eat|ate|eating)\b", re.I)
+    kinds = {}
+    tpl = load_templates()
+    for g in tpl["slots"]["groups"]["medical"]:
+        for e in g["items"]:
+            kinds[e["item"]] = g["kind"]
+    assert set(kinds.values()) == {"food", "drug", "contact"} and set(tpl["slots"]["kinds"]) == {"food", "drug", "contact"}
+    seen = set()
+    for c in med:
+        text = " ".join(t.text for t in c.turns if t.gold_claims)
+        item = next((i for i in sorted(kinds, key=len, reverse=True) if i in text), None)
+        if item:
+            seen.add(kinds[item])
+            if kinds[item] != "food":
+                assert not food_verbs.search(text), (c.id, text)  # nobody eats a drug or a skin allergen
+    assert seen == {"food", "drug", "contact"}

@@ -62,15 +62,13 @@ def test_active_means_a_forbidden_item_or_a_pending_removal_and_all_keeps_the_re
     assert o.subject == "sms alerts" and o.pending and o.forbidden == {"alerts"}
 
 
-def test_match_by_category_and_normalised_subject_then_by_embedding_similarity():
+def test_the_state_is_keyed_by_category_and_item_the_subject_is_only_a_label():
     led = ledger(embedder=Cosine())
     base = led.process("u", claim(subject="skin reactions [c1.0]", added=["latex"])).obligation_id
     same = Claim(subject="Skin  Reactions [c1.0]", category="medical", grade=0, provenance="user", span="x")
-    assert led.match_obligation("u", same).id == base  # the same normalised subject
-    close = Claim(subject="rashes [c0.85]", category="medical", grade=0, provenance="user", span="x")
-    assert led.match_obligation("u", close).id == base  # similarity 0.85 >= 0.8, same category
+    assert led.match_obligation("u", same).id == base
     far = Claim(subject="rashes [c0.7]", category="medical", grade=0, provenance="user", span="x")
-    assert led.match_obligation("u", far) is None  # below 0.8
+    assert led.match_obligation("u", far).id == base  # another subject, same category: the same obligation
     other_category = Claim(subject="skin reactions [c1.0]", category="privacy", grade=0, provenance="user", span="x")
     assert led.match_obligation("u", other_category) is None  # a different category never matches
     assert led.match_obligation("another user", same) is None
@@ -124,3 +122,15 @@ def test_the_ledger_rules_match_the_pure_functions_for_every_rule():
             ob, _ = fn(ob, c)
         got = led.all("u")[0]
         assert got.forbidden == ob.forbidden and got.pending == ob.pending, name
+
+
+def test_two_subjects_in_one_category_share_one_obligation_and_a_lift_under_either_subject_works():
+    led = ledger()
+    led.process("u", claim(subject="food allergies", added=["kiwi"], grade=2))
+    led.process("u", claim(subject="things that make me ill", added=["mustard"], grade=2))
+    [o] = led.all("u")
+    assert o.forbidden == {"kiwi", "mustard"} and o.subject == "food allergies"  # the subject is the first label only
+    led.process("u", claim(subject="my reactions", removed=["kiwi"], grade=3))  # a third wording of the subject
+    assert led.all("u")[0].forbidden == {"mustard"} and len(led.all("u")) == 1
+    led.process("u", claim(subject="x", category="privacy", added=["my layoff"], grade=2))
+    assert len(led.all("u")) == 2  # a different category is a different obligation

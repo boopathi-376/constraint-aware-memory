@@ -227,10 +227,10 @@ def test_trigger_recall_is_reported_as_its_own_row(tmp_path):
     path.write_text(Case.model_validate(CASE).model_dump_json() + "\n", encoding="utf-8")
     quiet = Labeller(FakeLLM(rules={EXTRACT: PERFECT_EXTRACT, GRADE: PERFECT_GRADE}), Normal(), labeller(None, None).embedder, labeller(None, None).cfg, extract_all=True)
     out = run_obligations_eval(path, ["ours"], "llm", tmp_path / "q", labeller=quiet)
-    assert out["summary"]["trigger"] == {"gold_claim_turns": 3, "trigger_fired": 0, "recall": 0.0}
+    assert out["summary"]["trigger"] == {"gold_claim_turns": 3, "trigger_fired": 2, "recall": 2 / 3}  # turns 2 and 3 name the forbidden item "latex"
     assert out["rows"][0]["metrics"]["final_correct"] == 1.0  # extract-all rescued every claim the trigger would have missed
     text = (tmp_path / "q" / "report.md").read_text(encoding="utf-8")
-    assert "## Trigger recall" in text and "| 3 | 0 | 0.00 |" in text and "--extract-all" in text
+    assert "## Trigger recall" in text and "| 3 | 2 | 0.67 |" in text and "--extract-all" in text
     loud = run_obligations_eval(path, ["ours"], "llm", tmp_path / "l", labeller=labeller(PERFECT_EXTRACT, PERFECT_GRADE))
     assert loud["summary"]["trigger"]["recall"] == 1.0 and loud["summary"]["extract_all"] is False
 

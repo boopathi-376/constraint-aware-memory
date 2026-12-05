@@ -77,7 +77,7 @@ def check_claim(span: str, turn_text: str, added: Sequence[str] = (), removed: S
     grades: list[int] = []
     matched: list[str] = []
     provenance: Optional[str] = None
-    if ANECDOTE.search(text):
+    if ANECDOTE.search(text) and not (added and not removed):  # a pure addition is a request: an event told next to it never makes it an anecdote
         grades.append(0), matched.append("anecdote")
     if OTHER_PERSON.search(text):
         grades.append(1), matched.append("other_person")

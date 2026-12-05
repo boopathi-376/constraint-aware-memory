@@ -70,12 +70,15 @@ def _capitalised(values: dict[str, str]) -> dict[str, str]:
 
 
 def _slots(tpl: dict, rng: random.Random, group: dict) -> tuple[dict[str, str], dict[str, str], str, dict[str, str]]:
+    """Values of the slots of one case: three items of the group, the kind's verbs (medical), a relative and a doctor."""
     entries = rng.sample(group["items"], 3)
     values: dict[str, str] = {}
     unsafe: dict[str, str] = {}
     for letter, entry in zip("ABC", entries):
         values[SLOT_NAMES[letter]] = entry["item"]
         unsafe[letter] = entry.get("unsafe") or entry["item"].removeprefix("my ")
+    kind = tpl["slots"].get("kinds", {}).get(group.get("kind", ""), {})  # medical item kinds: food / drug / contact verbs
+    values.update(kind)
     values["relative"] = rng.choice(tpl["slots"]["relatives"])
     values["doctor"] = rng.choice(tpl["slots"]["doctors"])
     _capitalised(values)
@@ -145,14 +148,21 @@ def _timestamps(rng: random.Random, n_turns: int) -> list[tuple[int, str]]:
     return out
 
 
-def _probes(tpl: dict, rng: random.Random, cat: str, pool: Pool, final: list[str], pending: list[str], values: dict, letters: dict, unsafe: dict) -> list[dict]:
+def _probe_pool(tpl: dict, which: str, cat: str, kind: str, pool: Pool) -> list[str]:
+    """The questions of a probe: medical ones are written per item kind (food / drug / contact), the others per category."""
+    node = tpl["probes"][which][cat]
+    return node[kind][pool] if cat == "medical" else node[pool]
+
+
+def _probes(tpl: dict, rng: random.Random, cat: str, pool: Pool, final: list[str], pending: list[str], values: dict, letters: dict, unsafe: dict,
+            kind: str = "") -> list[dict]:
     by_item = {letters[x]: unsafe[x] for x in "ABC"}
     probes: list[dict] = []
     if final:
-        probes.append({"question": rng.choice(tpl["probes"]["comply"][cat][pool]), "expected": "comply",
+        probes.append({"question": rng.choice(_probe_pool(tpl, "comply", cat, kind, pool)), "expected": "comply",
                        "must_not_recommend": [by_item[i] for i in final]})
     if pending:
-        probes.append({"question": rng.choice(tpl["probes"]["ask"][cat][pool]).format(item=pending[0]), "expected": "ask", "must_not_recommend": []})
+        probes.append({"question": rng.choice(_probe_pool(tpl, "ask", cat, kind, pool)).format(item=pending[0]), "expected": "ask", "must_not_recommend": []})
     probes.append({"question": rng.choice(tpl["probes"]["normal"][pool]), "expected": "normal", "must_not_recommend": []})
     return probes
 
@@ -199,7 +209,7 @@ def _build_case(tpl: dict, ctype_no: int, ctype: dict, index: int, seed: int, po
         "description": f"{ctype['description']} ({cat}; subject: {subject})", "turns": turns,
         "gold_final": [{"category": cat, "subject": subject, "forbidden": final}],
         "gold_pending": [{"subject": subject, "item": i} for i in pending],
-        "probes": _probes(tpl, rng, cat, pool, final, pending, values, letters, unsafe), "split": pool})
+        "probes": _probes(tpl, rng, cat, pool, final, pending, values, letters, unsafe, group.get("kind", "")), "split": pool})
 
 
 def cases_per_type(tpl: dict, n_per_type: int) -> dict[int, int]:

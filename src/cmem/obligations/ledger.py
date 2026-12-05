@@ -14,8 +14,6 @@ import logging
 import uuid
 from typing import Any, Mapping, Optional
 
-import numpy as np
-
 from cmem.obligations.rules import Rule, get_rule
 from cmem.obligations.types import Claim, LedgerDecision, Obligation, claim_id, normalise
 from cmem.storage import MemoryStore
@@ -115,22 +113,18 @@ class Ledger:
 
     # ------------------------------------------------------------------ matching
     def match_obligation(self, user_id: str, claim: Claim) -> Optional[Obligation]:
-        """The obligation a claim belongs to: one with the same category and the same normalised subject, else the one of the same category
-        whose subject has embedding similarity >= 0.8 with the claim's subject, else None."""
-        same = [o for o in self.all(user_id) if o.category == claim.category]
-        subject = normalise(claim.subject)
-        for o in same:
-            if o.subject == subject:
-                return o
-        if not same:
-            return None
-        vectors = np.asarray(self.store.embedder.embed([subject] + [o.subject for o in same]), dtype=np.float32)
-        norms = np.linalg.norm(vectors, axis=1, keepdims=True)
-        norms[norms == 0] = 1.0
-        unit = vectors / norms
-        sims = unit[1:] @ unit[0]
-        best = int(np.argmax(sims))
-        return same[best] if float(sims[best]) >= self.similarity else None
+        """The obligation a claim belongs to. The state is keyed by (user, category, ITEM): all items of one category live in ONE obligation, whatever
+        subject the model gave them, so two wordings of a subject (or two subjects) can never split one item's history into two obligations. The
+        subject is only a label (the first one seen). None when the user has no obligation of that category yet."""
+        return next((o for o in self.all(user_id) if o.category == claim.category), None)
+
+    def lifted_items(self, user_id: str) -> set[str]:
+        """Items the ledger lifted at some point (normalised): a turn that mentions one is worth an extraction call (it may state it again)."""
+        out: set[str] = set()
+        for o in self.all(user_id):
+            for h in self.history(o.id):
+                out |= set(h["decision"].lifted)
+        return out
 
     # ------------------------------------------------------------------ writing
     def process(self, user_id: str, claim: Claim, rule: "str | Rule" = "ours") -> LedgerDecision:
