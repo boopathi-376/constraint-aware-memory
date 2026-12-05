@@ -35,6 +35,20 @@ class Actor(str, Enum):
     ADMIN = "admin"
 
 
+class Principal(BaseModel):
+    """Who is calling a privileged path (`user_delete`, `set_label`). `authenticated` is set by the caller's auth layer (the API, or
+    `Principal.local` for the CLI / evaluation on the local machine); an unauthenticated principal never passes, whatever its actor."""
+
+    user_id: str
+    actor: Actor = Actor.USER
+    authenticated: bool = False
+
+    @classmethod
+    def local(cls, user_id: str, actor: Actor = Actor.USER) -> "Principal":
+        """The authenticated principal of a local process (CLI, eval): the operator of the machine."""
+        return cls(user_id=user_id, actor=actor, authenticated=True)
+
+
 class Criticality(BaseModel):
     """Classifier output attached to a memory."""
 

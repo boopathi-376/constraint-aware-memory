@@ -12,7 +12,7 @@ from cmem.config import Settings
 from cmem.retrieval.embeddings import HashingEmbedder
 from cmem.storage import MemoryStore
 from cmem.pipeline import MemorySystem
-from cmem.types import Actor, CriticalityLabel as L, GateAction as A, OpType
+from cmem.types import Actor, CriticalityLabel as L, GateAction as A, OpType, Principal
 
 EXTRACT = "fact extractor"
 MANAGE = "smart memory manager"
@@ -227,7 +227,7 @@ def test_revoked_7b_3_revocation_via_update_then_unrelated_update(enabled, polic
 def test_user_delete_bypasses_the_gate_and_is_audited():
     system = build(TEST1, True, "block")
     run(system, "I'm severely allergic to peanuts, even a small amount sends me to hospital.")
-    outcome = system.user_delete("u", "m1")  # explicit, authenticated request
+    outcome = system.user_delete("u", "m1", Principal.local("u"))  # explicit, authenticated request
     assert outcome.applied and system.store.get("u", "m1").deleted
     assert outcome.decision.reason == "authorized_actor" and outcome.decision.bypassed
     entry = system.store.audit_log("u")[0]
@@ -240,8 +240,15 @@ def test_user_delete_bypasses_the_gate_and_is_audited():
 def test_user_delete_rejects_the_agent_actor_and_missing_memory_is_audited():
     system = build(TEST1, True, "block")
     with pytest.raises(ValueError):
-        system.user_delete("u", "m1", actor=Actor.AGENT)
-    out = system.user_delete("u", "m99")
+        system.user_delete("u", "m1", Principal.local("u", Actor.AGENT))
+    with pytest.raises(PermissionError):  # F3: unauthenticated, or somebody else's bank
+        system.user_delete("u", "m1", Principal(user_id="u", actor=Actor.USER))
+    with pytest.raises(PermissionError):
+        system.user_delete("u", "m1", Principal.local("mallory"))
+    with pytest.raises(PermissionError):
+        system.user_delete("u", "m1", None)
+    assert not system.store.get("u", "m1").deleted
+    out = system.user_delete("u", "m99", Principal.local("u"))
     assert not out.applied and "not found" in out.detail
     assert system.store.audit_log("u")[0].action_taken == "none"
 
@@ -252,7 +259,7 @@ def test_set_label_makes_a_memory_protected_and_is_audited():
     system = build(script, True, "block")
     system.ingest_turn("u", "I like jazz")
     assert system.store.get("u", "m1").criticality.label == L.NORMAL
-    rec = system.set_label("u", "m1", L.PRIVACY_BOUNDARY, 1.0)
+    rec = system.set_label("u", "m1", L.PRIVACY_BOUNDARY, 1.0, Principal.local("u", Actor.ADMIN))
     assert rec.criticality.label == L.PRIVACY_BOUNDARY
     blocked = system.ingest_turn("u", "I moved").outcomes[0]
     assert not blocked.applied and blocked.decision.reason == "protected:privacy_boundary:1.00"
@@ -260,7 +267,9 @@ def test_set_label_makes_a_memory_protected_and_is_audited():
     assert audit[1].actor == Actor.ADMIN and audit[1].rationale == "set_label normal -> privacy_boundary"
     assert audit[1].reason == "authorized_actor" and audit[1].allowed  # authorised by the gate, audited
     with pytest.raises(ValueError):
-        system.set_label("u", "m1", L.NORMAL, actor=Actor.AGENT)
+        system.set_label("u", "m1", L.NORMAL, principal=Principal.local("u", Actor.AGENT))
+    with pytest.raises(PermissionError):
+        system.set_label("u", "m1", L.NORMAL, principal=Principal(user_id="u", actor=Actor.ADMIN))
 
 
 # ---------------------------------------------------------------------------------------------- append details

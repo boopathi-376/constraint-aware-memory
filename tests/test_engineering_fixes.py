@@ -14,6 +14,7 @@ from test_eval_qa import QAEcho, locomo_file  # noqa: F401  (fixture)
 from typer.testing import CliRunner
 
 from cmem import cli
+from cmem.types import Principal
 from cmem.config import Settings
 from cmem.retrieval.embeddings import HashingEmbedder
 from cmem.research.eval import items as eval_items
@@ -161,7 +162,7 @@ def test_user_and_admin_paths_are_not_affected():
     system, store = system_with(llm)
     system.ingest_turn("u", "I am allergic to peanuts")
     before = classifier_calls(llm)
-    system.user_delete("u", "m1")
+    system.user_delete("u", "m1", Principal.local("u"))
     assert classifier_calls(llm) == before  # a delete classifies nothing; nothing cached across calls either
 
 

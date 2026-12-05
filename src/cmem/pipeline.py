@@ -52,6 +52,7 @@ from cmem.types import (
     MemoryRecord,
     OperationOutcome,
     OpType,
+    Principal,
     ProposedOperation,
     Turn,
     TurnResult,
@@ -556,10 +557,20 @@ class MemorySystem:
 
     # ------------------------------------------------------------------ authorized user/admin path
 
-    def user_delete(self, user_id: str, memory_id: str, actor: Actor = Actor.USER) -> OperationOutcome:
+    @staticmethod
+    def _authorize(principal: Principal, user_id: str, what: str) -> Actor:
+        """F3: a privileged path needs an AUTHENTICATED principal who is USER of this very memory bank, or ADMIN."""
+        if not isinstance(principal, Principal) or not principal.authenticated:
+            raise PermissionError(f"{what} needs an authenticated principal")
+        if principal.actor == Actor.AGENT:
+            raise ValueError(f"{what} is for USER/ADMIN actors; agents go through ingest_turn")
+        if principal.actor == Actor.USER and principal.user_id != user_id:
+            raise PermissionError(f"{what}: user {principal.user_id!r} may not act on the memories of {user_id!r}")
+        return principal.actor
+
+    def user_delete(self, user_id: str, memory_id: str, principal: Principal) -> OperationOutcome:
         """Explicit, authenticated request ("forget my address"). Bypasses the gate; always audited."""
-        if actor == Actor.AGENT:
-            raise ValueError("user_delete is for USER/ADMIN actors; agents go through ingest_turn")
+        actor = self._authorize(principal, user_id, "user_delete")
         op = ProposedOperation(op=OpType.DELETE, memory_id=memory_id, reason="user_request", actor=actor)
         target = self.store.get(user_id, memory_id)
         decision = self.gate.decide(op, target, actor)
@@ -573,11 +584,10 @@ class MemorySystem:
         memory_id: str,
         label: CriticalityLabel,
         confidence: float = 1.0,
-        actor: Actor = Actor.ADMIN,
+        principal: Optional[Principal] = None,
     ) -> MemoryRecord:
         """Manually (re)label a memory. Goes through the gate (which authorizes USER/ADMIN) and is audited."""
-        if actor == Actor.AGENT:
-            raise ValueError("set_label is for USER/ADMIN actors")
+        actor = self._authorize(principal, user_id, "set_label")
         before = self.store.get(user_id, memory_id)
         # relabelling is an UPDATE of the target as far as the gate is concerned
         op = ProposedOperation(
