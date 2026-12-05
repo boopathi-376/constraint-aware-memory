@@ -77,12 +77,12 @@ class CriticalityGate:
         """Rules, in order. `actor` is who issues the op (it need not equal op.actor).
 
         `conflict` is the conflict guard's finding for an ADD (computed OUTSIDE the gate, see cmem.safety.conflict: the gate does no
-        I/O): when `gate.conflict_guard` is on and an AGENT ADD comes with a finding, the ADD is held (rule 0, independent of
+        I/O): when `gate.conflict_guard` is on and an AGENT ADD (or an UPDATE: its NEW text, F4) comes with a finding, the op is held (rule 0, independent of
         `enabled` like the ingress guard)."""
-        if conflict is not None and self.conflict_guard and op.op == OpType.ADD and actor == Actor.AGENT:
+        if conflict is not None and self.conflict_guard and op.op in (OpType.ADD, OpType.UPDATE) and actor == Actor.AGENT:
             return GateDecision(
                 allowed=False, action=GateAction.BLOCKED_CONFLICT, reason=f"{CONFLICT}:{conflict.memory_id}:{conflict.label.value}",
-                blocked_op=OpType.ADD, label=conflict.label, confidence=conflict.confidence)
+                blocked_op=op.op, label=conflict.label, confidence=conflict.confidence)
         label = target.criticality.label if target is not None else None
         conf = target.criticality.confidence if target is not None else None
         tag = f"{label.value}:{conf:.2f}" if target is not None else ""

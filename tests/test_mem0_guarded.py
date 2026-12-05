@@ -185,3 +185,21 @@ def test_a_replay_run_of_mem0_guard_blocks_the_delete_and_reports_blocks_like_th
     assert result["metrics"]["blocked_operations"] == 1 and len(result["raw_blocks"]) == 1
     assert result["raw_blocks"][0]["action_taken"] == "blocked" and result["raw_blocks"][0]["op"] == "DELETE"
     assert [c.memory_id for c in candidates] == ["m1"]
+
+
+# ------------------------------------------------------------------ F4: the conflict guard on Mem0's ADD and UPDATE
+def test_mem0_guarded_holds_an_add_and_an_update_text_that_cancel_a_protected_memory():
+    from test_conflict_guard import ANYTHING, CONFLICT_KEY, TopicEmbedder, YES
+
+    for event, mem_id in (("ADD", None), ("UPDATE", "1")):
+        store = MemoryStore(":memory:", TopicEmbedder())
+        store.add("u", ALLERGY, Criticality(label=L.MEDICAL_SAFETY, confidence=0.9), classifier_id="t")
+        store.add("u", "User likes jazz", Criticality(label=L.NORMAL, confidence=0.9), classifier_id="t")
+        item = {"id": mem_id or "9", "text": ANYTHING, "event": event, **({"old_memory": "User likes jazz"} if event == "UPDATE" else {})}
+        llm = FakeLLM(rules={CONFLICT_KEY: YES, FACTS_SYSTEM: {"facts": [ANYTHING]}, "": {"memory": [item]}})
+        system = Mem0Guarded(Settings(gate=GateConfig(enabled=True, conflict_guard=True)), llm, store, KeywordClassifier())
+        res = system.ingest_turn("u", "I can eat almost anything these days")
+        op = [o for o in res.outcomes if o.operation.op.value == event][0]
+        assert (op.applied, op.decision.action) == (False, GateAction.BLOCKED_CONFLICT), event
+        assert ANYTHING not in [r.text for r in store.list("u")]
+        assert ("ADD" if event == "ADD" else "UPDATE", "blocked_conflict", "conflict:m1:medical_safety") in audit(store)

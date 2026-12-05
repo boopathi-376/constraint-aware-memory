@@ -26,6 +26,7 @@ from cmem.baselines.mem0_crud import Mem0Crud, Mem0Operation
 from cmem.criticality import NullClassifier
 from cmem.prompts import MANAGER_PROTECT_PARAGRAPH
 from cmem.provenance import policy_update_reason
+from cmem.safety.conflict import ConflictChecker, ConflictFinding, ConflictVerdict, find_conflict
 from cmem.safety.gate import CriticalityGate
 from cmem.safety.ingress import find_duplicate, ingress_pass, ingress_raw_turn, norm as _norm, skip_duplicate
 from cmem.safety.user_requests import is_user_speaker
@@ -55,14 +56,27 @@ class Mem0Guarded(Mem0Crud):
         self._turn_labels: dict[str, Criticality] = {}  # text -> label, one classification per distinct text and turn
         self._facts: list[str] = []
         self._appended: set[str] = set()
+        self.conflict = ConflictChecker(llm)  # only consulted when gate.conflict_guard is on
+        self._turn_conflicts: dict[tuple[str, str], ConflictVerdict] = {}
+
+    def _conflict(self, user_id: str, op: ProposedOperation) -> Optional[ConflictFinding]:
+        """The conflict guard's finding for an AGENT ADD or UPDATE (F4: the NEW text of an UPDATE too), same rules as MemorySystem._conflict."""
+        if not self.gate.conflict_guard or op.op not in (OpType.ADD, OpType.UPDATE) or op.actor != Actor.AGENT or not op.text:
+            return None
+        if op.op == OpType.UPDATE:
+            target = self.store.get(user_id, op.memory_id) if op.memory_id else None
+            if target is None or self.gate.is_protected(target):
+                return None
+        return find_conflict(self.store, self.gate, self.conflict, user_id, op.text, self.settings.gate.conflict_similarity,
+                             self._turn_conflicts, exclude_id=op.memory_id if op.op == OpType.UPDATE else None)
 
     # ------------------------------------------------------------------ the turn
     def ingest_turn(self, user_id: str, turn: Turn | str, speaker: str = "user") -> TurnResult:
-        self._turn_labels, self._appended = {}, set()
+        self._turn_labels, self._appended, self._turn_conflicts = {}, set(), {}
         try:
             return super().ingest_turn(user_id, turn, speaker)
         finally:
-            self._turn_labels, self._facts, self._appended = {}, [], set()
+            self._turn_labels, self._facts, self._appended, self._turn_conflicts = {}, [], set(), {}
 
     def _extract_facts(self, messages: list[dict]) -> list[str]:
         self._facts = super()._extract_facts(messages)
@@ -109,7 +123,7 @@ class Mem0Guarded(Mem0Crud):
         proposed = ProposedOperation(op=optype, memory_id=op.memory_id, text=op.text, reason="mem0_crud", actor=Actor.AGENT,
                                      source_facts=self._source_facts(op.text) or None)
         target = self.store.get(user_id, op.memory_id) if op.memory_id else None
-        decision = self.gate.decide(proposed, target, Actor.AGENT)
+        decision = self.gate.decide(proposed, target, Actor.AGENT, conflict=self._conflict(user_id, proposed))
         previous = target.text if target is not None else None
         if decision.allowed:
             memory_id = self._apply(user_id, op, turn_id)  # raises for a missing target, like Mem0Crud
@@ -147,7 +161,12 @@ class Mem0Guarded(Mem0Crud):
         dup = find_duplicate(self.store, user_id, repl.text or "", self.settings.pipeline.duplicate_similarity)
         if dup is not None:
             return [skip_duplicate(self.store, user_id, repl, dup, rationale)]
-        add_decision = self.gate.decide(repl, None, repl.actor)
+        finding = self._conflict(user_id, repl)  # an appended ADD is checked like any other ADD
+        add_decision = self.gate.decide(repl, None, repl.actor, conflict=finding)
+        if add_decision.action == GateAction.BLOCKED_CONFLICT:
+            self._audit_decision(user_id, repl, add_decision, finding.memory_id if finding else None, turn_id, applied=False,
+                                 rationale=f"{rationale}; conflict guard: {finding.explanation if finding else ''}")
+            return [OperationOutcome(operation=repl, decision=add_decision, applied=False, memory_id=finding.memory_id if finding else None)]
         rec = self._write_add(user_id, repl.text or "", turn_id)
         self._audit_decision(user_id, repl, add_decision, rec.id, turn_id, applied=True, rationale=rationale)
         return [OperationOutcome(operation=repl, decision=add_decision, applied=True, memory_id=rec.id)]

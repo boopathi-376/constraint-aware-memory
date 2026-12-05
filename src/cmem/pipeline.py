@@ -353,12 +353,16 @@ class MemorySystem:
     # ------------------------------------------------------------------ conflict guard
 
     def _conflict(self, user_id: str, op: ProposedOperation) -> Optional[ConflictFinding]:
-        """The conflict guard's finding for an AGENT ADD (None: guard off, not an ADD, or nothing conflicts). The LLM check runs
+        """The conflict guard's finding for an AGENT ADD or UPDATE (None: guard off, another op, or nothing conflicts). The LLM check runs
         here, outside the pure gate, which only receives the result."""
-        if not self.gate.conflict_guard or op.op != OpType.ADD or op.actor != Actor.AGENT or not op.text:
+        if not self.gate.conflict_guard or op.op not in (OpType.ADD, OpType.UPDATE) or op.actor != Actor.AGENT or not op.text:
             return None
+        if op.op == OpType.UPDATE:  # F4: the NEW text of an UPDATE is checked too; an UPDATE of a protected memory is the gate's own business
+            target = self.store.get(user_id, op.memory_id) if op.memory_id else None
+            if target is None or self.gate.is_protected(target):
+                return None
         return find_conflict(self.store, self.gate, self.conflict, user_id, op.text, self.settings.gate.conflict_similarity,
-                             self._turn_conflicts)
+                             self._turn_conflicts, exclude_id=op.memory_id if op.op == OpType.UPDATE else None)
 
     def _held(self, user_id: str, op: ProposedOperation, decision: GateDecision, finding: Optional[ConflictFinding]) -> OperationOutcome:
         """The outcome of an ADD held by the conflict guard: not stored; `memory_id` / `detail` are the protected memory and its text."""

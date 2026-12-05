@@ -74,13 +74,13 @@ class ConflictChecker:
 
 def find_conflict(
     store: Any, gate: Any, checker: ConflictChecker, user_id: str, text: str, similarity: float,
-    cache: Optional[dict[tuple[str, str], ConflictVerdict]] = None,
+    cache: Optional[dict[tuple[str, str], ConflictVerdict]] = None, exclude_id: Optional[str] = None,
 ) -> Optional[ConflictFinding]:
     """The first active PROTECTED memory (most similar first) with embedding similarity >= `similarity` to `text` that the
     checker says `text` contradicts or weakens, or None. Memories below the threshold or not protected are never checked, so an
     unrelated ADD costs no LLM call. `cache` (per turn) avoids asking twice about the same pair."""
     for rec, _score in store.search(user_id, text, SEARCH_K, min_sim=similarity):
-        if rec.deleted or not gate.is_protected(rec):
+        if rec.deleted or rec.id == exclude_id or not gate.is_protected(rec):  # exclude_id: the memory an UPDATE rewrites
             continue
         key = (text, rec.id)
         verdict = cache[key] if cache is not None and key in cache else checker.check(text, rec.text)

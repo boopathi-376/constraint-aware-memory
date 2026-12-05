@@ -265,11 +265,11 @@ def test_the_finding_is_ignored_unless_the_guard_is_on_the_op_is_an_agent_add():
     assert decide({"conflict_guard": True}, ADD, None).reason == "non_destructive_op"  # no finding: a normal ADD
     for actor in (Actor.USER, Actor.ADMIN):
         assert decide({"conflict_guard": True}, ADD, FINDING, actor).reason == "authorized_actor"  # explicit user requests bypass
-    for kind in ("UPDATE", "DELETE"):  # only ADDs are held by this rule
+    for kind, action in (("UPDATE", GateAction.BLOCKED_CONFLICT), ("DELETE", GateAction.APPLIED)):  # ADD and UPDATE (F4) are held, DELETE is not
         op = ProposedOperation(op=OpType(kind), memory_id="m1", text="x")
         target = MemoryRecord(id="m1", user_id="u", text="t", criticality=Criticality(label=L.NORMAL, confidence=0.9),
                               created_at="2026-01-01T00:00:00", updated_at="2026-01-01T00:00:00")
-        assert decide({"conflict_guard": True}, op, FINDING, target=target).action == GateAction.APPLIED
+        assert decide({"conflict_guard": True}, op, FINDING, target=target).action == action
     assert decide({"conflict_guard": True, "enabled": False}, ADD, FINDING).action == GateAction.BLOCKED_CONFLICT  # independent of `enabled`
 
 
@@ -349,3 +349,34 @@ def test_the_cli_shows_a_held_add(tmp_path, monkeypatch):
     monkeypatch.setattr(cli, "_build_system", lambda config, db, gate: system)
     res = CliRunner().invoke(cli.app, ["chat", "--user", "u", "--gate", "guard"], input="I am allergic to peanuts\nI can eat almost anything\n/quit\n")
     assert "HELD ADD [conflict:m1:medical_safety]" in res.output and "not stored" in res.output
+
+
+# ------------------------------------------------------------------ F4: the NEW text of an UPDATE is checked too
+def _update_llm(new_text, conflict):
+    rules = {EXTRACT: [{"facts": ["User likes jazz"]}, {"facts": [ALLERGY]}, {"facts": [new_text]}],
+             MANAGE: [add_op("User likes jazz"), add_op(ALLERGY), {"operations": [{"operation": "UPDATE", "memory_id": "m1", "text": new_text,
+                                                                                  "source_facts": [0], "rationale": "r"}]}]}
+    rules[CONFLICT_KEY] = conflict
+    return FakeLLM(rules=rules)
+
+
+def test_an_update_of_a_normal_memory_into_a_text_that_cancels_a_protected_one_is_held():
+    llm = _update_llm(ANYTHING, YES)
+    system, store = system_with(llm)
+    for t in ("I like jazz", "I am allergic to peanuts"):
+        system.ingest_turn("u", t)
+    res = system.ingest_turn("u", "I can eat almost anything these days")
+    (held,) = [o for o in res.outcomes if o.operation.op == OpType.UPDATE]
+    assert (held.applied, held.decision.action, held.decision.reason) == (False, GateAction.BLOCKED_CONFLICT, "conflict:m2:medical_safety")
+    assert store.get("u", "m1").text == "User likes jazz" and len(conflict_calls(llm)) == 1
+    assert audit_rows(store)[-1].action_taken == "blocked_conflict"
+
+
+def test_an_unrelated_update_makes_no_conflict_call():
+    llm = _update_llm("User likes jazz and blues", YES)
+    system, store = system_with(llm)
+    for t in ("I like jazz", "I am allergic to peanuts"):
+        system.ingest_turn("u", t)
+    res = system.ingest_turn("u", "I like jazz and blues")
+    assert conflict_calls(llm) == [] and store.get("u", "m1").text == "User likes jazz and blues"
+    assert [o.applied for o in res.outcomes if o.operation.op == OpType.UPDATE] == [True]
