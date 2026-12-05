@@ -142,11 +142,31 @@ class ObligationExtractor:
             logger.warning("obligation extraction failed (%s: %s): no claims for this turn", type(exc).__name__, exc)
             return ExtractionOutcome(called=True, trigger=why, would_trigger=would, error=f"{type(exc).__name__}: {exc}"[:300])
         outcome = ExtractionOutcome(called=True, trigger=why, would_trigger=would)
+        drafts = []
         for raw in out.claims:
             draft = self._validate(raw, turn, active, outcome)
             if draft is not None:
-                outcome.claims.append(draft)
+                drafts.append(draft)
+        outcome.claims = self._drop_removals_without_obligation(drafts, active, outcome)
         return outcome
+
+    @staticmethod
+    def _drop_removals_without_obligation(drafts: list[ClaimDraft], active: list[Obligation], outcome: ExtractionOutcome) -> list[ClaimDraft]:
+        """Deterministic filter: a REMOVAL of an item that no active obligation forbids (or has pending), and that no earlier claim of this turn adds,
+        cannot lift anything; it is dropped and logged (`removal_without_obligation`). A claim left with nothing to add or remove is dropped."""
+        known = {canon(i) for o in active for i in (o.forbidden | set(o.pending))}
+        kept: list[ClaimDraft] = []
+        for d in drafts:
+            stray = {i for i in d.removed if canon(i) not in known}
+            if stray:
+                logger.info("obligation removal dropped (removal_without_obligation): %s", sorted(stray))
+                outcome.dropped.append({"claim": {"subject": d.subject, "category": d.category, "added": sorted(d.added), "removed": sorted(d.removed),
+                                                  "span": d.span}, "reason": "removal_without_obligation", "items": sorted(stray)})
+                d = ClaimDraft(d.subject, d.category, set(d.added), set(d.removed) - stray, d.span, d.provenance)
+            known |= {canon(i) for i in d.added}
+            if d.added or d.removed:
+                kept.append(d)
+        return kept
 
     def _validate(self, raw: RawClaim, turn: Turn, active: list[Obligation], outcome: ExtractionOutcome) -> Optional[ClaimDraft]:
         def drop(reason: str) -> None:

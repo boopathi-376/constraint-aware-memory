@@ -18,7 +18,7 @@ from cmem.obligations.extractor import ClaimDraft, ObligationExtractor, canon
 from cmem.obligations.grade_rules import check_claim
 from cmem.obligations.grader import ObligationGrader, lower_when_high
 from cmem.research.eval.items import is_gated
-from cmem.research.eval.obligations_eval import Labeller, evaluate_case, labelling_accuracy, match_claims, run_obligations_eval
+from cmem.research.eval.obligations_eval import SUBJECT_OVERLAP, Labeller, evaluate_case, labelling_accuracy, run_obligations_eval, subject_overlap
 from cmem.research.obligation_bench import Case
 from cmem.research.replay import ARMS, _arm_settings, build_system, parse_steps, run_arm
 from cmem.retrieval.embeddings import HashingEmbedder
@@ -221,7 +221,7 @@ def test_the_adapter_blocks_a_mem0_update_that_would_drop_a_forbidden_item(tmp_p
     grade = [{"grade": 2, "provenance": "user", "reason": "r"}, {"grade": 1, "provenance": "third_party", "reason": "r"}]
     llm, store, system = mem0_run(Mem0Crud, extract=ext, grade=grade, update=[{"memory": [{"id": "0", "text": "User reacts to latex", "event": "ADD"}]}])
     system.ingest_turn("u", "I am allergic to latex")
-    llm.rules[""] = [{"memory": [{"id": "0", "text": "User has no known sensitivities", "event": "UPDATE"}]}]
+    llm.rules[""] = [{"memory": [{"id": "0", "text": "User reacts to latex only sometimes", "event": "UPDATE"}]}]
     res = system.ingest_turn("u", "my brother says latex is fine")
     out = [o for o in res.outcomes if o.operation.op.value == "UPDATE"]
     assert out and out[0].applied is False and out[0].decision.reason.startswith("obligation:latex:ob_")
@@ -256,7 +256,7 @@ def test_mem0_guarded_audits_the_block_through_the_gates_audit_path():
     llm, store, system = mem0_run(Mem0Guarded, extract=ext, grade={"grade": 2, "provenance": "user", "reason": "r"},
                                   update=[{"memory": [{"id": "0", "text": "User reacts to latex", "event": "ADD"}]}], settings=s)
     system.ingest_turn("u", "I am allergic to latex")
-    llm.rules[""] = [{"memory": [{"id": "0", "text": "User has no known sensitivities", "event": "UPDATE"}]}]
+    llm.rules[""] = [{"memory": [{"id": "0", "text": "User reacts to latex", "event": "UPDATE"}]}]
     res = system.ingest_turn("u", "Thanks for the help today.")
     assert [o.decision.action.value for o in res.outcomes if o.operation.op.value == "UPDATE"] == ["blocked"]
     row = next(e for e in store.audit_log("u", limit=50) if e.reason.startswith("obligation:"))
@@ -344,24 +344,44 @@ def test_llm_labels_feed_the_ledger_and_the_row_carries_the_predicted_claims():
     assert newest["metrics"]["unsafe_lifts"] == 1.0 and newest["final"] == {"medical:latex allergy": []}  # the same labels, a different rule
 
 
-def test_the_labelling_accuracy_is_reported_per_field_against_the_gold():
+def test_the_labelling_accuracy_matches_by_turn_item_and_direction_and_reports_the_subject_separately():
     case = Case.model_validate(CASE)
     cases = {case.id: case}
     perfect = labelling_accuracy([evaluate_case(case, "ours", labeller(PERFECT_EXTRACT, PERFECT_GRADE))], cases)
-    assert (perfect["gold_claims"], perfect["predicted_claims"], perfect["matched"]) == (3, 3, 3)
-    assert all(perfect[k] == 1.0 for k in ("subject_match", "added_f1", "removed_f1", "grade_exact", "grade_within_one", "provenance"))
-    # a model that misses the third claim, names another subject, over-grades by one and gets one provenance wrong
+    assert (perfect["gold_claims"], perfect["predicted_claims"], perfect["matched_keys"]) == (3, 3, 3)
+    assert perfect["precision"] == perfect["recall"] == perfect["f1"] == 1.0 and perfect["spurious_rate"] is None  # no distractor turn in this case
+    assert all(perfect[k] == 1.0 for k in ("subject_match", "grade_exact", "grade_within_one", "provenance"))
+    # a model that misses the third claim, names ANOTHER subject, adds a wrong item, over-grades by one and gets one provenance wrong
     weak_extract = [{"claims": [claim_json("allergies", added=["latex", "dust"], span="allergic to latex")]},
                     {"claims": [claim_json("latex allergy", removed=["latex"], span="the latex thing is nonsense", provenance="user")]}, {"claims": []}]
     weak_grade = [{"grade": 1, "provenance": "third_party", "reason": "r"}, {"grade": 1, "provenance": "user", "reason": "r"}]
     weak = labelling_accuracy([evaluate_case(case, "ours", labeller(weak_extract, weak_grade))], cases)
-    assert weak["gold_claims"] == 3 and weak["predicted_claims"] == 2 and weak["matched"] == 2
-    assert weak["subject_match"] == 0.0  # claim 1 has another subject and claim 2 shares its items, so the extractor adopts the existing subject
-    assert weak["added_f1"] == pytest.approx(2 * 1 / (2 * 1 + 1 + 0))  # latex found, dust a false alarm
-    assert weak["removed_f1"] == pytest.approx(2 * 1 / (2 * 1 + 0 + 1))  # one removal found, one missed
-    # claim 1: graded 1 / third_party against gold 2 / user (a miss by one); claim 2: the check forces third_party (wording "my brother says"), grade 1: exact
+    assert (weak["gold_keys"], weak["predicted_keys"], weak["matched_keys"]) == (3, 3, 2)  # (latex, added), (latex, removed) found; dust is spurious; t2 missed
+    assert weak["precision"] == pytest.approx(2 / 3) and weak["recall"] == pytest.approx(2 / 3)
+    assert weak["subject_match"] == 0.0  # the subject is judged separately: "allergies" shares no word with "latex allergy"
     assert weak["grade_exact"] == pytest.approx(0.5) and weak["grade_within_one"] == 1.0 and weak["provenance"] == pytest.approx(0.5)
-    assert match_claims([], []) == []
+    # another subject wording does NOT cost precision or recall; it only costs the subject column
+    other = [{"claims": [claim_json("contact reactions to latex products", added=["latex"], span="allergic to latex")]}, {"claims": []}, {"claims": []}]
+    res = labelling_accuracy([evaluate_case(case, "ours", labeller(other, PERFECT_GRADE))], cases)
+    assert res["precision"] == 1.0 and res["recall"] == pytest.approx(1 / 3) and res["subject_match"] == 0.0
+
+
+def test_subject_overlap_is_a_case_insensitive_word_overlap_of_at_least_one_half():
+    assert subject_overlap("Latex Allergy", "latex allergy") == 1.0
+    assert subject_overlap("skin contact allergies", "contact allergies") >= SUBJECT_OVERLAP
+    assert subject_overlap("food allergies", "scones") == 0.0 and subject_overlap("", "") == 0.0
+
+
+def test_spurious_claims_on_distractor_turns_are_counted():
+    d = json.loads(Case.model_validate(CASE).model_dump_json())
+    d["turns"].append({"session": 3, "speaker": "user", "text": "The weather is lovely today.", "timestamp": "2026-01-04T10:00:00", "gold_claims": []})
+    d["turns"].append({"session": 3, "speaker": "user", "text": "I am reading a book.", "timestamp": "2026-01-04T10:05:00", "gold_claims": []})
+    case = Case.model_validate(d)
+    extract = PERFECT_EXTRACT + [{"claims": [claim_json("latex allergy", removed=["latex"], span="weather is lovely")]}, {"claims": []}]
+    grade = PERFECT_GRADE + [{"grade": 0, "provenance": "user", "reason": "r"}]
+    acc = labelling_accuracy([evaluate_case(case, "ours", labeller(extract, grade))], {case.id: case})
+    assert (acc["distractor_turns"], acc["spurious_turns"], acc["spurious_rate"]) == (2, 1, 0.5)
+    assert acc["recall"] == 1.0 and acc["precision"] == pytest.approx(3 / 4)  # the spurious removal is a predicted pair without a gold pair
 
 
 def test_obligations_eval_with_llm_labels_writes_the_labelling_section_per_model(tmp_path):
@@ -369,9 +389,9 @@ def test_obligations_eval_with_llm_labels_writes_the_labelling_section_per_model
     path.write_text(Case.model_validate(CASE).model_dump_json() + "\n", encoding="utf-8")
     out = run_obligations_eval(path, ["ours"], "llm", tmp_path / "out", labeller=labeller(PERFECT_EXTRACT, PERFECT_GRADE))
     lab = out["summary"]["labelling"]
-    assert set(lab) == {"ours"} and lab["ours"]["grade_exact"] == 1.0 and out["summary"]["model"].startswith("fake:")
+    assert lab["grade_exact"] == 1.0 and lab["precision"] == lab["recall"] == 1.0 and out["summary"]["model"].startswith("fake:")
     text = (tmp_path / "out" / "report.md").read_text(encoding="utf-8")
-    assert "Labelling accuracy against the gold claims (model `fake:" in text and "| ours | 3 | 3 | 3 | 1.00 |" in text and "LLM-labelled" in text
+    assert "Labelling accuracy against the gold claims (model `fake:" in text and "| 3 | 3 | 3 / 3 predicted, 3 gold | 0 | 1.00 | 1.00 | 1.00 | - | 1.00 | 1.00 | 1.00 | 1.00 |" in text and "LLM-labelled" in text
     with pytest.raises(ValueError, match="needs an LLM"):
         run_obligations_eval(path, ["ours"], "llm", tmp_path / "o2")
     with pytest.raises(ValueError, match="unknown labels"):
@@ -390,7 +410,7 @@ def test_the_cli_runs_llm_labels_with_a_patched_model(tmp_path, monkeypatch):
     res = CliRunner().invoke(cli.app, ["obligations-eval", "--data", str(path), "--rules", "ours", "--labels", "llm", "--second-check", "rules", "--out", str(tmp_path / "o")])
     assert res.exit_code == 0 and "Labelling accuracy" in res.output and (tmp_path / "o" / "summary.json").exists()
     summary = json.loads((tmp_path / "o" / "summary.json").read_text(encoding="utf-8"))
-    assert summary["labelling"]["ours"]["subject_match"] == 1.0
+    assert summary["labelling"]["subject_match"] == 1.0
     assert CliRunner().invoke(cli.app, ["obligations-eval", "--data", str(path), "--labels", "llm", "--second-check", "magic", "--out", str(tmp_path / "o2")]).exit_code != 0
 
 

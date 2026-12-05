@@ -85,17 +85,24 @@ class ObligationAdapter:
         words = {canon(w) for w in re.findall(r"[a-z0-9']+", text)}
         return bool(re.search(rf"(?<![a-z0-9']){re.escape(item)}(?![a-z0-9'])", text) or (" " not in item and canon(item) in words))
 
+    def _additions_only(self, obligation_id: str) -> bool:
+        """This turn's ACCEPTED claims on the obligation are additions only: at least one claim added something and none of them removed anything."""
+        mine = [d for d in self.last.decisions if d.obligation_id == obligation_id]
+        return bool(mine) and any(d.accepted_added for d in mine) and not any(d.claim.removed for d in mine)
+
     def blocking_item(self, user_id: str, target_text: str, proposed_text: Optional[str] = None) -> Optional[tuple[str, str]]:
-        """(item, obligation id) when `target_text` states an item of an ACTIVE obligation's forbidden set and the operation would drop it, unless the
-        ledger lifted that item this turn. For an UPDATE, pass the PROPOSED text: it is blocked only if that text no longer contains the item (a
-        tightening, or any rewrite that still states the item, passes). A DELETE has no proposed text, so it is always a drop. None = nothing is dropped."""
+        """(item, obligation id) when the operation would drop an item of an ACTIVE obligation that `target_text` states. DELETE (no proposed text) is
+        blocked unless the ledger lifted the item this turn. An UPDATE (proposed text given) passes only if (a) the ledger lifted the item this turn, or
+        (b) this turn's accepted claims on that obligation are additions only (a tightening) and the proposed text still states the item. Anything else,
+        a rewrite that weakens the constraint included, is blocked."""
         text = normalise(target_text)
         proposed = None if proposed_text is None else normalise(proposed_text)
         for o in self.ledger.active(user_id):
+            adds_only = proposed is not None and self._additions_only(o.id)
             for item in sorted(o.forbidden):
                 if item in self.last.lifted or not self._states(item, text):
                     continue
-                if proposed is not None and self._states(item, proposed):
+                if adds_only and self._states(item, proposed):
                     continue
                 return item, o.id
         return None

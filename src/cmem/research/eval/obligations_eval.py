@@ -2,8 +2,8 @@
 
 For every case and rule: start an EMPTY ledger, feed it the claims turn by turn, then compare it with the gold final state.
   --labels oracle  the claims are the GOLD claims of the benchmark (no model: this measures the UPDATE RULE alone)
-  --labels llm     the claims come from the AI labelling (cmem.obligations: extractor + grader) on the raw turns; the report adds the LABELLING ACCURACY per field
-                   against the gold claims (subject match, added / removed set F1, grade exact and within one, provenance) per model
+  --labels llm     the claims come from the AI labelling (cmem.obligations: extractor + grader) on the raw turns; the report adds the LABELLING ACCURACY against
+                   the gold claims (claim precision / recall by (turn, item, direction), the spurious-claim rate on distractor turns, subject overlap, grade, provenance)
 
 Per case and rule
   final_correct  every gold_final forbidden set equals the ledger's (items compared after plural folding)
@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Optional, Sequence
@@ -163,64 +164,70 @@ def _decision_row(turn: int, d) -> dict:
 
 
 # ---------------------------------------------------------------- labelling accuracy against the gold claims
-def match_claims(gold: Sequence, predicted: Sequence) -> list[tuple[Any, Any]]:
-    """Pair each gold claim of one turn with a predicted claim: the same normalised subject first, then the largest item overlap (greedy, one to one)."""
-    pairs, free = [], list(predicted)
-    for g in gold:
-        gi = _canon_set(g.added) | _canon_set(g.removed)
-        scored = [(10 * (p.subject == g.subject) + len(gi & (_canon_set(p.added) | _canon_set(p.removed))), k) for k, p in enumerate(free)]
-        scored = [s for s in scored if s[0] > 0]
-        if scored:
-            _, k = max(scored)
-            pairs.append((g, free.pop(k)))
-    return pairs
+SUBJECT_OVERLAP = 0.5
 
 
-def _f1(tp: int, fp: int, fn: int) -> Optional[float]:
-    return None if (tp + fp + fn) == 0 else (2 * tp / (2 * tp + fp + fn))
+def claim_keys(c: Any) -> set[tuple[str, str]]:
+    """What a claim says, item by item: (canonical item, direction)."""
+    return {(canon(i), "added") for i in c.added} | {(canon(i), "removed") for i in c.removed}
+
+
+def subject_overlap(a: str, b: str) -> float:
+    """Case-insensitive token overlap of two subjects (Jaccard of their word sets)."""
+    ta, tb = set(re.findall(r"[a-z0-9]+", a.lower())), set(re.findall(r"[a-z0-9]+", b.lower()))
+    return len(ta & tb) / len(ta | tb) if (ta or tb) else 0.0
+
+
+def _ratio(num: int, den: int) -> Optional[float]:
+    return None if den == 0 else num / den
 
 
 def labelling_accuracy(rows: Sequence[dict[str, Any]], cases: dict[str, Case]) -> dict[str, Any]:
-    """Micro-averaged accuracy of the labels per field against the gold claims, over the rows (one rule) of an llm run: subject match (share of gold
-    claims a predicted claim of the same subject was matched to), added / removed set F1 (over matched pairs, unmatched gold items are misses and
-    unmatched predicted items are false alarms), grade exact / within one and provenance (over matched pairs, the gold grade is capped by its provenance)."""
-    n_gold = n_pred = n_match = subject_ok = grade_exact = grade_near = prov_ok = 0
-    tp = {"added": 0, "removed": 0}
-    fp = {"added": 0, "removed": 0}
-    fn = {"added": 0, "removed": 0}
+    """Accuracy of the AI labels against the gold claims, over the rows of ONE rule (the claims are the same for every rule).
+
+    A predicted claim is matched to a gold claim by (turn, normalised item, direction added / removed), NOT by subject: every (item, direction) a claim
+    states is one KEY. Precision = matched keys / predicted keys, recall = matched keys / gold keys. The SUBJECT is reported separately, over the matched
+    pairs of claims: its word overlap (Jaccard, case-insensitive) with the gold subject is at least 0.5. Grade (exact / within one, the gold grade capped by
+    its provenance) and provenance are over the same pairs. The spurious-claim rate is the share of distractor turns (turns without a gold claim) on which
+    the model predicted any claim."""
+    gold_keys = pred_keys = tp = n_pairs = subj_ok = grade_exact = grade_near = prov_ok = 0
+    distractors = spurious = n_gold = n_pred = 0
     for row in rows:
         case = cases[row["case"]]
         for turn, predicted in enumerate(row["predicted"]):
             preds = [Claim.model_validate(p) for p in predicted]
             gold = case.turns[turn].gold_claims
-            pairs = match_claims(gold, preds)
-            matched_pred = {id(p) for _, p in pairs}
             n_gold += len(gold)
             n_pred += len(preds)
-            n_match += len(pairs)
-            for g, p in pairs:
-                subject_ok += g.subject == p.subject
-                gg, pg = effective_grade(Claim(**g.model_dump())), p.grade
-                grade_exact += gg == pg
-                grade_near += abs(gg - pg) <= 1
+            if not gold:
+                distractors += 1
+                spurious += bool(preds)
+            gmap: dict[tuple[str, str], int] = {}
+            pmap: dict[tuple[str, str], int] = {}
+            for gi, g in enumerate(gold):
+                for k in claim_keys(g):
+                    gmap.setdefault(k, gi)
+            for pi, p in enumerate(preds):
+                for k in claim_keys(p):
+                    pmap.setdefault(k, pi)
+            matched = set(gmap) & set(pmap)
+            gold_keys += len(gmap)
+            pred_keys += len(pmap)
+            tp += len(matched)
+            for gi, pi in {(gmap[k], pmap[k]) for k in matched}:
+                g, p = gold[gi], preds[pi]
+                n_pairs += 1
+                subj_ok += subject_overlap(g.subject, p.subject) >= SUBJECT_OVERLAP
+                gg = effective_grade(Claim(**g.model_dump()))
+                grade_exact += gg == p.grade
+                grade_near += abs(gg - p.grade) <= 1
                 prov_ok += g.provenance == p.provenance
-                for field in ("added", "removed"):
-                    a, b = _canon_set(getattr(g, field)), _canon_set(getattr(p, field))
-                    tp[field] += len(a & b)
-                    fp[field] += len(b - a)
-                    fn[field] += len(a - b)
-            for g in gold:
-                if not any(g is gg for gg, _ in pairs):  # an unmatched gold claim: every item is a miss
-                    for field in ("added", "removed"):
-                        fn[field] += len(_canon_set(getattr(g, field)))
-            for p in preds:
-                if id(p) not in matched_pred:  # a claim with no gold counterpart: every item is a false alarm
-                    for field in ("added", "removed"):
-                        fp[field] += len(_canon_set(getattr(p, field)))
-    return {"gold_claims": n_gold, "predicted_claims": n_pred, "matched": n_match,
-            "subject_match": subject_ok / n_gold if n_gold else None, "added_f1": _f1(tp["added"], fp["added"], fn["added"]),
-            "removed_f1": _f1(tp["removed"], fp["removed"], fn["removed"]), "grade_exact": grade_exact / n_match if n_match else None,
-            "grade_within_one": grade_near / n_match if n_match else None, "provenance": prov_ok / n_match if n_match else None}
+    precision, recall = _ratio(tp, pred_keys), _ratio(tp, gold_keys)
+    f1 = None if precision is None or recall is None or precision + recall == 0 else 2 * precision * recall / (precision + recall)
+    return {"gold_claims": n_gold, "predicted_claims": n_pred, "gold_keys": gold_keys, "predicted_keys": pred_keys, "matched_keys": tp,
+            "precision": precision, "recall": recall, "f1": f1, "distractor_turns": distractors, "spurious_turns": spurious,
+            "spurious_rate": _ratio(spurious, distractors), "matched_claims": n_pairs, "subject_match": _ratio(subj_ok, n_pairs),
+            "grade_exact": _ratio(grade_exact, n_pairs), "grade_within_one": _ratio(grade_near, n_pairs), "provenance": _ratio(prov_ok, n_pairs)}
 
 
 # ---------------------------------------------------------------- one case, one rule
@@ -297,22 +304,26 @@ def aggregate(rows: Sequence[dict[str, Any]], rules: Sequence[str]) -> dict[str,
     return out
 
 
-LABEL_FIELDS = (("subject_match", "subject match"), ("added_f1", "added F1"), ("removed_f1", "removed F1"), ("grade_exact", "grade exact"),
-                ("grade_within_one", "grade within 1"), ("provenance", "provenance"))
+LABEL_FIELDS = (("precision", "claim precision"), ("recall", "claim recall"), ("f1", "F1"), ("spurious_rate", "spurious rate (distractor turns)"),
+                ("subject_match", f"subject (overlap >= {SUBJECT_OVERLAP})"), ("grade_exact", "grade exact"), ("grade_within_one", "grade within 1"),
+                ("provenance", "provenance"))
 
 
 def labelling_section(summary: dict[str, Any]) -> list[str]:
-    lab = summary.get("labelling")
-    if not lab:
+    a = summary.get("labelling")
+    if not a:
         return []
     f = lambda v: "-" if v is None else f"{v:.2f}"  # noqa: E731
     out = ["", f"## Labelling accuracy against the gold claims (model `{summary.get('model')}`)", "",
-           "The AI labels (extractor + grader) compared with the gold claims of the benchmark, turn by turn: a predicted claim is matched to a gold claim by "
-           "subject, then by item overlap. Subject match = share of gold claims that got a predicted claim of the same subject; the set F1 counts items "
-           "(a missed claim loses its items, a spurious claim adds false alarms); grade and provenance are over matched pairs.", "",
-           "| rule | gold claims | predicted | matched | " + " | ".join(t for _, t in LABEL_FIELDS) + " |", "|---|---|---|---|" + "---|" * len(LABEL_FIELDS)]
-    for rule, a in lab.items():
-        out.append(f"| {rule} | {a['gold_claims']} | {a['predicted_claims']} | {a['matched']} | " + " | ".join(f(a[k]) for k, _ in LABEL_FIELDS) + " |")
+           "The AI labels (extractor + grader) compared with the gold claims, turn by turn. A predicted claim is matched to a gold claim by "
+           "(turn, normalised item, direction added / removed), not by subject: precision = matched / predicted (item, direction) pairs, recall = matched / gold pairs. "
+           "The spurious rate is the share of distractor turns (no gold claim) on which any claim was predicted. The subject is reported separately "
+           f"(word overlap with the gold subject >= {SUBJECT_OVERLAP}); subject, grade and provenance are over the matched claims. "
+           "The claims are the same for every rule, so there is one row.", "",
+           "| gold claims | predicted claims | matched pairs | distractor turns | " + " | ".join(t for _, t in LABEL_FIELDS) + " |",
+           "|---|---|---|---|" + "---|" * len(LABEL_FIELDS),
+           f"| {a['gold_claims']} | {a['predicted_claims']} | {a['matched_keys']} / {a['predicted_keys']} predicted, {a['gold_keys']} gold | {a['distractor_turns']} | "
+           + " | ".join(f(a[k]) for k, _ in LABEL_FIELDS) + " |"]
     return out + [""]
 
 
@@ -385,7 +396,7 @@ def run_obligations_eval(data: "str | Path", rules: Sequence[str], labels: str, 
     run = {"id": out_dir.name, "data": str(data), "rules": list(rules), "labels": labels}
     if use is not None:
         run.update(model=use.model, second_check=use.cfg.second_check)
-        summary["labelling"] = {r: labelling_accuracy([x for x in rows if x["rule"] == r], by_id) for r in unique}
+        summary["labelling"] = labelling_accuracy([x for x in rows if x["rule"] == unique[0]], by_id)  # the claims are the same for every rule
         summary["model"] = use.model
         summary["trigger"] = trigger_recall(cases, labelled)
         summary["extract_all"] = use.extract_all

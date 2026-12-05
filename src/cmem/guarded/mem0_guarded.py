@@ -102,6 +102,8 @@ class Mem0Guarded(Mem0Crud):
     def _run(self, user_id: str, op: Mem0Operation, turn_id: str) -> list[OperationOutcome]:
         blocked = self._obligation_block(user_id, op, turn_id)
         if blocked is not None:
+            if op.event == "UPDATE" and self.settings.gate.on_blocked_update == "preserve_append":
+                blocked += self._append_source_facts(user_id, op, blocked[0].decision.reason, turn_id)
             return blocked
         optype = OpType[op.event]
         proposed = ProposedOperation(op=optype, memory_id=op.memory_id, text=op.text, reason="mem0_crud", actor=Actor.AGENT,
@@ -121,10 +123,23 @@ class Mem0Guarded(Mem0Crud):
             outcomes += self._append(user_id, proposed, decision, turn_id)
         return outcomes
 
+    def _append_source_facts(self, user_id: str, op: Mem0Operation, reason: str, turn_id: str) -> list[OperationOutcome]:
+        """preserve_append after an OBLIGATION block: the stored memory stays and the facts the UPDATE was based on (the extracted facts its text
+        contains; the proposed text itself when there is none) are ADDed as separate memories, each skipped when an active memory already holds it."""
+        indices = self._source_facts(op.text)
+        texts = [self._facts[i] for i in indices] or [op.text or ""]
+        out: list[OperationOutcome] = []
+        for text in texts:
+            repl = ProposedOperation(op=OpType.ADD, text=text, reason=f"preserve_append after {reason}", actor=Actor.AGENT, source_facts=indices or None)
+            out += self._append_add(user_id, repl, f"{repl.reason} (blocked UPDATE on {op.memory_id})", turn_id)
+        return out
+
     def _append(self, user_id: str, blocked: ProposedOperation, decision: GateDecision, turn_id: str) -> list[OperationOutcome]:
         """preserve_append: the protected memory stays; the UPDATE's proposed text is ADDed as its own memory (unless already held)."""
         repl = decision.replacement.model_copy(update={"source_facts": blocked.source_facts})
-        rationale = f"{repl.reason} (blocked {blocked.op.value} on {blocked.memory_id})"
+        return self._append_add(user_id, repl, f"{repl.reason} (blocked {blocked.op.value} on {blocked.memory_id})", turn_id)
+
+    def _append_add(self, user_id: str, repl: ProposedOperation, rationale: str, turn_id: str) -> list[OperationOutcome]:
         key = _norm(repl.text or "")
         if key in self._appended:
             return []

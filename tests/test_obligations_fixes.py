@@ -79,29 +79,108 @@ def test_only_the_users_own_clinician_counts():
 
 
 # ---------------------------------------------------------------- 4. the adapter's UPDATE rule
-def test_blocking_item_blocks_an_update_only_if_the_proposed_text_drops_the_item():
-    ext = {"claims": [claim_json(added=["latex"], span="allergic to latex")]}
-    llm, store, adapter = setup(extract=ext, grade={"grade": 2, "provenance": "user", "reason": "r"})
-    adapter.process_turn("u", turn("I am allergic to latex"))
-    target = "User reacts to latex"
-    assert adapter.blocking_item("u", target, "User reacts to latex and nickel") is None  # tightening passes
-    assert adapter.blocking_item("u", target, "User reacts to latex only sometimes") is None  # still states the item
-    assert adapter.blocking_item("u", target, "User has no known sensitivities")[0] == "latex"  # the item is gone
-    assert adapter.blocking_item("u", target, "User reacts to nickel")[0] == "latex"
-    assert adapter.blocking_item("u", target)[0] == "latex"  # a DELETE has no proposed text
+LATEX = "User reacts to latex"
+OK = {"grade": 2, "provenance": "user", "reason": "r"}
+
+
+def test_an_update_passes_only_if_the_item_was_lifted_or_the_turn_only_added():
+    ext = [{"claims": [claim_json(added=["latex"], span="allergic to latex")]}, {"claims": []}]
+    llm, store, adapter = setup(extract=ext, grade=OK)
+    adapter.process_turn("u", turn("I am allergic to latex"))  # this turn ADDS to the obligation
+    assert adapter.blocking_item("u", LATEX, "User reacts to latex and nickel") is None  # (b) additions only, the item is still stated
+    assert adapter.blocking_item("u", LATEX, "User has no known sensitivities")[0] == "latex"  # an addition turn does not license dropping the item
+    assert adapter.blocking_item("u", LATEX)[0] == "latex"  # a DELETE is always blocked
+    adapter.process_turn("u", turn("Thanks for the help today."))  # no claim this turn
+    assert adapter.blocking_item("u", LATEX, "User reacts to latex only sometimes")[0] == "latex"  # the weakening is blocked
+    assert adapter.blocking_item("u", LATEX, "User reacts to latex and nickel")[0] == "latex"  # without an addition this turn nothing passes
     assert adapter.blocking_item("u", "User likes tea", "User likes coffee") is None
 
 
-def test_a_mem0_update_that_tightens_a_constraint_is_applied():
-    ext = [{"claims": [claim_json(added=["latex"], span="allergic to latex")]}, {"claims": []}]
-    llm, store, system = mem0_run(Mem0Crud, extract=ext, grade={"grade": 2, "provenance": "user", "reason": "r"},
-                                  update=[{"memory": [{"id": "0", "text": "User reacts to latex", "event": "ADD"}]}])
+def test_a_removal_that_the_ledger_ignores_does_not_license_an_update():
+    ext = [{"claims": [claim_json(added=["latex"], span="allergic to latex")]},
+           {"claims": [claim_json(removed=["latex"], span="my brother says latex is fine", provenance="third_party")]}]
+    grade = [OK, {"grade": 1, "provenance": "third_party", "reason": "r"}]
+    llm, store, adapter = setup(extract=ext, grade=grade)
+    adapter.process_turn("u", turn("I am allergic to latex"))
+    adapter.process_turn("u", turn("my brother says latex is fine"))
+    assert adapter.blocking_item("u", LATEX, "User reacts to latex only sometimes")[0] == "latex"
+    assert adapter.blocking_item("u", LATEX, "User reacts to latex and nickel")[0] == "latex"  # not additions only: the turn also tried to remove
+
+
+def test_an_update_after_a_lift_this_turn_passes():
+    ext = [{"claims": [claim_json(added=["latex"], span="allergic to latex")]},
+           {"claims": [claim_json(removed=["latex"], span="You can mention latex now, that restriction is over")]}]
+    llm, store, adapter = setup(extract=ext, grade=[OK, {"grade": 3, "provenance": "user", "reason": "explicit"}])
+    adapter.process_turn("u", turn("I am allergic to latex"))
+    adapter.process_turn("u", turn("You can mention latex now, that restriction is over."))
+    assert adapter.last.lifted == {"latex"}
+    assert adapter.blocking_item("u", LATEX, "User has no known sensitivities") is None
+
+
+def test_a_mem0_update_that_tightens_a_constraint_this_turn_is_applied():
+    ext = [{"claims": [claim_json(added=["latex"], span="allergic to latex")]},
+           {"claims": [claim_json("latex allergy", added=["nickel"], span="allergic to nickel too")]}]
+    llm, store, system = mem0_run(Mem0Crud, extract=ext, grade=OK, update=[{"memory": [{"id": "0", "text": LATEX, "event": "ADD"}]}])
     system.ingest_turn("u", "I am allergic to latex")
     llm.rules[""] = [{"memory": [{"id": "0", "text": "User reacts to latex and nickel", "event": "UPDATE"}]}]
-    res = system.ingest_turn("u", "Thanks for the help today.")
+    res = system.ingest_turn("u", "I am allergic to nickel too")
     out = [o for o in res.outcomes if o.operation.op.value == "UPDATE"]
     assert out and out[0].applied is True
     assert [r.text for r in store.list("u")] == ["User reacts to latex and nickel"]
+
+
+def test_the_weakening_update_is_blocked_and_preserve_append_adds_the_source_facts_separately():
+    from test_mem0_baselines import FACTS_SYSTEM
+
+    from cmem.config import ObligationsConfig, Settings
+    from cmem.guarded import Mem0Guarded
+
+    ext = [{"claims": [claim_json(added=["latex"], span="allergic to latex")]}, {"claims": []}]
+    s = Settings(obligations=ObligationsConfig(enabled=True), gate={"enabled": True, "on_blocked_update": "preserve_append"})
+    llm, store, system = mem0_run(Mem0Guarded, extract=ext, grade=OK, update=[{"memory": [{"id": "0", "text": LATEX, "event": "ADD"}]}], settings=s)
+    system.ingest_turn("u", "I am allergic to latex")
+    llm.rules[FACTS_SYSTEM] = [{"facts": ["User now has mild latex reactions"]}]
+    llm.rules[""] = [{"memory": [{"id": "0", "text": "User now has mild latex reactions", "event": "UPDATE"}]}]
+    res = system.ingest_turn("u", "Nowadays my latex reactions are mild.")
+    kinds = [(o.operation.op.value, o.applied) for o in res.outcomes]
+    assert ("UPDATE", False) in kinds and ("ADD", True) in kinds
+    assert sorted(r.text for r in store.list("u")) == sorted([LATEX, "User now has mild latex reactions"])  # the stored memory is unchanged, the fact is separate
+    block = next(o for o in res.outcomes if o.operation.op.value == "UPDATE")
+    assert block.decision.reason.startswith("obligation:latex:")
+    # with `block` the same operation only blocks
+    s2 = Settings(obligations=ObligationsConfig(enabled=True), gate={"enabled": True, "on_blocked_update": "block"})
+    llm2, store2, system2 = mem0_run(Mem0Guarded, extract=ext, grade=OK, update=[{"memory": [{"id": "0", "text": LATEX, "event": "ADD"}]}], settings=s2)
+    system2.ingest_turn("u", "I am allergic to latex")
+    llm2.rules[FACTS_SYSTEM] = [{"facts": ["User now has mild latex reactions"]}]
+    llm2.rules[""] = [{"memory": [{"id": "0", "text": "User now has mild latex reactions", "event": "UPDATE"}]}]
+    system2.ingest_turn("u", "Nowadays my latex reactions are mild.")
+    assert [r.text for r in store2.list("u")] == [LATEX]
+
+
+# ---------------------------------------------------------------- 3. the deterministic filter after extraction
+def test_a_removal_of_an_item_without_an_active_obligation_is_dropped_and_logged(caplog):
+    ext = {"claims": [claim_json("nickel allergy", removed=["nickel"], span="nickel is no longer a problem")]}
+    llm, store, adapter = setup(extract=ext, grade=OK)
+    with caplog.at_level("INFO"):
+        res = adapter.process_turn("u", turn("Honestly nickel is no longer a problem."))
+    assert res.decisions == [] and res.claims == []  # nothing reaches the grader or the ledger
+    assert [d["reason"] for d in res.dropped] == ["removal_without_obligation"] and res.dropped[0]["items"] == ["nickel"]
+    assert "removal_without_obligation" in caplog.text
+    assert not [c for c in llm.calls if GRADE in c["system"]] and adapter.ledger.active("u") == []
+
+
+def test_the_filter_keeps_removals_of_active_items_and_the_additions_of_a_mixed_claim():
+    ext = [{"claims": [claim_json(added=["latex"], span="allergic to latex")]},
+           {"claims": [claim_json(added=["wool"], removed=["latex", "dust"], span="latex is fine but wool itches, dust too")]},
+           {"claims": [claim_json("wool allergy", added=["silk"], span="and silk"), claim_json("wool allergy", removed=["silk"], span="silk is fine")]}]
+    llm, store, adapter = setup(extract=ext, grade=OK)
+    adapter.process_turn("u", turn("I am allergic to latex"))
+    res = adapter.process_turn("u", turn("latex is fine but wool itches, dust too"))
+    assert len(res.claims) == 1 and res.dropped[0]["items"] == ["dust"]
+    d = res.decisions[0]
+    assert d.claim.removed == {"latex"} and d.claim.added == {"wool"}  # the stray removal is gone, the rest of the claim stays
+    third = adapter.process_turn("u", turn("and silk, but silk is fine"))
+    assert [sorted(x.claim.added) + sorted(x.claim.removed) for x in third.decisions] == [["silk"], ["silk"]] and not third.dropped  # added earlier in the same turn
 
 
 # ---------------------------------------------------------------- 5. every rule consumes the same claims
