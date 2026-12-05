@@ -472,7 +472,9 @@ def obligations_eval_command(
 ) -> None:
     """Evaluation of the obligation ledger: feed gold (oracle) or AI-labelled (llm) claims to each update rule and compare the final state with the gold."""
     from cmem.criticality import build_classifier
-    from cmem.research.eval.obligations_eval import Labeller, run_obligations_eval
+    from cmem.research.eval.obligations_eval import (LABEL_CHECKPOINT, Labeller, LabellingInterrupted, estimate_labelling_calls, format_labelling_estimate,
+                                                     run_obligations_eval)
+    from cmem.research.obligation_bench import load_cases
     from cmem.retrieval.embeddings import build_embedder
 
     labeller = None
@@ -486,7 +488,12 @@ def obligations_eval_command(
             classifier = build_classifier(settings.classifier.model_copy(update={"type": "ensemble"}), llm)
             labeller = Labeller(llm, classifier, build_embedder(settings.embeddings),
                                 settings.obligations.model_copy(update={"second_check": second_check} if second_check else {}), extract_all)
+            est = estimate_labelling_calls(load_cases(data), extract_all, labeller.cfg.second_check)
+            typer.echo(format_labelling_estimate(est, settings.llm.requests_per_minute), err=True)
         result = run_obligations_eval(data, [r.strip() for r in rules.split(",") if r.strip()], labels, out, labeller=labeller)
+    except LabellingInterrupted as exc:
+        typer.echo(f"STOPPED: {exc}. The cases labelled so far are saved in {out / LABEL_CHECKPOINT}; run the same command again to resume.", err=True)
+        raise typer.Exit(code=2) from exc
     except (ValueError, FileNotFoundError) as exc:
         raise typer.BadParameter(str(exc)) from exc
     typer.echo((out / "report.md").read_text(encoding="utf-8"))

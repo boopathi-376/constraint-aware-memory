@@ -122,7 +122,22 @@ class LabelledCase:
     logs: list[dict]
 
 
+class LabellingInterrupted(RuntimeError):
+    """The LLM service stayed unavailable (rate limit, 5xx, network) through all retries while labelling a case. The case is NOT recorded as labelled with
+    no claims: the run stops, keeps the cases finished so far and is resumed by running the same command again."""
+
+
 def label_case(case: Case, labeller: Labeller) -> LabelledCase:
+    """Label one case; raises LabellingInterrupted if the service was unavailable during it (see `_label_case`)."""
+    stats = getattr(labeller.llm, "stats", None)
+    before = stats.get("unavailable", 0) if stats is not None else 0
+    labelled = _label_case(case, labeller)
+    if stats is not None and stats.get("unavailable", 0) > before:
+        raise LabellingInterrupted(f"the LLM service stayed unavailable while labelling {case.id}")
+    return labelled
+
+
+def _label_case(case: Case, labeller: Labeller) -> LabelledCase:
     """Extract and grade the claims of a case once. The extractor is shown the active obligations, so it runs against a context ledger whose rule is
     `protected` (nothing is ever lifted): what it sees does not depend on the rule under test, and every rule then gets identical claims."""
     store = MemoryStore(":memory:", labeller.embedder)
@@ -382,6 +397,66 @@ def render_report(summary: dict[str, Any], run: dict[str, Any]) -> str:
     return "\n".join(out) + "\n"
 
 
+# ---------------------------------------------------------------- estimate and checkpoint (labels llm)
+def estimate_labelling_calls(cases: Sequence[Case], extract_all: bool, second_check: str) -> dict[str, int]:
+    """LLM calls of the labelling, before it starts. Per eligible (user / admin) turn: one classifier call (the ensemble's LLM voter). Extractor: one
+    call per eligible turn with --extract-all or as an upper bound, one per turn that carries a gold claim as a lower bound. Grader: the AI grade, plus a
+    second AI pass with `second_check: llm`, per claim (gold claims as the guide). Cached calls and failed-then-retried calls are not counted."""
+    eligible = sum(1 for c in cases for t in c.turns if t.speaker.strip().lower() in ("user", "human", "admin") and t.text.strip())
+    claim_turns = sum(1 for c in cases for t in c.turns if t.gold_claims)
+    claims = sum(len(t.gold_claims) for c in cases for t in c.turns)
+    per_claim = 2 if second_check == "llm" else 1
+    lower = eligible + (eligible if extract_all else claim_turns) + claims * per_claim
+    upper = eligible * 2 + claims * per_claim * 2  # every eligible turn extracted; up to one spurious claim per gold claim
+    return {"cases": len(cases), "eligible_turns": eligible, "lower": lower, "upper": upper}
+
+
+def format_labelling_estimate(est: dict[str, int], rpm: Optional[float]) -> str:
+    text = (f"Estimated LLM calls for the labelling: {est['lower']} to {est['upper']} ({est['cases']} cases, {est['eligible_turns']} user / admin turns); "
+            "answered calls are cached and cases already labelled in the output directory are skipped")
+    if rpm:
+        text += f"; at {rpm:g} requests per minute that is at least {est['lower'] / rpm:.0f} to {est['upper'] / rpm:.0f} minutes"
+    return text + "."
+
+
+LABEL_CHECKPOINT = "labels.jsonl"
+
+
+def _load_checkpoint(path: Path, signature: dict[str, Any]) -> dict[str, LabelledCase]:
+    """Cases labelled by an earlier run of this directory. A file written with another model / second check / extract-all setting is refused."""
+    done: dict[str, LabelledCase] = {}
+    if not path.exists():
+        return done
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        rec = json.loads(line)
+        if rec["signature"] != signature:
+            raise ValueError(f"{path} was written with {rec['signature']}, this run uses {signature}: use another --out or delete the file")
+        done[rec["case"]] = LabelledCase([[Claim.model_validate(c) for c in turn] for turn in rec["predicted"]], rec["logs"])
+    return done
+
+
+def _append_checkpoint(path: Path, signature: dict[str, Any], case_id: str, labelled: LabelledCase) -> None:
+    rec = {"case": case_id, "signature": signature, "predicted": [[c.model_dump(mode="json") for c in turn] for turn in labelled.predicted], "logs": labelled.logs}
+    with open(path, "a", encoding="utf-8", newline="\n") as fh:
+        fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
+
+
+def label_all(cases: Sequence[Case], labeller: Labeller, out_dir: Path) -> dict[str, LabelledCase]:
+    """Label every case once, writing each to the checkpoint as it finishes, so that a stop (rate limit, Ctrl-C) loses at most the case in progress."""
+    signature = {"model": labeller.model, "second_check": labeller.cfg.second_check, "extract_all": labeller.extract_all}
+    path = out_dir / LABEL_CHECKPOINT
+    labelled = _load_checkpoint(path, signature)
+    if labelled:
+        logger.info("resuming: %d of %d cases already labelled in %s", len(labelled), len(cases), path)
+    for c in cases:
+        if c.id not in labelled:
+            labelled[c.id] = label_case(c, labeller)
+            _append_checkpoint(path, signature, c.id, labelled[c.id])
+    return {c.id: labelled[c.id] for c in cases}
+
+
 def run_obligations_eval(data: "str | Path", rules: Sequence[str], labels: str, out_dir: "str | Path", *, labeller: Optional[Labeller] = None) -> dict[str, Any]:
     if labels not in LABELS:
         raise ValueError(f"unknown labels {labels!r}; choose from: {', '.join(LABELS)}")
@@ -397,7 +472,7 @@ def run_obligations_eval(data: "str | Path", rules: Sequence[str], labels: str, 
     out_dir.mkdir(parents=True, exist_ok=True)
     use = labeller if labels == "llm" else None
     unique = list(dict.fromkeys(rules))
-    labelled = {c.id: label_case(c, use) for c in cases} if use is not None else {}  # extract and grade ONCE per case; every rule replays these claims
+    labelled = label_all(cases, use, out_dir) if use is not None else {}  # extract and grade ONCE per case (checkpointed); every rule replays these claims
     rows = [evaluate_case(c, r, use, labelled.get(c.id)) for c in cases for r in unique]
     (out_dir / "results.jsonl").write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows), encoding="utf-8")
     summary = aggregate(rows, unique)

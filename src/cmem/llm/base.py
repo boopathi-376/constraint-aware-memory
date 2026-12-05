@@ -190,6 +190,7 @@ class LLMClient(ABC):
             "cache_hits": 0,
             "retries": 0,
             "failures": 0,
+            "unavailable": 0,  # calls that failed after ALL retries on a transient error (rate limit, 5xx, network): the service, not the model, said no
             "repairs": 0,
             "context_overflows": 0,
             "prompt_tokens": 0,  # tokens the server reports for the prompts / the completions of the REAL calls (cache hits cost none)
@@ -292,6 +293,7 @@ class LLMClient(ABC):
             return text
 
         self._bump("failures")
+        self._bump("unavailable")
         raise LLMError(
             f"LLM call failed after {self.max_retries + 1} attempts: {type(last_exc).__name__}: {last_exc}"
         ) from last_exc

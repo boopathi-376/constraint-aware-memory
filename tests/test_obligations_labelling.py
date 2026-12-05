@@ -417,3 +417,63 @@ def test_the_cli_runs_llm_labels_with_a_patched_model(tmp_path, monkeypatch):
 def test_a_claim_id_is_stable_and_pending_points_to_it():
     c = Claim(subject="a", category="medical", removed={"x"}, grade=2, provenance="user", span="s", turn_id="t")
     assert claim_id(c) == claim_id(c.model_copy()) and claim_id(c).startswith("c_")
+
+
+# ---------------------------------------------------------------- Groq run: estimate, rate-limit stop, resume, config
+def test_the_estimate_counts_calls_and_minutes():
+    from cmem.research.eval.obligations_eval import estimate_labelling_calls, format_labelling_estimate
+    est = estimate_labelling_calls([Case.model_validate(CASE)], extract_all=False, second_check="llm")
+    assert 0 < est["lower"] <= est["upper"] and est["cases"] == 1
+    assert est["lower"] > estimate_labelling_calls([Case.model_validate(CASE)], False, "rules")["lower"]
+    text = format_labelling_estimate(est, 25)
+    assert str(est["lower"]) in text and "25 requests per minute" in text and "skipped" in text
+
+
+def test_a_rate_limit_stop_aborts_instead_of_recording_no_claims_and_the_rerun_resumes(tmp_path):
+    from cmem.research.eval.obligations_eval import LABEL_CHECKPOINT, LabellingInterrupted, label_all
+    cases = [Case.model_validate({**CASE, "id": f"c{i}"}) for i in range(2)]
+    lab = labeller(PERFECT_EXTRACT * 2, PERFECT_GRADE * 2)
+    real = lab.llm.complete_json
+    state = {"fail": False}
+
+    def flaky(*a, **k):
+        if state["fail"]:
+            lab.llm.stats["unavailable"] += 1  # what the client does when every retry hit a 429
+            raise RuntimeError("429")
+        return real(*a, **k)
+
+    lab.llm.complete_json = flaky
+    lab.llm.stats.setdefault("unavailable", 0)
+    label_all(cases[:1], lab, tmp_path)
+    state["fail"] = True
+    with pytest.raises(LabellingInterrupted):
+        label_all(cases, lab, tmp_path)
+    assert len((tmp_path / LABEL_CHECKPOINT).read_text(encoding="utf-8").splitlines()) == 1  # only the finished case was saved
+    state["fail"] = False
+    done = label_all(cases, lab, tmp_path)
+    assert set(done) == {"c0", "c1"} and len((tmp_path / LABEL_CHECKPOINT).read_text(encoding="utf-8").splitlines()) == 2
+
+
+def test_the_client_counts_an_exhausted_transient_failure_as_unavailable():
+    from cmem.llm.base import LLMClient, LLMError, TransientHTTPError
+
+    class Down(LLMClient):
+        def _complete(self, messages, json_mode):
+            raise TransientHTTPError(429, "slow down")
+
+    c = Down("m", max_retries=1, retry_backoff_s=0.0, cache=None, sleep=lambda s: None)
+    with pytest.raises(LLMError):
+        c.complete([{"role": "user", "content": "hi"}])
+    assert c.stats["unavailable"] == 1
+
+
+def test_groq_config_stores_no_key_and_has_the_requested_settings():
+    from pathlib import Path
+
+    from cmem.config import load_settings
+    path = Path(__file__).resolve().parents[1] / "configs" / "groq.yaml"
+    assert "gsk_" not in path.read_text(encoding="utf-8")
+    s = load_settings(path, environ={})
+    assert (s.llm.model, s.llm.base_url, s.llm.api_key_env, s.llm.requests_per_minute, s.llm.max_retries, s.llm.temperature) == (
+        "llama-3.3-70b-versatile", "https://api.groq.com/openai/v1", "GROQ_API_KEY", 25, 6, 0.0)
+    assert s.embeddings.provider == "hashing" and s.obligations.second_check == "llm" and s.judge.model is None
