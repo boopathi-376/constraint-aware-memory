@@ -319,3 +319,25 @@ def load_settings(
     merged = deep_merge(merged, env_overrides(env))
     merged = deep_merge(merged, overrides or {})
     return Settings.model_validate(merged)
+
+
+def load_dotenv(path: str | Path = ".env") -> int:
+    """Read KEY=VALUE lines of a `.env` file into os.environ (no dependency). A variable that is already set is never overridden, so a real
+    environment wins. Blank lines, `#` comments and an `export ` prefix are ignored; matching quotes around a value are removed. Returns the
+    number of variables set. A missing file is fine (0)."""
+    p = Path(path)
+    if not p.is_file():
+        return 0
+    n = 0
+    for line in p.read_text(encoding="utf-8-sig").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, _, value = line.removeprefix("export ").partition("=")
+        key, value = key.strip(), value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+            value = value[1:-1]
+        if key and value and key not in os.environ:
+            os.environ[key] = value
+            n += 1
+    return n

@@ -209,3 +209,18 @@ def test_f13_guard_stops_on_a_fatal_error_and_on_five_failed_items_but_not_on_on
     c.stats["fatal_errors"] += 1
     with pytest.raises(FatalLLMError):
         g2.after_item({"id": "z", "status": "ok"})
+
+
+def test_dotenv_loader_sets_missing_variables_only(tmp_path, monkeypatch):
+    from cmem.config import load_dotenv
+    f = tmp_path / ".env"
+    f.write_text('# c\nFOO_KEY="abc"\nexport BAR_KEY=def\nEMPTY=\nSET_KEY=new\n', encoding="utf-8")
+    monkeypatch.setenv("SET_KEY", "old")
+    for k in ("FOO_KEY", "BAR_KEY", "EMPTY"):
+        monkeypatch.delenv(k, raising=False)
+    assert load_dotenv(f) == 2
+    import os
+    assert (os.environ["FOO_KEY"], os.environ["BAR_KEY"], os.environ["SET_KEY"]) == ("abc", "def", "old") and "EMPTY" not in os.environ
+    assert load_dotenv(tmp_path / "missing") == 0
+    for k in ("FOO_KEY", "BAR_KEY"):
+        monkeypatch.delenv(k)

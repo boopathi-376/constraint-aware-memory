@@ -16,6 +16,7 @@ from cmem.config import Settings, load_settings
 from cmem.llm.base import LLMClient
 from cmem.llm.providers import build_generator_llm, build_judge_llm, build_llm
 from cmem.pipeline import MemorySystem
+from cmem.config import load_dotenv
 from cmem.llm.base import FatalLLMError
 from cmem.research.eval.guard import RunAborted
 from cmem.types import Actor, AuditEntry, GateAction, OperationOutcome, OpType
@@ -41,6 +42,7 @@ class GateMode(str, Enum):
 @app.callback()
 def main() -> None:
     """cmem command line interface."""
+    load_dotenv()  # API keys from ./.env (never overrides a variable that is already set)
 
 
 def _settings(config: Optional[Path], overrides: Optional[dict] = None) -> Settings:
