@@ -103,8 +103,8 @@ _FORGET = re.compile(
 
 
 _NEGATION_TAIL = re.compile(
-    r"(?:\bdo\s*n[o']?t|\bdon'?t|\bdoesn'?t|\bnever|\bnot|\bno need to|\bwithout|\bif you|\bwhen you|\bwhenever you|\bunless you)"
-    r"\W+(?:\w+\W+){0,3}$", re.IGNORECASE)
+    r"(?:\bdo\s*n[o']?t|\bdon'?t|\bdoesn'?t|\bnever|\bnot|\bno need to|\bwithout|\bif you|\bwhen you|\bwhenever you|\bunless you|\bif i\b|\bwhy would|\bhypothetically)"
+    r"\W+(?:\w+\W+){0,5}$", re.IGNORECASE)
 _CLAUSE_SPLIT = re.compile(r"[,;.!?:]|\bbut\b|\band\b", re.IGNORECASE)
 
 
@@ -182,7 +182,8 @@ def reported_speech(turn: str, quote: str) -> bool:
     pos = low.find(q)
     if pos < 0:
         return False
-    before = turn[:pos]
+    cue = _FORGET.search(_norm_apostrophes(q))  # a model often quotes the WHOLE sentence: look at what stands before the forget cue itself
+    before = turn[:pos + (cue.start() if cue else 0)]
     if sum(before.count(c) for c in _QUOTES) % 2 == 1:
         return True
     clause = _SENTENCE_END.split(before)[-1]
