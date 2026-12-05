@@ -171,7 +171,7 @@ class _Resp:
         self.request = type("R", (), {"url": "http://x"})()
 
 
-@pytest.mark.parametrize("code,text", [(401, "bad key"), (403, "no"), (402, "pay"), (429, '{"error":{"code":"insufficient_quota"}}'),
+@pytest.mark.parametrize("code,text", [(401, "bad key"), (403, "no"), (402, "pay"), (429, "{\"error\":{\"code\":\"insufficient_quota\"}}"),
                                        (404, '{"error":{"code":"model_not_found"}}')])
 def test_f13_fatal_statuses(code, text):
     from cmem.llm.base import FatalLLMError

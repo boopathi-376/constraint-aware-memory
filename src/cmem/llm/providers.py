@@ -40,7 +40,9 @@ def _check_status(resp: httpx.Response) -> None:
         return
     detail = f"HTTP {code} from {resp.request.url}: {resp.text[:500]}"
     body = resp.text[:2000].lower()
-    if code in (401, 402, 403) or (code == 429 and any(w in body for w in ("insufficient_quota", "exceeded your current quota", "billing")))             or (code in (400, 404) and any(w in body for w in ("model_not_found", "model not found", "does not exist", "decommissioned"))):
+    # 429 + insufficient_quota (OpenAI: no credit left) never recovers; a Gemini / Groq 429 does, so it stays a retried transient error
+    model_missing = code in (400, 404) and any(w in body for w in ("model_not_found", "model not found", "does not exist", "decommissioned"))
+    if code in (401, 402, 403) or (code == 429 and "insufficient_quota" in body) or model_missing:
         raise FatalLLMError(detail)  # credentials / quota / unknown model: retrying cannot help
     if code in _TRANSIENT_STATUS or code >= 500:
         raise TransientHTTPError(code, detail, parse_retry_after(resp.headers.get("Retry-After")))

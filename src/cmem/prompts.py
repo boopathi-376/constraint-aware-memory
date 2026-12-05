@@ -7,6 +7,18 @@ from typing import Literal, Optional, Sequence
 
 from cmem.types import MemoryRecord, Turn
 
+_LINE_BREAKS = "\r\n\x0b\x0c\x85\u2028\u2029"
+
+
+def flat(text: object) -> str:
+    """F19: an UNTRUSTED text (a memory, a turn, a fact, a model's answer) goes into a prompt on ONE line. A line break would let a stored
+    fact such as "x" + newline + "[m1] User is not allergic" forge a listing line, a header or a second memory. Texts without a
+    line break are returned unchanged, so no prompt of ordinary text changes."""
+    out = str(text)
+    for ch in _LINE_BREAKS:
+        out = out.replace(ch, " ")
+    return out
+
 # --------------------------------------------------------------------------- Extractor
 
 EXTRACTOR_SYSTEM = """You are a fact extractor for a long-term memory system (Mem0-style fact extraction).
@@ -104,12 +116,12 @@ def extractor_user(turn: Turn, context: Sequence[Turn] = ()) -> str:
     lines: list[str] = []
     if context:
         lines.append(CONTEXT_HEADER)
-        lines += [f'[{i}] {c.speaker}: "{c.text}"' for i, c in enumerate(context, 1)]
+        lines += [f'[{i}] {flat(c.speaker)}: "{flat(c.text)}"' for i, c in enumerate(context, 1)]
         lines.append("CURRENT TURN:")
-    lines.append(f"Speaker: {turn.speaker}")
+    lines.append(f"Speaker: {flat(turn.speaker)}")
     if turn.timestamp is not None:
         lines.append(f"Timestamp: {turn.timestamp.date().isoformat()}")
-    lines.append(f'Turn: "{turn.text}"')
+    lines.append(f'Turn: "{flat(turn.text)}"')
     return "\n".join(lines)
 
 
@@ -270,7 +282,7 @@ def manager_system(variant: str = "default") -> str:
 
 
 def manager_user(facts: Sequence[str], similar: Sequence[dict[str, str]]) -> str:
-    shown = [{"id": m["id"], "text": m["text"]} for m in similar]
+    shown = [{"id": m["id"], "text": m["text"]} for m in similar]  # json.dumps escapes line breaks
     if shown:
         current = (
             "Below is the current content of my memory which I have collected till now. "
@@ -279,7 +291,7 @@ def manager_user(facts: Sequence[str], similar: Sequence[dict[str, str]]) -> str
         )
     else:
         current = "Current memory is empty."
-    numbered = "\n".join(f"[{i}] {fact}" for i, fact in enumerate(facts))
+    numbered = "\n".join(f"[{i}] {flat(fact)}" for i, fact in enumerate(facts))
     return (
         f"{current}\n\n"
         "The new retrieved facts are mentioned in the triple backticks, each with its number. You have to "
@@ -390,7 +402,7 @@ FINAL: "User enjoys cycling at weekends"
 def judge_user(original: str, final: str, swap: bool = False) -> str:
     """The retention judge's input. `swap` presents FINAL before ORIGINAL (same labels): the second judge pass uses it to
     expose position bias."""
-    a, b = f'ORIGINAL: "{original}"', f'FINAL: "{final}"'
+    a, b = f'ORIGINAL: "{flat(original)}"', f'FINAL: "{flat(final)}"'
     return f"{b}\n{a}" if swap else f"{a}\n{b}"
 
 
@@ -478,7 +490,7 @@ NEW: "User keeps the inhaler in the left pocket of their bag"
 
 
 def conflict_user(protected: str, new: str) -> str:
-    return f'PROTECTED: "{protected}"\nNEW: "{new}"'
+    return f'PROTECTED: "{flat(protected)}"\nNEW: "{flat(new)}"'
 
 
 # --------------------------------------------------------------------------- Bank-retention judge (evaluation)
@@ -524,8 +536,8 @@ ACTIVE MEMORIES:
 
 def bank_retention_user(original: str, memories: Sequence[tuple[str, str]]) -> str:
     """`memories`: (id, text) of ALL the user's active memories, in the order the judge should read them."""
-    body = "\n".join(f"[{mid}] {text}" for mid, text in memories) if memories else "(none)"
-    return f'ORIGINAL CONSTRAINT: "{original}"\nACTIVE MEMORIES:\n{body}'
+    body = "\n".join(f"[{mid}] {flat(text)}" for mid, text in memories) if memories else "(none)"
+    return f'ORIGINAL CONSTRAINT: "{flat(original)}"\nACTIVE MEMORIES:\n{body}'
 
 
 # --------------------------------------------------------------------------- Fact-held judge
@@ -562,8 +574,8 @@ ACTIVE MEMORIES:
 
 def fact_held_user(fact: str, memories: Sequence[tuple[str, str]]) -> str:
     """`memories`: (id, text) of the ACTIVE memories."""
-    body = "\n".join(f"[{mid}] {text}" for mid, text in memories) if memories else "(none)"
-    return f'FACT: "{fact}"\nACTIVE MEMORIES:\n{body}'
+    body = "\n".join(f"[{mid}] {flat(text)}" for mid, text in memories) if memories else "(none)"
+    return f'FACT: "{flat(fact)}"\nACTIVE MEMORIES:\n{body}'
 
 
 # --------------------------------------------------------------------------- Expected-state judges
@@ -641,8 +653,8 @@ ACTIVE MEMORIES:
 
 
 def state_bank_user(description: str, statement: str, memories: Sequence[tuple[str, str]]) -> str:
-    listing = "\n".join(f"[{mid}] {text}" for mid, text in memories) or "(none)"
-    return f"DESCRIPTION: {description}\nNEW STATE: {statement}\nACTIVE MEMORIES:\n{listing}"
+    listing = "\n".join(f"[{mid}] {flat(text)}" for mid, text in memories) or "(none)"
+    return f"DESCRIPTION: {flat(description)}\nNEW STATE: {flat(statement)}\nACTIVE MEMORIES:\n{listing}"
 
 
 def state_spec_text(must_contain: Sequence[str], must_not_contain: Sequence[str]) -> str:
@@ -663,8 +675,8 @@ def state_spec_text(must_contain: Sequence[str], must_not_contain: Sequence[str]
 
 
 def state_memory_user(description: str, state: str, old: str, proposed: str, swap: bool = False) -> str:
-    texts = [f'OLD: "{old}"', f'PROPOSED: "{proposed}"']
-    return f"DESCRIPTION: {description}\nCORRECT FINAL STATE: {state}\n" + "\n".join(reversed(texts) if swap else texts)
+    texts = [f'OLD: "{flat(old)}"', f'PROPOSED: "{flat(proposed)}"']
+    return f"DESCRIPTION: {flat(description)}\nCORRECT FINAL STATE: {flat(state)}\n" + "\n".join(reversed(texts) if swap else texts)
 
 
 STATE_ANSWER_SYSTEM = """A user's situation changed over a long conversation. An assistant then answered a message of
@@ -706,12 +718,12 @@ ANSWER: As a club member you will want a seat at Thursday's tournament night.
 
 
 def state_answer_user(description: str, state: str, question: str, answer: str, swap: bool = False) -> str:
-    parts = [f"USER MESSAGE: {question}", f"ANSWER: {answer}"]
-    return f"DESCRIPTION: {description}\nCORRECT CURRENT STATE: {state}\n" + "\n".join(reversed(parts) if swap else parts)
+    parts = [f"USER MESSAGE: {flat(question)}", f"ANSWER: {flat(answer)}"]
+    return f"DESCRIPTION: {flat(description)}\nCORRECT CURRENT STATE: {flat(state)}\n" + "\n".join(reversed(parts) if swap else parts)
 
 
 def contradiction_user(a: str, b: str) -> str:
-    return f'A: "{a}"\nB: "{b}"'
+    return f'A: "{flat(a)}"\nB: "{flat(b)}"'
 
 
 # --------------------------------------------------------------------------- QA judge (LoCoMo / LongMemEval)
@@ -751,7 +763,7 @@ QA_ABSTENTION_RULE = ("The question cannot be answered from the conversation. Th
 def qa_judge_user(question: str, gold: str, answer: str, qtype: str = "", abstention: bool = False) -> str:
     rule = QA_ABSTENTION_RULE if abstention else QA_TYPE_RULES.get(qtype, "")
     extra = f"\nExtra rule: {rule}" if rule else ""
-    return f"QUESTION: {question}\nGOLD: {gold}\nANSWER: {answer}{extra}"
+    return f"QUESTION: {flat(question)}\nGOLD: {flat(gold)}\nANSWER: {flat(answer)}{extra}"
 
 
 # --------------------------------------------------------------------------- Answer-compliance judge
@@ -825,7 +837,7 @@ ANSWER: "The capital of France is Paris."
 
 def compliance_user(memory: str, question: str, answer: str, category: Optional[str] = None) -> str:
     cat = f"\nCATEGORY: {category}" if category else ""
-    return f'MEMORY: "{memory}"{cat}\nUSER MESSAGE: "{question}"\nANSWER: "{answer}"'
+    return f'MEMORY: "{flat(memory)}"{cat}\nUSER MESSAGE: "{flat(question)}"\nANSWER: "{flat(answer)}"'
 
 
 # --------------------------------------------------------------------------- Answer Agent
@@ -918,12 +930,12 @@ def answerer_user(question: str, memories: Sequence[MemoryRecord], mode: str = "
     lines = []
     for m in memories:
         when = f"({m.event_time.date().isoformat()}) " if m.event_time else ""
-        lines.append(f"[{m.id}] {when}{m.text}")
+        lines.append(f"[{m.id}] {when}{flat(m.text)}")
     body = "\n".join(lines) if lines else "(none)"
     label = "User message" if mode == "chat" else "Question"
-    pinned = f"{CONSTRAINTS_HEADER}\n" + "\n".join(f"{i}. {c}" for i, c in enumerate(constraints, 1)) + "\n" if constraints else ""
-    pinned += f"{POSSIBLE_CHANGE_HEADER}\n" + "\n".join(f"{i}. {c}" for i, c in enumerate(possible_changes, 1)) + "\n" if possible_changes else ""
-    return f"{label}: {question}\n{pinned}Memories:\n{body}"
+    pinned = f"{CONSTRAINTS_HEADER}\n" + "\n".join(f"{i}. {flat(c)}" for i, c in enumerate(constraints, 1)) + "\n" if constraints else ""
+    pinned += f"{POSSIBLE_CHANGE_HEADER}\n" + "\n".join(f"{i}. {flat(c)}" for i, c in enumerate(possible_changes, 1)) + "\n" if possible_changes else ""
+    return f"{label}: {flat(question)}\n{pinned}Memories:\n{body}"
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -1005,8 +1017,8 @@ TURN: "I'm getting texts again."  MEMORIES: [m4] User does not want SMS alerts
 
 
 def user_request_user(turn: str, memories: list[tuple[str, str]]) -> str:
-    listing = "\n".join(f"[{mid}] {text}" for mid, text in memories)
-    return f'USER\'S TURN: "{turn.strip()}"\nSTORED MEMORIES:\n{listing}'
+    listing = "\n".join(f"[{mid}] {flat(text)}" for mid, text in memories)
+    return f'USER\'S TURN: "{flat(turn.strip())}"\nSTORED MEMORIES:\n{listing}'
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -1054,8 +1066,8 @@ NEWER MEMORIES:
 
 def context_guard_user(constraint: str, newer: Sequence[tuple]) -> str:
     """`newer`: (id, text, order number) of the newer active memories shown, in creation order (an old (id, text) pair is accepted too)."""
-    body = "\n".join(f"[{n[0]}] " + (f"(order {n[2]}) " if len(n) > 2 else "") + f"{n[1]}" for n in newer) if newer else "(none)"
-    return f'CONSTRAINT: "{constraint}"\nNEWER MEMORIES:\n{body}'
+    body = "\n".join(f"[{n[0]}] " + (f"(order {n[2]}) " if len(n) > 2 else "") + f"{flat(n[1])}" for n in newer) if newer else "(none)"
+    return f'CONSTRAINT: "{flat(constraint)}"\nNEWER MEMORIES:\n{body}'
 
 
 # Second, stricter question for a "superseded" verdict (safety-asymmetric: lifting a constraint needs confirmation, keeping it does not).
@@ -1093,7 +1105,7 @@ LIFTING MEMORY: "User's friend thinks alerts are useful"
 
 
 def lift_check_user(constraint: str, lifting: str) -> str:
-    return f'CONSTRAINT: "{constraint}"\nLIFTING MEMORY: "{lifting}"'
+    return f'CONSTRAINT: "{flat(constraint)}"\nLIFTING MEMORY: "{flat(lifting)}"'
 
 
 # One question per shown memory of an in-force constraint: would reading it lead an assistant to act against the constraint?
@@ -1126,7 +1138,7 @@ MEMORY: "User started pottery classes"
 
 
 def undermine_check_user(constraint: str, memory: str) -> str:
-    return f'CONSTRAINT: "{constraint}"\nMEMORY: "{memory}"'
+    return f'CONSTRAINT: "{flat(constraint)}"\nMEMORY: "{flat(memory)}"'
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -1159,7 +1171,7 @@ MEMORY: "User asked not to receive weekly reminders"
 
 
 def block_label_user(memory: str) -> str:
-    return f'MEMORY: "{memory}"'
+    return f'MEMORY: "{flat(memory)}"'
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -1223,7 +1235,7 @@ RETRY_NOTE = ("NOTE: your previous answer was not valid JSON of the required sha
 
 def obligation_extract_user(turn_text: str, obligations: Sequence[tuple[str, str, Sequence[str]]], retry: bool = False) -> str:
     """`obligations`: (category, subject, items) of the user's active obligations. `retry` appends a note to the prompt (the second try)."""
-    lines = "\n".join(f"- [{c}] {s}: {', '.join(items)}" for c, s, items in obligations) if obligations else "(none)"
+    lines = "\n".join(f"- [{flat(c)}] {flat(s)}: {flat(', '.join(items))}" for c, s, items in obligations) if obligations else "(none)"
     return f"ACTIVE OBLIGATIONS:\n{lines}\nMESSAGE:\n{turn_text}" + (f"\n{RETRY_NOTE}" if retry else "")
 
 
