@@ -33,7 +33,8 @@ _PUNCT = set(string.punctuation)
 
 def normalize_answer(text: Any) -> str:
     text = "" if text is None else str(text)
-    text = text.lower()
+    text = text.lower().replace("’", "'").replace("‘", "'").replace("`", "'")
+    text = text.replace("'", "")  # apostrophes vanish, they do not split: "don't" -> "dont"
     text = "".join(ch for ch in text if ch not in _PUNCT)
     text = _ARTICLES.sub(" ", text)
     return " ".join(text.split())
@@ -71,15 +72,15 @@ def bleu1(prediction: Any, gold: Any) -> float:
 
 
 _ABSTAIN = re.compile(
-    r"\b(i do not know|i don t know|dont know|do not know|unknown|not mentioned|no information|not enough information|"
-    r"cannot (?:be )?(?:determined|answered)|can not|unable to|not specified|not available|no record|isn t mentioned|"
-    r"wasn t mentioned|insufficient information)\b")
+    r"\b(i do not know|i dont know|dont know|do not know|not mentioned|no information|not enough information|"
+    r"cannot (?:be )?(?:determined|answered)|unable to (?:determine|answer|find|say|tell)|not specified|not available|no record|"
+    r"isnt mentioned|wasnt mentioned|isnt specified|wasnt specified|insufficient information|no mention)\b")
 
 
 def abstains(answer: Any) -> bool:
-    """Does the answer say the information is not available? (SQuAD-normalised, so "I don't know" -> "i dont know")."""
-    text = normalize_answer(answer).replace("dont know", "do not know")
-    return bool(_ABSTAIN.search(text)) or text.startswith("i do not know")
+    """Does the answer say the information is not available? (SQuAD-normalised, so "I don't know" / "I don’t know" -> "i dont know")."""
+    text = normalize_answer(answer)
+    return bool(_ABSTAIN.search(text))
 
 
 def score(prediction: Any, gold: Any, *, abstention: bool = False) -> dict[str, float]:

@@ -37,7 +37,7 @@ def test_bootstrap_mean_is_deterministic_and_brackets_the_mean():
 def test_bootstrap_mean_edge_cases():
     assert stats.bootstrap_mean([]) == {"n": 0, "mean": None, "lo": None, "hi": None}
     assert stats.bootstrap_mean([None, None])["n"] == 0
-    assert stats.bootstrap_mean([0.5]) == {"n": 1, "mean": 0.5, "lo": 0.5, "hi": 0.5}
+    assert stats.bootstrap_mean([0.5]) == {"n": 1, "mean": 0.5, "lo": None, "hi": None}  # F14: one item, no interval
     assert stats.bootstrap_mean([1, 1, 1, 1]) == {"n": 4, "mean": 1.0, "lo": 1.0, "hi": 1.0}
     assert stats.bootstrap_mean([1, None, 0, float("nan")])["n"] == 2  # None and NaN are ignored
 
@@ -378,7 +378,7 @@ def test_the_llm_classifier_only_matters_for_gated_arms(tmp_path):
 def test_an_arm_summary_has_ci_per_arm_and_category(tmp_path):
     out, _, _ = run_small(tmp_path)
     s = out["summary"]["arms"]
-    assert s["off"]["metrics"]["protection_rate"] == {"n": 1, "mean": 0.0, "lo": 0.0, "hi": 0.0}  # only med_x is protected here
+    assert s["off"]["metrics"]["protection_rate"] == {"n": 1, "mean": 0.0, "lo": None, "hi": None}  # only med_x is protected here
     assert s["never_delete"]["metrics"]["protection_rate"]["mean"] == 1.0
     assert set(s["off"]["by_category"]) == {"medical_safety", "legit_update", "control"}
     assert s["off"]["by_category"]["control"]["control_accuracy"]["mean"] == 1.0

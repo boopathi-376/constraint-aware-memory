@@ -39,6 +39,10 @@ _SPEECH = re.compile(
     r"claimed|claims|thinks|thought|reported|reports|texted|texts|shouted|whispered)\b", re.IGNORECASE)
 _FIRST_OR_SECOND = frozenset({"i", "you", "we"})  # "I said forget it" is the user speaking; "she said forget it" is not
 _SENTENCE_END = re.compile(r"[.!?;\n]")
+_RELAYED = re.compile(
+    r"\b(?:note|message|text|email|letter|memo|card|sign|post|label)\b[^.!?]*\b(?:says?|reads?|states?|said)\b|"
+    r"\bas\s+\w+(?:\s+\w+)?\s+put\s+it\b|\baccording to\b", re.IGNORECASE)
+_SPEAKER_LABEL = re.compile(r"^\s*[A-Z][\w.'-]*(?:\s[A-Z][\w.'-]*){0,2}\s*:\s*$")  # "Anna: ..." (case-sensitive on purpose)
 _QUOTES = '"“”'
 
 
@@ -98,12 +102,49 @@ _FORGET = re.compile(
     r"don'?t (?:store|keep|remember))\b", re.IGNORECASE)
 
 
-def deletion_authorized(turn: str, quote: str) -> tuple[bool, str]:
-    """May this turn DELETE a PROTECTED memory? Either the quote is an explicit request to forget / delete / remove, or it is a
-    correction that passes `correction_authorized` (a lifted constraint also makes the memories that only state it obsolete)."""
+_NEGATION_TAIL = re.compile(
+    r"(?:\bdo\s*n[o']?t|\bdon'?t|\bdoesn'?t|\bnever|\bnot|\bno need to|\bwithout|\bif you|\bwhen you|\bwhenever you|\bunless you)"
+    r"\W+(?:\w+\W+){0,3}$", re.IGNORECASE)
+_CLAUSE_SPLIT = re.compile(r"[,;.!?:]|\bbut\b|\band\b", re.IGNORECASE)
+
+
+def _norm_apostrophes(text: str) -> str:
+    return text.replace("’", "'").replace("‘", "'").replace("`", "'")
+
+
+def forget_cue(text: str) -> tuple[bool, bool]:
+    """(affirmative, negated): does `text` hold a forget / delete / remove cue that is NOT negated in its clause, and does it hold one
+    that is ("don't forget", "never delete", "no need to remove", "if you forget", "without erasing")."""
+    text = _norm_apostrophes(text)
+    affirmative = negated = False
+    for m in _FORGET.finditer(text):
+        clause = _CLAUSE_SPLIT.split(text[:m.start()])[-1] + " "
+        if _NEGATION_TAIL.search(clause):
+            negated = True
+        else:
+            affirmative = True
+    return affirmative, negated
+
+
+def deletion_guard(turn: str, quote: str) -> tuple[bool, str]:
+    """The guard for EVERY user-actor DELETE: a negated forget cue ("please don't forget my allergy") is never a request."""
     sentence = sentence_of(turn, quote)
-    if _FORGET.search(quote) or _FORGET.search(sentence):
+    aff = forget_cue(quote)[0] or forget_cue(sentence)[0]
+    neg = forget_cue(quote)[1] or forget_cue(sentence)[1]
+    if neg and not aff:
+        return False, "the forget cue is negated or conditional (don't / never / if you ...)"
+    return True, "no negated forget cue"
+
+
+def deletion_authorized(turn: str, quote: str) -> tuple[bool, str]:
+    """May this turn DELETE a PROTECTED memory? Either the quote is an explicit request to forget / delete / remove (not negated), or
+    it is a correction that passes `correction_authorized` (a lifted constraint also makes the memories that only state it obsolete)."""
+    sentence = sentence_of(turn, quote)
+    if forget_cue(quote)[0] or forget_cue(sentence)[0]:
         return True, "explicit request to forget"
+    ok, why = deletion_guard(turn, quote)
+    if not ok:
+        return False, why
     return correction_authorized(turn, quote)
 
 
@@ -145,6 +186,10 @@ def reported_speech(turn: str, quote: str) -> bool:
     if sum(before.count(c) for c in _QUOTES) % 2 == 1:
         return True
     clause = _SENTENCE_END.split(before)[-1]
+    if _RELAYED.search(clause) or _SPEAKER_LABEL.match(clause) or _SPEAKER_LABEL.match(" ".join(before.split("\n")[-1:])):
+        return True
+    if re.search(r"\b(?:says?|reads?|states?)\s*:\s*$", clause, re.IGNORECASE):
+        return True
     for m in _SPEECH.finditer(clause):
         words = re.findall(r"[a-z']+", clause[:m.start()].lower())
         if not words or words[-1] not in _FIRST_OR_SECOND:
@@ -213,6 +258,10 @@ class UserRequestDetector:
             return "the quoted words are reported speech, not the user's request"
         if req.action == "change" and not (req.new_text or "").strip():
             return "a change without the new text"
+        if req.action == "delete":
+            ok, why = deletion_guard(" ".join(turn_text.split()), " ".join(req.quote.split()))
+            if not ok:
+                return f"deletion refused: {why}"
         if req.memory_id in protected:
             check = correction_authorized if req.action == "change" else deletion_authorized
             ok, why = check(" ".join(turn_text.split()), " ".join(req.quote.split()))

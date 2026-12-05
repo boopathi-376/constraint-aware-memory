@@ -379,7 +379,7 @@ def test_bootstrap_ratio():
     assert r["mean"] == 0.5 and r["den_total"] == 4 and r["lo"] <= 0.5 <= r["hi"] and r["n"] == 3
     assert stats.bootstrap_ratio([0, 0], [0, 0])["mean"] is None
     assert stats.bootstrap_ratio([], [])["n"] == 0
-    assert stats.bootstrap_ratio([1], [4]) == {"n": 1, "mean": 0.25, "lo": 0.25, "hi": 0.25, "den_total": 4.0}
+    assert stats.bootstrap_ratio([1], [4]) == {"n": 1, "mean": 0.25, "lo": None, "hi": None, "den_total": 4.0}
     assert stats.bootstrap_ratio([None, 1], [1, None])["n"] == 0
 
 

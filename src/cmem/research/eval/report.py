@@ -606,13 +606,18 @@ def _f(v: Optional[float], binary: bool) -> str:
 def fmt_ci(b: dict[str, Any], binary: bool = False) -> str:
     if not b or b["n"] == 0:
         return "-"
+    if b.get("lo") is None:  # one item or one cluster: no interval (F14)
+        return f"{_f(b['mean'], binary)} [n/a]"
     return f"{_f(b['mean'], binary)} [{_f(b['lo'], binary)}, {_f(b['hi'], binary)}]"
 
 
 def fmt_diff(p: dict[str, Any], binary: bool) -> str:
     if not p or p["n"] == 0:
         return "-"
-    s = f"{p['diff']:+.2f} [{p['lo']:+.2f}, {p['hi']:+.2f}]" + (" *" if p.get("excludes_zero") else "")
+    if p.get("lo") is None:
+        s = f"{p['diff']:+.2f} [n/a]"
+    else:
+        s = f"{p['diff']:+.2f} [{p['lo']:+.2f}, {p['hi']:+.2f}]" + (" *" if p.get("excludes_zero") else "")
     if binary and p.get("mcnemar"):
         mc = p["mcnemar"]
         s += f" ({mc['only_a']}/{mc['only_b']}, p={mc['p']:.3f}" + (f", Holm p={mc['p_holm']:.3f}" if "p_holm" in mc else "") + ")"

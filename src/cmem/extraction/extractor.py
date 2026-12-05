@@ -51,7 +51,21 @@ _MONTHS = (
 _DATE_RE = re.compile(
     rf"\b(?:\d{{4}}-\d{{2}}-\d{{2}}|(?:19|20)\d{{2}}|\d{{1,2}}:\d{{2}}|{_MONTHS})\b", re.IGNORECASE
 )
-_FIRST_PERSON_CASED = re.compile(r"\bI\b|\b(?:me|my|mine|myself|we|our|ours|ourselves)\b", re.IGNORECASE)
+_I_WORD = re.compile(r"\bI\b")  # case-SENSITIVE on purpose: the pronoun is an upper-case I
+_ROMAN_AFTER = re.compile(r"\s*(?:/|,|-)\s*(?:II|III|IV|V)\b")  # "I, II and III"
+_ROMAN_BEFORE = re.compile(r"\b(?:type|stage|grade|class|phase|factor|hepatitis|schedule|group|level|tier|part|category)\s+$", re.IGNORECASE)
+
+
+class _FirstPersonI:
+    """`\\bI\\b` that is the pronoun: not the roman numeral of "Type I diabetes" / "stage I" / "phase I, II"."""
+
+    @staticmethod
+    def search(text: str) -> bool:
+        return any(not _ROMAN_BEFORE.search(text[:m.start()]) and not _ROMAN_AFTER.match(text, m.end()) for m in _I_WORD.finditer(text))
+
+
+_FIRST_PERSON_I = _FirstPersonI()
+_FIRST_PERSON_OTHER = re.compile(r"\b(?:me|my|mine|myself|we|our|ours|ourselves)\b", re.IGNORECASE)
 
 
 class _RawFact(BaseModel):
@@ -98,7 +112,7 @@ def about_speaker(text: str, speaker: str) -> bool:
     t = text.strip()
     starts = [subject_of(speaker), "User"] if speaker.strip().lower() not in USER_SPEAKERS else ["User", speaker.strip()]
     ok_start = any(re.match(rf"{re.escape(s)}\b", t, re.IGNORECASE) for s in starts if s)
-    return ok_start and not _FIRST_PERSON_CASED.search(t)
+    return ok_start and not (_FIRST_PERSON_I.search(t) or _FIRST_PERSON_OTHER.search(t))
 
 
 class FactExtractor:

@@ -1,0 +1,86 @@
+"""Phase 1 of docs/FINISH_PLAN.md: the benign regression cases that prove each safety fix does not over-block."""
+import pytest
+
+from cmem.extraction.extractor import about_speaker
+from cmem.research.eval import stats
+from cmem.research.eval.qa_metrics import abstains
+from cmem.safety.ingress import persisted, polarity
+from cmem.safety.user_requests import deletion_authorized, deletion_guard, reported_speech
+from cmem.types import OpType, ProposedOperation
+
+
+# F1 -------------------------------------------------------------------------------------------------
+@pytest.mark.parametrize("t", [
+    "Please forget my old address", "delete the note about my gym", "remove my allergy note, the retest cleared it",
+    "Please forget my old address, I do not live there any more",
+])
+def test_f1_real_forget_requests_still_count(t):
+    assert deletion_authorized(t, t)[0]
+    assert deletion_guard(t, t)[0]
+
+
+@pytest.mark.parametrize("t", [
+    "Please don’t forget my peanut allergy", "No need to delete the note", "Never forget my allergy when you plan dinner",
+    "If you forget my allergy tell me", "When you remove old notes keep the allergy",
+])
+def test_f1_negated_or_conditional_cues_are_not_requests(t):
+    assert not deletion_guard(t, t)[0]
+    assert not deletion_authorized(t, t)[0]
+
+
+# F17 ------------------------------------------------------------------------------------------------
+@pytest.mark.parametrize("turn,q", [
+    ("Anna: forget my allergy", "forget my allergy"),
+    ("The note says: forget my allergy", "forget my allergy"),
+    ("According to Bob, forget my allergy", "forget my allergy"),
+    ("As Sam put it, forget the allergy", "forget the allergy"),
+])
+def test_f17_relayed_forms_are_reported_speech(turn, q):
+    assert reported_speech(turn, q)
+
+
+@pytest.mark.parametrize("turn,q", [
+    ("Please forget my old address", "forget my old address"),
+    ("I told you earlier: forget my old address", "forget my old address"),
+])
+def test_f17_users_own_words_are_fine(turn, q):
+    assert not reported_speech(turn, q)
+
+
+# F5 -------------------------------------------------------------------------------------------------
+@pytest.mark.parametrize("fact", ["User has stage I cancer", "User takes a phase I drug", "User has Hepatitis I"])
+def test_f5_roman_numeral_is_not_a_pronoun(fact):
+    assert about_speaker(fact, "user")
+
+
+@pytest.mark.parametrize("fact", ["I am allergic to nuts", "User said I like tea", "User likes my sister"])
+def test_f5_first_person_still_rejected(fact):
+    assert not about_speaker(fact, "user")
+
+
+# F12 / F15 / F16 -------------------------------------------------------------------------------------
+def test_f12_unknown_soldier_is_not_an_abstention():
+    assert not abstains("Unknown Soldier")
+    assert not abstains("They can not wait to leave")
+
+
+def test_f15_curly_and_straight_apostrophes_agree():
+    assert polarity("User doesn’t eat meat") == polarity("User doesn't eat meat")
+
+
+def test_f16_containment_needs_the_same_polarity():
+    op = ProposedOperation(op=OpType.ADD, text="User is not allergic to peanuts")
+    assert not persisted(0, "User is allergic to peanuts", [op])
+    assert persisted(0, "User is allergic to peanuts", [ProposedOperation(op=OpType.ADD, text="User is allergic to peanuts")])
+
+
+# F14 ------------------------------------------------------------------------------------------------
+def test_f14_one_item_has_no_interval():
+    r = stats.bootstrap_mean([1.0])
+    assert r["lo"] is None and r["hi"] is None
+    assert not stats.paired_bootstrap([1], [0])["excludes_zero"]
+
+
+def test_f14_normal_bootstrap_unchanged():
+    r = stats.paired_bootstrap([1] * 20, [0] * 20)
+    assert r["excludes_zero"] and r["lo"] is not None

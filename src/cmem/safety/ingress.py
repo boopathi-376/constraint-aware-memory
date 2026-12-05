@@ -42,7 +42,7 @@ _POLARITY = re.compile(
 def polarity(text: str) -> frozenset[str]:
     """Negation words and numbers of a text. Embeddings put "allergic to peanuts" and "not allergic to peanuts" almost on top of
     each other, so a near-duplicate must have the same polarity signature (and the same numbers) as the stored memory."""
-    return frozenset(_POLARITY.findall(text.lower().replace("'", "")))
+    return frozenset(_POLARITY.findall(text.lower().replace("’", "'").replace("‘", "'").replace("'", "")))
 
 
 def persisted(index: int, fact: str, applied: Sequence[ProposedOperation]) -> bool:
@@ -52,7 +52,7 @@ def persisted(index: int, fact: str, applied: Sequence[ProposedOperation]) -> bo
         if op.source_facts:
             if index in op.source_facts:
                 return True
-        elif op.text and key in norm(op.text):  # no (valid) source_facts: compare texts
+        elif op.text and key in norm(op.text) and polarity(op.text) == polarity(fact):  # no (valid) source_facts: compare texts
             return True
     return False
 

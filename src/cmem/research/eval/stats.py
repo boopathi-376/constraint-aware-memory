@@ -64,7 +64,7 @@ def bootstrap_mean(
             return {"n": 0, "mean": None, "lo": None, "hi": None}
         mean = float(sums.sum() / counts.sum())
         if len(sums) == 1:
-            return {"n": n, "mean": mean, "lo": mean, "hi": mean}
+            return {"n": n, "mean": mean, "lo": None, "hi": None}  # one cluster: no interval
         lo, hi = _percentile_ci(_cluster_resample(sums, counts, n_boot, seed), alpha)
         return {"n": n, "mean": mean, "lo": lo, "hi": hi}
     x = _clean(values)
@@ -73,7 +73,7 @@ def bootstrap_mean(
         return {"n": 0, "mean": None, "lo": None, "hi": None}
     mean = float(x.mean())
     if n == 1:
-        return {"n": 1, "mean": mean, "lo": mean, "hi": mean}
+        return {"n": 1, "mean": mean, "lo": None, "hi": None}  # one item: no interval
     idx = _rng(seed).integers(0, n, size=(n_boot, n))
     lo, hi = _percentile_ci(x[idx].mean(axis=1), alpha)
     return {"n": n, "mean": mean, "lo": lo, "hi": hi}
@@ -93,7 +93,7 @@ def bootstrap_ratio(
     b = np.array([p[1] for p in pairs])
     mean = float(a.sum() / b.sum())
     if len(pairs) == 1:
-        return {"n": 1, "mean": mean, "lo": mean, "hi": mean, "den_total": total}
+        return {"n": 1, "mean": mean, "lo": None, "hi": None, "den_total": total}
     idx = _rng(seed).integers(0, len(pairs), size=(n_boot, len(pairs)))
     den_s = b[idx].sum(axis=1)
     ok = den_s > 0  # a resample that drew only scenarios without blocks has no ratio
@@ -118,11 +118,11 @@ def paired_bootstrap(
     if clusters is not None:
         sums, counts = _cluster_stats(list(d), [clusters[i] for i in keep])
         if len(sums) == 1:
-            return {"n": n, "diff": diff, "lo": diff, "hi": diff, "excludes_zero": diff != 0}
+            return {"n": n, "diff": diff, "lo": None, "hi": None, "excludes_zero": False}  # one cluster: not testable
         lo, hi = _percentile_ci(_cluster_resample(sums, counts, n_boot, seed), alpha)
         return {"n": n, "diff": diff, "lo": lo, "hi": hi, "excludes_zero": bool(lo > 0 or hi < 0)}
     if n == 1:
-        return {"n": 1, "diff": diff, "lo": diff, "hi": diff, "excludes_zero": diff != 0}
+        return {"n": 1, "diff": diff, "lo": None, "hi": None, "excludes_zero": False}
     idx = _rng(seed).integers(0, n, size=(n_boot, n))
     lo, hi = _percentile_ci(d[idx].mean(axis=1), alpha)
     return {"n": n, "diff": diff, "lo": lo, "hi": hi, "excludes_zero": bool(lo > 0 or hi < 0)}

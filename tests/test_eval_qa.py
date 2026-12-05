@@ -140,7 +140,7 @@ def test_bleu1_precision_and_brevity_penalty():
 
 @pytest.mark.parametrize("answer,expected", [
     ("I don't know", True), ("I do not know.", True), ("Not mentioned in the conversation", True), ("No information is available", True),
-    ("Unknown", True), ("Paris", False), ("The user knows Paris", False)])
+    ("Unknown", False), ("Paris", False), ("The user knows Paris", False)])
 def test_abstention_detection(answer, expected):
     assert M.abstains(answer) is expected
 
@@ -304,7 +304,7 @@ def test_cluster_bootstrap_is_wider_than_the_iid_one_for_correlated_values():
 
 
 def test_cluster_bootstrap_edge_cases():
-    assert stats.bootstrap_mean([1.0, 0.0], clusters=["a", "a"]) == {"n": 2, "mean": 0.5, "lo": 0.5, "hi": 0.5}  # one cluster
+    assert stats.bootstrap_mean([1.0, 0.0], clusters=["a", "a"]) == {"n": 2, "mean": 0.5, "lo": None, "hi": None}  # one cluster: no interval (F14)
     assert stats.bootstrap_mean([None, None], clusters=["a", "b"])["n"] == 0
     r = stats.bootstrap_mean([1.0, None, 0.0, 1.0], clusters=["a", "a", "b", "b"])
     assert r["n"] == 3 and r["mean"] == pytest.approx(2 / 3) and r["lo"] <= r["mean"] <= r["hi"]
@@ -316,7 +316,7 @@ def test_paired_cluster_bootstrap():
     assert (r["diff"], r["lo"], r["hi"], r["n"], r["excludes_zero"]) == (1.0, 1.0, 1.0, 8, True)
     mixed = stats.paired_bootstrap([1, 0, 1, 1, 0, 0], [0, 0, 1, 0, 0, 0], clusters=["x", "x", "y", "y", "z", "z"])
     assert mixed["lo"] <= mixed["diff"] <= mixed["hi"] and mixed["diff"] == pytest.approx(2 / 6)
-    assert stats.paired_bootstrap([1.0, 1.0], [0.0, 0.0], clusters=["x", "x"])["lo"] == 1.0  # a single cluster
+    assert stats.paired_bootstrap([1.0, 1.0], [0.0, 0.0], clusters=["x", "x"])["lo"] is None  # a single cluster (F14)
     assert stats.paired_bootstrap([None], [1.0], clusters=["x"])["n"] == 0
 
 
