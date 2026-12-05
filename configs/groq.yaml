@@ -6,7 +6,7 @@
 
 llm:
   provider: openai_compat
-  model: llama-3.3-70b-versatile
+  model: openai/gpt-oss-20b      # llama-3.3-70b-versatile is not on this key; list yours with the models endpoint
   base_url: https://api.groq.com/openai/v1
   api_key_env: GROQ_API_KEY       # NAME of the env var; the key itself is never stored
   temperature: 0.0
@@ -16,6 +16,7 @@ llm:
   max_retries: 6                  # 429 / 5xx are retried with backoff; the server's Retry-After is honoured (up to 120 s)
   retry_backoff_s: 5.0
   requests_per_minute: 25
+  tokens_per_minute: 7000         # Groq's free tier caps TOKENS per minute too (8000 on gpt-oss models): calls wait until the last minute's tokens fit
   cache_enabled: true             # every answered call is cached, so a rerun costs nothing for the calls already made
 
 embeddings:

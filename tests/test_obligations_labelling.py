@@ -474,6 +474,32 @@ def test_groq_config_stores_no_key_and_has_the_requested_settings():
     path = Path(__file__).resolve().parents[1] / "configs" / "groq.yaml"
     assert "gsk_" not in path.read_text(encoding="utf-8")
     s = load_settings(path, environ={})
-    assert (s.llm.model, s.llm.base_url, s.llm.api_key_env, s.llm.requests_per_minute, s.llm.max_retries, s.llm.temperature) == (
-        "llama-3.3-70b-versatile", "https://api.groq.com/openai/v1", "GROQ_API_KEY", 25, 6, 0.0)
+    assert (s.llm.base_url, s.llm.api_key_env, s.llm.requests_per_minute, s.llm.max_retries, s.llm.temperature) == (
+        "https://api.groq.com/openai/v1", "GROQ_API_KEY", 25, 6, 0.0)
+    assert s.llm.model and s.llm.tokens_per_minute and s.llm.tokens_per_minute < 8000
     assert s.embeddings.provider == "hashing" and s.obligations.second_check == "llm" and s.judge.model is None
+
+
+def test_tokens_per_minute_spaces_calls_by_their_tokens():
+    from cmem.llm.base import LLMClient
+
+    now = [0.0]
+    slept: list[float] = []
+
+    def sleep(s):
+        slept.append(s)
+        now[0] += s
+
+    class Echo(LLMClient):
+        def _complete(self, messages, json_mode):
+            self.note_usage(5500, 1000)  # the server reports 6500 tokens per call
+            return "ok"
+
+    c = Echo("m", max_tokens=700, tokens_per_minute=7000, cache=None, sleep=sleep, clock=lambda: now[0])
+    msgs = lambda n: [{"role": "user", "content": f"hello {n} " * 40}]  # noqa: E731 - distinct prompts
+    c.complete(msgs(1))
+    assert slept == []  # the first call fits
+    c.complete(msgs(2))  # 6500 used + the next estimate > 7000: waits for the first call to leave the window
+    assert slept and sum(slept) >= 59.0 and now[0] < 125
+    c.complete(msgs(3))
+    assert c.stats["calls"] == 3

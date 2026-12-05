@@ -30,6 +30,7 @@ class LLMConfig(_Section):
     max_retries: int = 3
     retry_backoff_s: float = 1.0
     requests_per_minute: Optional[float] = Field(None, gt=0)
+    tokens_per_minute: Optional[float] = Field(None, gt=0)  # a provider limit on tokens (prompt + completion) per minute, e.g. Groq free tier 8000
     cache_enabled: bool = True
     cache_path: str = "data/llm_cache.sqlite"
 
@@ -230,6 +231,8 @@ def _resolve_role(settings: Settings, role: _RoleConfig, base: Optional[LLMConfi
         out["requests_per_minute"] = role.requests_per_minute
     elif base_url != base.base_url:
         out["requests_per_minute"] = None
+    if base_url != base.base_url:
+        out["tokens_per_minute"] = None  # the token budget belongs to the pipeline's endpoint too
     return out
 
 

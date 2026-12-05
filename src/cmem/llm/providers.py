@@ -207,6 +207,7 @@ def build_llm(cfg: LLMConfig, environ: Optional[Mapping[str, str]] = None) -> LL
         max_retries=cfg.max_retries,
         retry_backoff_s=cfg.retry_backoff_s,
         requests_per_minute=cfg.requests_per_minute,
+        tokens_per_minute=cfg.tokens_per_minute,
         cache=cache,
     )
     if cfg.provider == "ollama":

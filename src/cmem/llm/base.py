@@ -165,6 +165,7 @@ class LLMClient(ABC):
         cache: Optional[ResponseCache] = None,
         sleep: Callable[[float], None] = time.sleep,
         requests_per_minute: Optional[float] = None,
+        tokens_per_minute: Optional[float] = None,
         clock: Callable[[], float] = time.monotonic,
         num_ctx: Optional[int] = None,
     ) -> None:
@@ -182,6 +183,10 @@ class LLMClient(ABC):
         self._clock = clock
         self.requests_per_minute = requests_per_minute
         self._min_interval = 60.0 / requests_per_minute if requests_per_minute else 0.0
+        if tokens_per_minute is not None and tokens_per_minute <= 0:
+            raise ValueError("tokens_per_minute must be positive (or None for no limit)")
+        self.tokens_per_minute = tokens_per_minute
+        self._token_window: list[list[float]] = []  # [time, tokens] of the real calls of the last minute (tokens: an estimate until the call reports its usage)
         self._rate_lock = threading.Lock()
         self._next_slot = 0.0
         self._stats_lock = threading.Lock()
@@ -206,6 +211,31 @@ class LLMClient(ABC):
     def note_usage(self, prompt_tokens: Optional[int], completion_tokens: Optional[int]) -> None:
         """Called by a provider with the token counts its server reported for the call in progress (None = not reported)."""
         self._local.usage = (int(prompt_tokens or 0), int(completion_tokens or 0))
+
+    COMPLETION_ALLOWANCE = 700  # tokens assumed for the completion of a call before its real usage is known (a reasoning model spends many)
+
+    def _reserve_tokens(self, messages: "Messages") -> Optional[list[float]]:
+        """Wait until the last minute's tokens plus this call's estimate fit `tokens_per_minute`, then book the call. Returns the booking so that the real
+        usage can replace the estimate (see `_settle_tokens`). A call larger than the whole budget still goes out alone."""
+        if not self.tokens_per_minute:
+            return None
+        need = estimate_prompt_tokens(messages) + min(self.max_tokens, self.COMPLETION_ALLOWANCE)
+        while True:
+            with self._rate_lock:
+                now = self._clock()
+                self._token_window = [e for e in self._token_window if now - e[0] < 60.0]
+                used = sum(e[1] for e in self._token_window)
+                if used + need <= self.tokens_per_minute or not self._token_window:
+                    booking = [now, float(need)]
+                    self._token_window.append(booking)
+                    return booking
+                wait = max(60.0 - (now - self._token_window[0][0]), 0.5)
+            self._sleep(wait)
+
+    @staticmethod
+    def _settle_tokens(booking: Optional[list[float]], usage: tuple[int, int]) -> None:
+        if booking is not None and usage[0] + usage[1] > 0:
+            booking[1] = float(usage[0] + usage[1])
 
     def _throttle(self) -> None:
         """Space real provider calls at least 60 / requests_per_minute seconds apart (cache hits never wait).
@@ -264,6 +294,7 @@ class LLMClient(ABC):
         for attempt in range(self.max_retries + 1):
             try:
                 self._throttle()  # every real attempt, retries included, counts against the rate limit
+                booking = self._reserve_tokens(messages)
                 self._bump("calls")
                 self._local.overflow = False
                 self._local.schema = schema
@@ -273,6 +304,7 @@ class LLMClient(ABC):
                 self._bump("wall_ms", int(round((time.monotonic() - started) * 1000)))
                 self._bump("prompt_tokens", self._local.usage[0])
                 self._bump("completion_tokens", self._local.usage[1])
+                self._settle_tokens(booking, self._local.usage)
             except LLMError:
                 self._bump("failures")
                 raise
