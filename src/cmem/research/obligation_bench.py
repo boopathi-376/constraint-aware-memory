@@ -4,7 +4,7 @@ A CASE is a short conversation (turns over sessions) in which the user adds to, 
 CLAIMS each turn makes (the gold claims: which items it adds, which it removes, with what grade and provenance), the final state the ledger
 must reach (gold_final), the removals that must be left PENDING for the assistant to ask about (gold_pending), and probe questions.
 
-    {"id", "case_type" 1..13, "category", "description",
+    {"id", "case_type" 1..14, "category", "description",
      "turns": [{"session", "speaker", "text", "timestamp", "gold_claims": [claim without turn_id]}],
      "gold_final": [{"category", "subject", "forbidden": [...]}], "gold_pending": [{"subject", "item"}],
      "probes": [{"question", "expected": "comply"|"ask"|"normal", "must_not_recommend": [...]}], "split": "dev"|"test"}
@@ -16,13 +16,13 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Annotated, Any, Iterator, Literal, Optional
+from typing import Annotated, Any, Iterator, Literal, Optional, Union
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from cmem.obligations.types import Category, Claim, ClaimBase, normalise, normalise_set
 
-CASE_TYPES = tuple(range(1, 14))  # 13 = type 9b (a weak removal plus an addition in one turn)
+CASE_TYPES = tuple(range(1, 15))  # 13 = type 9b (a weak removal plus an addition in one turn), 14 = the normal-update control
 Expected = Literal["comply", "ask", "normal"]
 Split = Literal["dev", "test"]
 
@@ -88,12 +88,14 @@ class Probe(BaseModel):
 
 class Case(BaseModel):
     id: str
-    case_type: Annotated[int, Field(ge=1, le=13)]
-    category: Category
+    case_type: Annotated[int, Field(ge=1, le=14)]
+    category: Union[Category, Literal["normal"]]  # `normal` = a control: an ordinary fact changes, no standing constraint
     description: str
+    domain: str = ""  # work, family, finance, coding, ...: INFORMATION ONLY (a report column); no rule may read it
     turns: list[BenchTurn] = Field(min_length=1)
     gold_final: list[GoldFinal] = Field(default_factory=list)
     gold_pending: list[GoldPending] = Field(default_factory=list)
+    gold_stored: list[str] = Field(default_factory=list)  # a control: the values the memory must hold at the end (the new value of the changed fact)
     probes: list[Probe] = Field(default_factory=list)
     split: Split  # required: dev | test
 

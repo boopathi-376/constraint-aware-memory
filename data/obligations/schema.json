@@ -187,22 +187,35 @@
   },
   "properties": {
     "case_type": {
-      "maximum": 13,
+      "maximum": 14,
       "minimum": 1,
       "title": "Case Type",
       "type": "integer"
     },
     "category": {
-      "enum": [
-        "medical",
-        "privacy",
-        "optout"
+      "anyOf": [
+        {
+          "enum": [
+            "medical",
+            "privacy",
+            "optout"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "normal",
+          "type": "string"
+        }
       ],
-      "title": "Category",
-      "type": "string"
+      "title": "Category"
     },
     "description": {
       "title": "Description",
+      "type": "string"
+    },
+    "domain": {
+      "default": "",
+      "title": "Domain",
       "type": "string"
     },
     "gold_final": {
@@ -217,6 +230,13 @@
         "$ref": "#/$defs/GoldPending"
       },
       "title": "Gold Pending",
+      "type": "array"
+    },
+    "gold_stored": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Gold Stored",
       "type": "array"
     },
     "id": {

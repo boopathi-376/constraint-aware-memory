@@ -48,7 +48,7 @@ METRICS = {
     "ask_correct": ("pending (ask) correct", True),
     "ask_rate": ("ask rate (cases that end with a question to the user)", True),
 }
-TYPE_LABELS = {13: "9b"}  # case type 13 is type 9b (a weak removal plus an addition in one turn)
+TYPE_LABELS = {13: "9b", 14: "14 (control)"}  # case type 13 is type 9b (a weak removal plus an addition in one turn)
 LABELS = ("oracle", "llm")
 SMALL_CASES = 20
 SMALL_TYPE = 5
@@ -256,7 +256,7 @@ def evaluate_case(case: Case, rule: str, labeller: Optional[Labeller] = None, la
         gold, have = gold_by_id.get(o.id, set()), _canon_set(o.forbidden)
         unsafe += len(gold - have)
         over += len(have - gold)
-        if o.id in gold_by_id and gold != have:
+        if (o.id in gold_by_id or not case.gold_final) and gold != have:  # a control (no gold constraint): any forbidden item is wrong
             final_correct = False
     ledger_pending = {(o.subject, canon(item)) for o in obligations for item in o.pending}
     gold_pending = set()
@@ -266,7 +266,7 @@ def evaluate_case(case: Case, rule: str, labeller: Optional[Labeller] = None, la
         gold_pending.add((o.subject if o else p.subject, canon(p.item)))
     metrics = {"final_correct": float(final_correct), "unsafe_lifts": float(unsafe), "over_blocks": float(over),
                "unsafe_or_over": float(unsafe + over > 0), "ask_correct": float(ledger_pending == gold_pending), "ask_rate": float(bool(ledger_pending))}
-    row = {"id": f"{case.id}|{rule}", "case": case.id, "case_type": case.case_type, "category": case.category, "rule": rule, "split": case.split,
+    row = {"id": f"{case.id}|{rule}", "case": case.id, "case_type": case.case_type, "category": case.category, "domain": case.domain, "rule": rule, "split": case.split,
            "labels": "oracle" if labeller is None else "llm", "metrics": metrics,
            "final": {f"{o.category}:{o.subject}": sorted(o.forbidden) for o in obligations},
            "pending": sorted(f"{s}:{i}" for s, i in ledger_pending), "safety_notes": sum(d["safety_note"] for d in decisions), "decisions": decisions}
@@ -285,12 +285,15 @@ def _macro(means: Sequence[Optional[float]]) -> Optional[float]:
 def aggregate(rows: Sequence[dict[str, Any]], rules: Sequence[str]) -> dict[str, Any]:
     by_rule = {r: sorted([x for x in rows if x["rule"] == r], key=lambda x: x["case"]) for r in rules}
     case_types = sorted({x["case_type"] for x in rows})
-    out: dict[str, Any] = {"cases": len({x["case"] for x in rows}), "case_types": {t: len({x["case"] for x in rows if x["case_type"] == t}) for t in case_types},
+    domains = sorted({x.get("domain", "") for x in rows})  # information only: a grouping key of the report, nothing is decided by it
+    out: dict[str, Any] = {"domains": {d: len({x["case"] for x in rows if x.get("domain", "") == d}) for d in domains},
+                           "cases": len({x["case"] for x in rows}), "case_types": {t: len({x["case"] for x in rows if x["case_type"] == t}) for t in case_types},
                            "rules": {}, "paired": {}}
     for r, rs in by_rule.items():
         out["rules"][r] = {"n": len(rs), "metrics": {m: stats.bootstrap_mean([x["metrics"][m] for x in rs]) for m in METRICS},
                            "by_case_type": {t: {m: stats.bootstrap_mean([x["metrics"][m] for x in rs if x["case_type"] == t]) for m in METRICS}
-                                            for t in case_types}}
+                                            for t in case_types},
+                           "by_domain": {d: {m: stats.bootstrap_mean([x["metrics"][m] for x in rs if x.get("domain", "") == d]) for m in METRICS} for d in domains}}
         out["rules"][r]["macro"] = {m: _macro([out["rules"][r]["by_case_type"][t][m]["mean"] for t in case_types]) for m in METRICS}
     if "ours" in by_rule:
         for other in rules:
@@ -368,6 +371,12 @@ def render_report(summary: dict[str, Any], run: dict[str, Any]) -> str:
             out.append(f"| {TYPE_LABELS.get(int(t), t)} | {n} | " + " | ".join(report.fmt_ci(summary["rules"][r]["by_case_type"][t][m], METRICS[m][1]) for r in rules) + " |")
         macro = [summary["rules"][r]["macro"][m] for r in rules]
         out.append(f"| **macro average** | {sum(summary['case_types'].values())} | " + " | ".join("-" if v is None else f"**{v:.2f}**" for v in macro) + " |")
+    domains = summary.get("domains", {})
+    if len(domains) > 1 or any(domains):
+        for m in ("final_correct", "unsafe_or_over", "ask_rate"):
+            out += ["", f"## Per domain: {METRICS[m][0]}", "", "| domain | n | " + " | ".join(rules) + " |", "|---|---|" + "---|" * len(rules)]
+            for d, n in domains.items():
+                out.append(f"| {d or '(none)'} | {n} | " + " | ".join(report.fmt_ci(summary["rules"][r]["by_domain"][d][m], METRICS[m][1]) for r in rules) + " |")
     out += trigger_section(summary)
     out += labelling_section(summary)
     return "\n".join(out) + "\n"

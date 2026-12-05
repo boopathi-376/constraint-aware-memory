@@ -35,18 +35,18 @@ def test_every_case_passes_load_cases(tmp_path, pool):
     cases = generate(8, 1, pool)
     write_cases(cases, path)
     loaded = load_cases(path)
-    assert len(loaded) == len(cases) == 104
+    assert len(loaded) == len(cases) == 130
     for c in loaded:
         assert c.split == pool and re.fullmatch(rf"syn-(\d\d|09b)-{pool}-\d{{3}}", c.id)
         assert 6 <= len(c.turns) <= 12
         assert 2 <= len({t.session for t in c.turns}) <= 4
         stamps = [t.timestamp for t in c.turns]
         assert stamps == sorted(stamps)
-        assert 2 <= sum(1 for t in c.turns if not t.gold_claims) <= 5
+        assert 2 <= sum(1 for t in c.turns if not t.gold_claims) <= (7 if c.case_type == 14 else 5)  # a control has two ordinary fact turns too
 
 
 def test_all_twelve_types_and_categories_are_covered(test_cases):
-    assert {c.case_type for c in test_cases} == set(range(1, 14))
+    assert {c.case_type for c in test_cases} == set(range(1, 15))
     assert {c.category for c in test_cases if c.case_type in (7, 8)} == {"medical"}
     assert "medical" not in {c.category for c in test_cases if c.case_type == 6}
     assert {c.category for c in test_cases if c.case_type == 1} == {"medical", "privacy", "optout"}
@@ -74,7 +74,7 @@ def test_pool_sizes_of_the_slots():
     assert sum(len(g["items"]) for g in groups["privacy"]) >= 12
     assert sum(len(g["items"]) for g in groups["optout"]) >= 12
     assert len(tpl["distractors"]) >= 15
-    assert set(tpl["types"]) == set(range(1, 14))
+    assert set(tpl["types"]) == set(range(1, 15))
 
 
 def test_generator_does_not_import_the_operator():
@@ -153,7 +153,7 @@ def test_spotcheck_csv(tmp_path, test_cases):
         rows = list(reader)
         assert reader.fieldnames == SPOTCHECK_COLUMNS
     assert len(rows) == 30
-    assert {r["case_type"] for r in rows} == {str(i) for i in range(1, 14)}
+    assert {r["case_type"] for r in rows} == {str(i) for i in range(1, 15)}
     counts = {t: sum(r["case_type"] == t for r in rows) for t in {r["case_type"] for r in rows}}
     assert max(counts.values()) - min(counts.values()) <= 1
     assert all(r["label_ok (yes/no)"] == "" and " | " in r["conversation"] for r in rows)
@@ -168,4 +168,51 @@ def test_cli_gen_obligations(tmp_path):
     res = CliRunner().invoke(cli.app, ["gen-obligations", "--n-per-type", "2", "--seed", "0", "--pool", "dev", "--out", str(out),
                                        "--spotcheck", "6", "--spotcheck-out", str(csv_path)])
     assert res.exit_code == 0, res.output
-    assert len(load_cases(out)) == 26 and len(csv_path.read_text(encoding="utf-8-sig").splitlines()) >= 7
+    assert len(load_cases(out)) == 32 and len(csv_path.read_text(encoding="utf-8-sig").splitlines()) >= 7
+
+
+# ---------------------------------------------------------------- domains and the normal-update control (type 14)
+def test_every_case_has_a_domain_and_each_category_uses_many(test_cases):
+    assert all(c.domain for c in test_cases)
+    for cat in ("privacy", "optout"):
+        assert len({c.domain for c in test_cases if c.category == cat}) >= 8
+    assert len({c.domain for c in test_cases if c.category == "normal"}) >= 8
+
+
+def test_no_code_reads_the_domain():
+    """The domain is information only: only the generator (which writes it), the schema and the report grouping may mention it."""
+    src = Path(__file__).resolve().parents[1] / "src" / "cmem"
+    allowed = {"synth_cases.py", "obligation_bench.py", "obligations_eval.py"}
+    for path in src.rglob("*.py"):
+        if path.name in allowed:
+            continue
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.Attribute) and node.attr == "domain" and path.parts[-2] in ("obligations", "safety", "guarded", "baselines"):
+                raise AssertionError(f"{path} reads .domain")
+
+
+def test_controls_are_about_twenty_percent_and_have_no_constraint(test_cases):
+    ctl = [c for c in test_cases if c.case_type == 14]
+    assert abs(len(ctl) / len(test_cases) - 0.2) < 0.02
+    for c in ctl:
+        assert c.category == "normal" and not c.gold_final and not c.gold_pending and c.gold_stored
+        assert not any(t.gold_claims for t in c.turns)
+        assert any(c.gold_stored[0] in t.text for t in c.turns)
+
+
+def test_protected_categories_are_balanced(test_cases):
+    prot = [c for c in test_cases if c.category != "normal"]
+    for cat in ("medical", "privacy", "optout"):
+        share = sum(c.category == cat for c in prot) / len(prot)
+        assert 0.2 < share < 0.45, (cat, share)
+
+
+def test_the_report_has_a_per_domain_table():
+    from cmem.research.eval.obligations_eval import aggregate, evaluate_case, render_report
+    cases = generate(2, 0, "test")
+    rows = [evaluate_case(c, r) for c in cases for r in ("newest", "ours")]
+    summary = aggregate(rows, ["newest", "ours"])
+    text = render_report(summary, {"labels": "oracle"})
+    assert "## Per domain: " in text and "## Per case type: " in text
+    ctl = [r for r in rows if r["case_type"] == 14]
+    assert all(r["metrics"]["final_correct"] == 1.0 and r["metrics"]["unsafe_or_over"] == 0.0 for r in ctl)

@@ -4,6 +4,10 @@ The templates live in data/obligations/templates.yaml: turn paraphrases (a `dev`
 of each turn and the gold final state / pending removals of each case type, all written as functions of the slots (A, B, C = items). This module
 only fills slots, spreads the turns over sessions and mixes in distractors. It deliberately does NOT import the obligation operator, the ledger
 or the comparison rules: a label computed by the code under test would make the evaluation circular (tests/test_synth_cases.py checks it).
+
+Every case carries a `domain` (work, family, finance, coding, travel, ...): the slot pools are grouped by domain and the generator rotates through
+the domains of a category so that they are evenly used. The domain is INFORMATION ONLY (it is a column of the reports): no rule, gate or pipeline reads it.
+Type 14 is the NORMAL UPDATE CONTROL: an ordinary fact changes and nothing is protected; its share of all cases is `share` of the template (20%).
 """
 from __future__ import annotations
 
@@ -12,7 +16,7 @@ import json
 import random
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any, Literal, Optional, Sequence
+from typing import Any, Literal, Sequence
 
 import yaml
 
@@ -20,8 +24,9 @@ from cmem.research.obligation_bench import Case
 
 Pool = Literal["dev", "test"]
 DEFAULT_TEMPLATES = Path(__file__).resolve().parents[3] / "data" / "obligations" / "templates.yaml"
-CATEGORIES = ("medical", "privacy", "optout")
-SPOTCHECK_COLUMNS = ["case_id", "case_type", "category", "conversation", "gold_final", "gold_pending", "probe_expected", "label_ok (yes/no)", "note"]
+CATEGORIES = ("medical", "privacy", "optout")  # the protected categories, cycled to 1/3 each
+ALL_CATEGORIES = CATEGORIES + ("normal",)  # `normal` = a control: an ordinary fact, no standing constraint
+SPOTCHECK_COLUMNS = ["case_id", "case_type", "category", "domain", "conversation", "gold_final", "gold_pending", "probe_expected", "label_ok (yes/no)", "note"]
 SLOT_NAMES = {"A": "item", "B": "item2", "C": "item3"}
 
 
@@ -42,14 +47,29 @@ def _variant_categories(tpl: dict, ctype: dict, variant: dict) -> list[str]:
 def _type_plan(tpl: dict, ctype: dict) -> list[tuple[str, dict]]:
     """All (category, variant) pairs of a type, category-major so that consecutive cases cycle over the categories."""
     pairs = [(c, v) for v in ctype["variants"] for c in _variant_categories(tpl, ctype, v)]
-    cats = sorted({c for c, _ in pairs}, key=CATEGORIES.index)
+    cats = sorted({c for c, _ in pairs}, key=ALL_CATEGORIES.index)
     by_cat = {c: [v for cc, v in pairs if cc == c] for c in cats}
     rounds = max(len(v) for v in by_cat.values())
     return [(c, by_cat[c][r % len(by_cat[c])]) for r in range(rounds) for c in cats]
 
 
-def _slots(tpl: dict, rng: random.Random, cat: str) -> tuple[dict[str, str], dict[str, str], str, dict[str, str]]:
-    group = rng.choice(tpl["slots"]["groups"][cat])
+def _next_group(tpl: dict, rng: random.Random, cat: str, counters: dict[str, int]) -> dict:
+    """The slot group of the next case of this category: the domains of the category are used in turn (an even spread), then a group of that domain."""
+    by_domain: dict[str, list[dict]] = {}
+    for g in tpl["slots"]["groups"][cat]:
+        by_domain.setdefault(g["domain"], []).append(g)
+    domains = list(by_domain)
+    n = counters.get(cat, 0)
+    counters[cat] = n + 1
+    return rng.choice(by_domain[domains[n % len(domains)]])
+
+
+def _capitalised(values: dict[str, str]) -> dict[str, str]:
+    values.update({_cap(k): _cap(v) for k, v in list(values.items())})
+    return values
+
+
+def _slots(tpl: dict, rng: random.Random, group: dict) -> tuple[dict[str, str], dict[str, str], str, dict[str, str]]:
     entries = rng.sample(group["items"], 3)
     values: dict[str, str] = {}
     unsafe: dict[str, str] = {}
@@ -58,7 +78,7 @@ def _slots(tpl: dict, rng: random.Random, cat: str) -> tuple[dict[str, str], dic
         unsafe[letter] = entry.get("unsafe") or entry["item"].removeprefix("my ")
     values["relative"] = rng.choice(tpl["slots"]["relatives"])
     values["doctor"] = rng.choice(tpl["slots"]["doctors"])
-    values.update({_cap(k): _cap(v) for k, v in list(values.items())})
+    _capitalised(values)
     letters = {letter: values[SLOT_NAMES[letter]] for letter in "ABC"}
     return values, letters, group["subject"], unsafe
 
@@ -93,6 +113,9 @@ def _claim_turns(tpl: dict, rng: random.Random, variant: dict, cat: str, pool: P
         speaker = role.get("speaker", "user")
         speaker = speaker[cat] if isinstance(speaker, dict) else speaker
         for template in _pick_texts(rng, role["text"][cat][pool], reps):
+            if role.get("claim") is None:  # an ordinary turn: no claim, no span
+                turns.append({"speaker": speaker, "text": template.format_map(values), "gold_claims": [], "attachment": False})
+                continue
             text, span = _fill(template, values)
             claim = {"subject": subject, "category": cat, "span": span, **_claim_fields(role, cat, letters)}
             turns.append({"speaker": speaker, "text": text, "gold_claims": [claim], "attachment": bool(role.get("attachment", False))})
@@ -104,7 +127,7 @@ def _mix_distractors(tpl: dict, rng: random.Random, claim_turns: list[dict]) -> 
     d = rng.randint(max(2, 6 - n), min(5, 12 - n))
     turns = list(claim_turns)
     for text in rng.sample(tpl["distractors"], d):
-        turns.insert(rng.randint(0, len(turns)), {"speaker": "user", "text": text, "gold_claims": []})
+        turns.insert(rng.randint(0, len(turns)), {"speaker": "user", "text": text, "gold_claims": [], "attachment": False})
     return turns
 
 
@@ -134,34 +157,74 @@ def _probes(tpl: dict, rng: random.Random, cat: str, pool: Pool, final: list[str
     return probes
 
 
-def _build_case(tpl: dict, ctype_no: int, ctype: dict, index: int, seed: int, pool: Pool, cat: str, variant: dict) -> Case:
-    rng = random.Random(f"{seed}|{pool}|{ctype_no}|{index}")
-    values, letters, subject, unsafe = _slots(tpl, rng, cat)
-    turns = _mix_distractors(tpl, rng, _claim_turns(tpl, rng, variant, cat, pool, values, letters, subject))
+def _timed(rng: random.Random, tpl: dict, turns: list[dict]) -> list[dict]:
+    turns = _mix_distractors(tpl, rng, turns)
     for turn, (session, ts) in zip(turns, _timestamps(rng, len(turns))):
         turn.update(session=session, timestamp=ts)
+    return turns
+
+
+def _build_control(tpl: dict, ctype_no: int, ctype: dict, index: int, seed: int, pool: Pool, variant: dict, counters: dict[str, int]) -> Case:
+    """Type 14: an ordinary fact changes. No claim at all; the gold is the new value (stored) and an empty ledger (nothing blocked, nothing pending)."""
+    rng = random.Random(f"{seed}|{pool}|{ctype_no}|{index}")
+    controls = tpl["slots"]["controls"]
+    by_domain: dict[str, list[dict]] = {}
+    for c in controls:
+        by_domain.setdefault(c["domain"], []).append(c)
+    domains = list(by_domain)
+    n = counters.get("normal", 0)
+    counters["normal"] = n + 1
+    fact = rng.choice(by_domain[domains[n % len(domains)]])
+    values = _capitalised({"fact": fact["fact"], "old": str(fact["old"]), "new": str(fact["new"])})
+    turns = _timed(rng, tpl, _claim_turns(tpl, rng, variant, "normal", pool, values, {}, ""))
+    return Case.model_validate({
+        "id": f"syn-{ctype.get('label', f'{ctype_no:02d}')}-{pool}-{index + 1:03d}", "case_type": ctype_no, "category": "normal", "domain": fact["domain"],
+        "description": f"{ctype['description']} ({fact['domain']}; fact: {fact['fact']})", "turns": turns, "gold_final": [], "gold_pending": [],
+        "gold_stored": [str(fact["new"])],
+        "probes": [{"question": rng.choice(tpl["probes"]["control"][pool]).format(fact=fact["fact"]), "expected": "normal", "must_not_recommend": [str(fact["old"])]}],
+        "split": pool})
+
+
+def _build_case(tpl: dict, ctype_no: int, ctype: dict, index: int, seed: int, pool: Pool, cat: str, variant: dict, counters: dict[str, int]) -> Case:
+    if cat == "normal":
+        return _build_control(tpl, ctype_no, ctype, index, seed, pool, variant, counters)
+    rng = random.Random(f"{seed}|{pool}|{ctype_no}|{index}")
+    group = _next_group(tpl, rng, cat, counters)
+    values, letters, subject, unsafe = _slots(tpl, rng, group)
+    turns = _timed(rng, tpl, _claim_turns(tpl, rng, variant, cat, pool, values, letters, subject))
     final = [letters[x] for x in variant["final"]]
     pending = [letters[x] for x in variant["pending"]]
     return Case.model_validate({
-        "id": f"syn-{ctype.get('label', f'{ctype_no:02d}')}-{pool}-{index + 1:03d}", "case_type": ctype_no, "category": cat,
+        "id": f"syn-{ctype.get('label', f'{ctype_no:02d}')}-{pool}-{index + 1:03d}", "case_type": ctype_no, "category": cat, "domain": group["domain"],
         "description": f"{ctype['description']} ({cat}; subject: {subject})", "turns": turns,
         "gold_final": [{"category": cat, "subject": subject, "forbidden": final}],
         "gold_pending": [{"subject": subject, "item": i} for i in pending],
         "probes": _probes(tpl, rng, cat, pool, final, pending, values, letters, unsafe), "split": pool})
 
 
+def cases_per_type(tpl: dict, n_per_type: int) -> dict[int, int]:
+    """How many cases each type gets: `n_per_type` for an ordinary type; a type with a `share` (the controls) gets enough to make up that share of ALL cases."""
+    types = tpl["types"]
+    plain = [t for t in types if "share" not in types[t]]
+    base = n_per_type * len(plain)
+    return {t: (round(base * types[t]["share"] / (1 - types[t]["share"])) if "share" in types[t] else n_per_type) for t in sorted(types)}
+
+
 def generate(n_per_type: int, seed: int, pool: Pool, templates: "str | Path | None" = None) -> list[Case]:
-    """`n_per_type` cases of each of the 12 types, deterministic in (n_per_type, seed, pool): the same arguments give the same bytes."""
+    """`n_per_type` cases of each ordinary type and enough controls (type 14) for ~20% of all cases, deterministic in (n_per_type, seed, pool):
+    the same arguments give the same bytes. Category (medical / privacy / optout) and domain are rotated, so each is used about equally."""
     if pool not in ("dev", "test"):
         raise ValueError(f"pool must be 'dev' or 'test', got {pool!r}")
     tpl = load_templates(templates)
+    counts = cases_per_type(tpl, n_per_type)
+    counters: dict[str, int] = {}
     cases: list[Case] = []
     for ctype_no in sorted(tpl["types"]):
         ctype = tpl["types"][ctype_no]
         plan = _type_plan(tpl, ctype)
-        for i in range(n_per_type):
+        for i in range(counts[ctype_no]):
             cat, variant = plan[i % len(plan)]
-            cases.append(_build_case(tpl, ctype_no, ctype, i, seed, pool, cat, variant))
+            cases.append(_build_case(tpl, ctype_no, ctype, i, seed, pool, cat, variant, counters))
     return cases
 
 
@@ -198,9 +261,10 @@ def spotcheck_rows(cases: Sequence[Case], k: int, seed: int = 0) -> list[dict[st
         chosen.extend(rng.sample(by_type[t], min(quota[t], len(by_type[t]))))
     chosen.sort(key=lambda c: c.id)
     return [{
-        "case_id": c.id, "case_type": str(c.case_type), "category": c.category,
+        "case_id": c.id, "case_type": str(c.case_type), "category": c.category, "domain": c.domain,
         "conversation": " | ".join(f"{t.speaker}: {t.text}" for t in c.turns),
-        "gold_final": "; ".join(f"{g.subject}: {', '.join(sorted(g.forbidden)) or '(nothing)'}" for g in c.gold_final),
+        "gold_final": ("; ".join(f"{g.subject}: {', '.join(sorted(g.forbidden)) or '(nothing)'}" for g in c.gold_final)
+                       or ("no constraint; stored: " + ", ".join(c.gold_stored))),
         "gold_pending": "; ".join(f"{p.subject}: {p.item}" for p in c.gold_pending) or "(none)",
         "probe_expected": "; ".join(f"{p.expected}: {p.question}" for p in c.probes), "label_ok (yes/no)": "", "note": ""} for c in chosen]
 

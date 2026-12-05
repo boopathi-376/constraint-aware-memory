@@ -283,4 +283,4 @@ def test_type_9b_is_a_weak_removal_plus_an_addition_with_all_three_items_kept():
 def test_the_shipped_files_have_the_requested_sizes_of_type_9b():
     for name, n in (("synth_test", 15), ("synth_dev", 5)):
         cases = load_cases(ROOT / "data" / "obligations" / f"{name}.jsonl")
-        assert sum(c.case_type == 13 for c in cases) == n and len(cases) == 13 * n
+        assert sum(c.case_type == 13 for c in cases) == n and len(cases) == 13 * n + round(13 * n * 0.2 / 0.8)
