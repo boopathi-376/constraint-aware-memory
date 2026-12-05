@@ -476,6 +476,31 @@ def obligations_eval_command(
     typer.echo(f"{result['summary']['cases']} cases x {len(result['summary']['rules'])} rules. Files in {out}: results.jsonl, summary.json, report.md")
 
 
+@app.command("gen-obligations")
+def gen_obligations_command(
+    n_per_type: int = typer.Option(15, help="Cases per case type (12 types)."),
+    seed: int = typer.Option(0, help="Seed; the same arguments give byte-identical output."),
+    pool: str = typer.Option("test", help="Paraphrase pool: dev | test (the pools share no sentence)."),
+    out: Path = typer.Option(..., help="Output JSONL, e.g. data/obligations/synth_test.jsonl."),
+    templates: Optional[Path] = typer.Option(None, help="Template file (default data/obligations/templates.yaml)."),
+    spotcheck: int = typer.Option(0, help="Also write K random cases, stratified by type, for the human label check."),
+    spotcheck_out: Optional[Path] = typer.Option(None, help="CSV for --spotcheck."),
+) -> None:
+    """Generate synthetic obligation cases whose gold labels come from the templates (no annotator, no operator)."""
+    from cmem.research import synth_cases
+
+    if pool not in ("dev", "test"):
+        raise typer.BadParameter("pool must be dev or test")
+    if spotcheck and spotcheck_out is None:
+        raise typer.BadParameter("--spotcheck needs --spotcheck-out")
+    cases = synth_cases.generate(n_per_type, seed, pool, templates)  # type: ignore[arg-type]
+    synth_cases.write_cases(cases, out)
+    typer.echo(f"wrote {len(cases)} cases to {out}")
+    if spotcheck:
+        n = synth_cases.write_spotcheck(cases, spotcheck, spotcheck_out, seed)  # type: ignore[arg-type]
+        typer.echo(f"wrote {n} spotcheck rows to {spotcheck_out}")
+
+
 @app.command("compare")
 def compare_command(
     dirs: list[Path] = typer.Argument(..., help="Evaluation output directories (each with summary.json and run.json)."),
