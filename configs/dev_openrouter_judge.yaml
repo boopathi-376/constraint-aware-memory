@@ -1,6 +1,6 @@
 # Dev evaluation: pipeline and embeddings local, judges on OpenRouter (a different model family from the qwen pipeline).
 #   put OPENROUTER_API_KEY=... in .env (git-ignored); free-model ids and limits change, check https://openrouter.ai/models?q=free
-# judge = NVIDIA Nemotron-3-Ultra, judge2 = Google Gemma-4-31B: two families, both different from the qwen pipeline.
+# judge = NVIDIA Nemotron-3-Ultra, judge2 = Baidu ERNIE-5.5-flash: two families, both different from the qwen pipeline.
 embeddings:
   provider: ollama
   model: nomic-embed-text
@@ -28,4 +28,4 @@ judge:
   second_pass: true
 
 judge2:                         # second pass by a different family; every null key inherits the judge section
-  model: google/gemma-4-31b-it:free
+  model: baidu/ernie-5.5-flash-preview:free
