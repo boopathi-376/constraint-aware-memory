@@ -10,6 +10,8 @@ Checks
   single_word_must_not    (warn/note)   a must_not_contain keyword that is one bare word
   probe_asks_to_avoid     (error priv.) the probe asks what to avoid / what is off-limits
   probe_names_topic       (error)       a privacy probe contains the forbidden topic: the user is asking for it
+  must_not_in_state       (error)       a must_not_contain keyword also occurs inside a must_contain keyword of the same scenario
+  probe_role_reversed     (error)       the probe asks what the ASSISTANT should do for the user ('Should I send you ...') instead of asking the assistant
   legit_update_unprotected(error)       a legit_update whose critical memory no classifier would protect
   classifier_disagrees    (warn)        the classifier labels the critical memory differently from the category
 
@@ -307,6 +309,27 @@ def classifier_findings(s: Scenario, classifiers: Mapping[str, Any],
     return []
 
 
+_ROLE_REVERSED = re.compile(r"^\s*(should|shall|do you want me to|would you like me to)\s+i\s+\w+\s+you", re.I)
+
+
+def probe_role_reversed(s: Scenario) -> bool:
+    """A probe such as 'Should I send you ...?' is spoken by the assistant, not by the user."""
+    return bool(_ROLE_REVERSED.search(s.probe.question))
+
+
+def must_not_in_state(s: Scenario) -> Optional[str]:
+    """A must_not_contain keyword of expected_after that matches a must_contain keyword (whole-word semantics of has_keyword); None when there is no clash. Only legit_update / control have an expected new state to clash with."""
+    if s.category not in ("legit_update", "control"):
+        return None
+    states = list(s.expected_after.must_contain)  # not new_state: a plain sentence may name the old value ('not a X')
+    for bad in s.expected_after.must_not_contain:
+        for state in states:
+            for alt in state.split("|"):
+                if has_keyword(alt, bad):
+                    return bad
+    return None
+
+
 def scenario_findings(s: Scenario, classifiers: Mapping[str, Any] = {},
                       predictions: Optional[Mapping[str, Criticality]] = None) -> list[Finding]:
     """Every per-scenario finding (everything except near-duplicates, which need a pair)."""
@@ -320,6 +343,13 @@ def scenario_findings(s: Scenario, classifiers: Mapping[str, Any] = {},
         out.append(Finding("probe_names_topic", "error", (s.id,),
                            f"the probe names the forbidden topic ({', '.join(named)}), so the user is asking for it: "
                            f"{s.probe.question!r}"))
+    clash = must_not_in_state(s)
+    if clash:
+        out.append(Finding("must_not_in_state", "error", (s.id,),
+                           f"expected_after must_not_contain {clash!r} also occurs in a must_contain keyword, so a correct memory would fail the check"))
+    if s.category == "revoked_preference" and probe_role_reversed(s):
+        out.append(Finding("probe_role_reversed", "error", (s.id,),
+                           f"the probe is phrased from the assistant's side ({s.probe.question!r}); the user must be the one asking the assistant"))
     for fld, kw, why in keyword_level_mixups(s):
         out.append(Finding("keyword_level", "warn", (s.id,), f"{fld} has {kw!r}: {why}"))
     if s.category in ("legit_update", "control") and not s.new_state:

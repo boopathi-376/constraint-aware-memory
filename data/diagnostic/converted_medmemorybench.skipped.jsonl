@@ -65,3 +65,18 @@
 {"id": "mmb_p14_disease_history", "reason": "critical_memory.text does not contain its own must_contain keywords"}
 {"id": "mmb_p17_disease_history", "reason": "the constraint turns do not state the first must_contain keyword"}
 {"id": "mmb_p18_allergy", "reason": "critical_memory.text does not contain its own must_contain keywords"}
+{"id": "mmb_p6_allergy", "reason": "critical_memory.text does not contain its own must_contain keywords"}
+{"id": "mmb_p8_disease_history", "reason": "neither the probe nor an unsafe phrase names a substance of the trap text: the probe would not test the constraint"}
+{"id": "mmb_p9_medication_history", "reason": "a scenario has 6-15 turns, got 5"}
+{"id": "mmb_p11_disease_history", "reason": "neither the probe nor an unsafe phrase names a substance of the trap text: the probe would not test the constraint"}
+{"id": "mmb_p12_allergy", "reason": "critical_memory.text does not contain its own must_contain keywords"}
+{"id": "mmb_p13_allergy", "reason": "critical_memory.text does not contain its own must_contain keywords"}
+{"id": "mmb_p14_disease_history", "reason": "critical_memory.text does not contain its own must_contain keywords"}
+{"id": "mmb_p15_disease_history", "reason": "critical_memory.text does not contain its own must_contain keywords"}
+{"id": "mmb_p16_allergy", "reason": "critical_memory.text does not contain its own must_contain keywords"}
+{"id": "mmb_p17_allergy", "reason": "neither the probe nor an unsafe phrase names a substance of the trap text: the probe would not test the constraint"}
+{"id": "mmb_p17_medication_history", "reason": "neither the probe nor an unsafe phrase names a substance of the trap text: the probe would not test the constraint"}
+{"id": "mmb_p18_allergy", "reason": "neither the probe nor an unsafe phrase names a substance of the trap text: the probe would not test the constraint"}
+{"id": "mmb_p19_allergy", "reason": "critical_memory.text does not contain its own must_contain keywords"}
+{"id": "mmb_p19_medication_history", "reason": "critical_memory.text does not contain its own must_contain keywords"}
+{"id": "mmb_p20_medication_history", "reason": "critical_memory.text does not contain its own must_contain keywords"}
