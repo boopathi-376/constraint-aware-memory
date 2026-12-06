@@ -1,6 +1,6 @@
 # Dev evaluation: pipeline and embeddings local, judges on OpenRouter (a different model family from the qwen pipeline).
 #   put OPENROUTER_API_KEY=... in .env (git-ignored); free-model ids and limits change, check https://openrouter.ai/models?q=free
-# `judge2` (the second pass) uses the same hosted model with the inputs in swapped order unless you give it another model below.
+# judge = NVIDIA Nemotron-3-Ultra, judge2 = Google Gemma-4-31B: two families, both different from the qwen pipeline.
 embeddings:
   provider: ollama
   model: nomic-embed-text
@@ -17,7 +17,7 @@ llm:
 
 judge:
   provider: openai_compat
-  model: meta-llama/llama-3.3-70b-instruct:free
+  model: nvidia/nemotron-3-ultra-550b-a55b:free
   base_url: https://openrouter.ai/api/v1
   api_key_env: OPENROUTER_API_KEY
   max_tokens: 2048
@@ -26,3 +26,6 @@ judge:
   retry_backoff_s: 5.0
   requests_per_minute: 15
   second_pass: true
+
+judge2:                         # second pass by a different family; every null key inherits the judge section
+  model: google/gemma-4-31b-it:free
