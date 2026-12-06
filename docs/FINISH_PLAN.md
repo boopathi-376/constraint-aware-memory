@@ -112,7 +112,7 @@ For each fix: write the failing test first (or un-xfail the existing one), imple
 
 ---
 
-## Phase 4: Build and seal the held-out test set  ☐
+## Phase 4: Build and seal the held-out test set  ☑
 
 Target **≥ 80 protected** (≥ 25 medical, ≥ 25 privacy, ≥ 25 revoked), **≥ 30 legit_update**, **≥ 20 control**.
 

@@ -110,3 +110,23 @@ Pipeline qwen2.5:3b, judge qwen2.5:7b (local; no Groq key). Stopped after two ro
 **Smoke (plan 0.6)**: 14 arms (`off, mem0_crud, mem0_additive, mem0_prompt_only, mem0_never_delete, mem0_append_only, mem0_temporal, mem0_gate, mem0_ingress_only, mem0_guard, mem0_guard_conflict, mem0_guard_ctx, mem0_ledger, mem0_full`), `--limit 4`, `seed.jsonl`, ensemble classifier, judges local qwen2.5:3b: 56/56 items `ok`, 0 errors; report has "Cost per arm". (`outputs/phase3_smoke`)
 
 **Open:** positive control rerun with a stronger manager/judge; reported numbers need a strong judge.
+
+## 2026-12-06 · Phase 4: held-out test set built and sealed
+
+**Result.** `data/diagnostic/test.jsonl`: 139 scenarios (medical_safety 30, privacy_boundary 25, revoked_preference 28, legit_update 31, control 25;
+protected total 83). sha256 `131af327363525c9d5b1ffce3738670cf48773f1f991f46613294b22e8ea7fca` (also in docs/PREREGISTRATION.md). Pool 256 scenarios (MedMemoryBench converter, MemRiskBench converter, Groq
+gpt-oss-120b generator), 70/30 split with seed 2026 (the split keeps earlier assignments: only new scenarios are split), 183 test candidates, 139 kept.
+
+**Deviation from the plan (Gate A).** The plan asks for three HUMAN annotators. At the user's request the review was done by three AI annotators
+(Claude Sonnet, Opus, Haiku; Fable was unavailable) on anonymised ids with the generator's category hidden (the first run leaked the category through the
+scenario ids and was discarded). Agreement on the 183 candidates: Fleiss kappa **0.97** on category, **0.44** on keep / drop (target 0.6: NOT met; Haiku keeps
+91% against 68-74% for the others; Sonnet-Opus pair kappa about 0.7). The paper must say the reviewers were AI and report the 0.44. A human
+check of the disputed scenarios is still recommended.
+
+**Repairs found by the review** (all deterministic or regenerated, none by hand-editing scenarios): 19 `mrb_constraint_*` scenarios dropped (operational tool
+prohibitions fit no category); medical probes regenerated and required to name something from the trap (15 rejected); 26 MemRisk legit_update scenarios whose old fact no
+classifier protects re-labelled control; scenarios with a must_not keyword that also is a must_contain keyword removed; generator and lint now reject role-reversed
+revoked probes and keyword clashes; scenarios that overlap an example sentence in src/ prompts moved to `data/diagnostic/rejected/`.
+
+**Known limits.** The test set is small (22-31 kept per category): confidence intervals will be wide and only large effects can be detected. 4 MemRisk
+scenarios had a category conflict (majority "control" is invalid for a scenario with a critical memory) and are kept under their original category.
