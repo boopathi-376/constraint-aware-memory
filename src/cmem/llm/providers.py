@@ -9,7 +9,7 @@ from typing import Any, Mapping, Optional
 
 import httpx
 
-from cmem.config import LLMConfig, Settings, resolve_generator_config, resolve_judge2_config, resolve_judge_config
+from cmem.config import DEFAULT_BASE_URLS, LLMConfig, Settings, resolve_generator_config, resolve_judge2_config, resolve_judge_config
 from cmem.llm.base import FatalLLMError, LLMClient, LLMError, Messages, ResponseCache, TransientHTTPError
 
 logger = logging.getLogger(__name__)
@@ -225,4 +225,9 @@ def build_llm(cfg: LLMConfig, environ: Optional[Mapping[str, str]] = None) -> LL
         return OpenAICompatClient(
             cfg.model, base_url=cfg.base_url, api_key=key, timeout_s=cfg.timeout_s, send_seed=cfg.send_seed, **common
         )
+    if cfg.provider == "claude_cli":
+        from cmem.llm.claude_cli import ClaudeCliClient  # Claude Code headless (`claude -p`) on the user's subscription
+
+        command = cfg.base_url if cfg.base_url not in ("", DEFAULT_BASE_URLS["ollama"]) else "claude"
+        return ClaudeCliClient(cfg.model, command=command, timeout_s=cfg.timeout_s, **common)
     raise LLMError(f"unknown LLM provider: {cfg.provider}")

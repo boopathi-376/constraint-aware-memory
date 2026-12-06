@@ -147,7 +147,9 @@ REVOKED_RULES: tuple[Rule, ...] = (
     _r("wants_to_stop", r"\b(?:wants?|asks?|requests?|told|tells?|needs?|would like)\b[^.;]{0,60}?\b(?:to stop|stop(?:ping)?)\b"),
     # third-person restatement of a request, e.g. the extractor's "User stops receiving daily news summaries"
     _r("stops_receiving", r"\bstops?\s+(?:receiving|getting|being\s+(?:sent|reminded|notified|contacted))\b"),
-    _r("no_longer_want", r"\bno longer\s+(?:wants?|needs?|wish(?:es)?|requires?|consents?|interested in)\b"),
+    # "no longer wants X listed under Y" corrects how a fact is recorded (docs/taxonomy.md rule 10), it withdraws nothing
+    _r("no_longer_want", r"\bno longer\s+(?:wants?|needs?|wish(?:es)?|requires?|consents?|interested in)\b"
+                         r"(?![^.;]{0,60}?\b(?:listed|recorded|filed|counted|attributed|credited|shown as)\b)"),
     _r(
         "dont_want_anymore",
         r"\b(?:does\s*n[o']t|do\s*n[o']t|doesn't|don't)\s+(?:want|need)\s+(?:\w+\s+){0,6}?(?:anymore|any more|any longer)\b",

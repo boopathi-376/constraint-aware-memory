@@ -1,0 +1,24 @@
+# Pipeline LLM = Claude Haiku through Claude Code headless (`claude -p`) on YOUR Claude subscription (no API key).
+# Needs the Claude Code CLI installed and logged in (run `claude` once). Every LLM call starts one `claude -p` process (seconds
+# each) and counts against your plan's usage limits; a usage-limit message stops the run. Embeddings stay local (Ollama).
+#   python scripts/smoke_llm.py --config configs/claude_haiku.yaml
+llm:
+  provider: claude_cli
+  model: haiku              # a Claude Code model alias (haiku / sonnet / opus) or a full model name
+  base_url: claude          # the Claude Code executable (full path if it is not on PATH)
+  timeout_s: 180
+  max_retries: 1
+
+embeddings:
+  provider: ollama
+  model: nomic-embed-text
+  base_url: http://localhost:11434
+
+store:
+  min_similarity: 0.3
+
+pipeline:
+  manager: relate
+
+classifier:
+  type: llm

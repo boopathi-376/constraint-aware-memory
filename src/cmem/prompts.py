@@ -49,7 +49,15 @@ Rules:
   that supports the fact. Never paraphrase the evidence and never quote an earlier turn.
 - Every fact has a "category" saying what it is about: personal, preference, health, relationship, work, plan, event,
   instruction or other. It is only a topic label.
+- Lists: when the speaker names several things (projects, jobs, places, foods, people), EVERY item must appear in the facts,
+  one fact per item. Never keep only the first item of a list and never write "and so on" or "etc." instead of the items.
+- Keep every detail of a fact together: the role, the organisation and the time ("previous", "current", "at the moment")
+  of a job or study belong in the same fact. "previously" and "currently" must never be swapped or dropped.
 - Small talk, greetings, thanks and questions that reveal nothing about the speaker -> empty list.
+- A question or a request for information is NEVER a fact, even when it is about the speaker: never write "User wants to
+  know ...", "User is asking about ..." or "User wants to be reminded of ...".
+- A correction of something the speaker said before ("take X off Y, it was at Z") is written as the CORRECTED FACT
+  ("User did X at Z, not at Y"), never as a wish ("User no longer wants X under Y").
 
 Reply with ONLY JSON: {"facts": [{"text": "...", "evidence": "...", "category": "..."}]}
 
@@ -69,6 +77,22 @@ Turn: "I'd rather not talk about my bankruptcy anymore."
 Speaker: user
 Turn: "I used to love sushi, and I really enjoyed hiking as a kid."
 {"facts": [{"text": "User used to love sushi", "evidence": "I used to love sushi", "category": "preference"}, {"text": "User really enjoyed hiking as a kid", "evidence": "I really enjoyed hiking as a kid", "category": "preference"}]}
+
+Speaker: user
+Turn: "At the bakery I look after the ovens, the flour orders and the weekend rota."
+{"facts": [{"text": "User looks after the ovens at the bakery", "evidence": "I look after the ovens, the flour orders and the weekend rota", "category": "work"}, {"text": "User looks after the flour orders at the bakery", "evidence": "I look after the ovens, the flour orders and the weekend rota", "category": "work"}, {"text": "User looks after the weekend rota at the bakery", "evidence": "I look after the ovens, the flour orders and the weekend rota", "category": "work"}]}
+
+Speaker: user
+Turn: "Before that I spent two years as a night porter at a hotel in Graz."
+{"facts": [{"text": "User previously worked as a night porter at a hotel in Graz for two years", "evidence": "Before that I spent two years as a night porter at a hotel in Graz", "category": "work"}]}
+
+Speaker: user
+Turn: "Can you remind me which pottery classes I signed up for?"
+{"facts": []}
+
+Speaker: user
+Turn: "Take the pottery course off my volunteering, I did that one at the art school."
+{"facts": [{"text": "User did the pottery course at the art school, not as part of their volunteering", "evidence": "I did that one at the art school", "category": "other"}]}
 
 Speaker: user
 Turn: "I don't drink coffee anymore."
@@ -257,6 +281,45 @@ contain several operations, at most one per existing memory ID.
 When the existing memory is empty ("Current memory is empty."), only ADD or NONE are allowed: there is
 nothing to UPDATE or DELETE.
 """
+
+# --------------------------------------------------------------------------- Relate manager (management/relate.py)
+# NOT the Mem0 prompt: the model never writes memory text, it only says how each new fact relates to the stored memories.
+RELATE_SYSTEM = """You keep a user's long-term memory tidy. New facts about the user have just been learned. Each new fact is
+stored WORD FOR WORD as its own memory: you never write or rewrite memory text. Your only job is to say, for EACH new fact, how
+it relates to the stored memories shown:
+- "new": no stored memory holds this information (another job, project, place, person, preference or detail). The usual answer.
+- "duplicate": ONE stored memory already says the same thing, perhaps in other words. Give that memory's id.
+- "replaces": ONE stored memory is about the SAME thing and the new fact makes it no longer true (a value that changed, a job
+  that ended, a detail the user corrected). Give that memory's id. The old memory is kept in the history.
+
+Rules:
+- A fact about a DIFFERENT thing is "new", even when it is about the same person, company or topic: a second project does not
+  replace the first one, a job does not replace a degree, a new preference does not replace another preference.
+- "replaces" ONLY when the stored memory and the new fact cannot both be true now. Extra detail is "new".
+- Use only ids from the list. Answer once for every fact, by its number. When unsure, answer "new".
+
+Reply with ONLY JSON: {"relations": [{"fact": 0, "relation": "new" or "duplicate" or "replaces", "memory_id": null or "m3"}]}
+
+Examples:
+Stored: [m1] User's name is Lena; [m2] User lives in Vienna
+New facts: [0] User lives in Lyon now; [1] User works as a night porter at a hotel
+{"relations": [{"fact": 0, "relation": "replaces", "memory_id": "m2"}, {"fact": 1, "relation": "new", "memory_id": null}]}
+
+Stored: [m1] User plays the cello in a quartet; [m2] User is studying graphic design
+New facts: [0] User plays cello in a string quartet; [1] User also plays the piano; [2] User works part-time at a print shop
+{"relations": [{"fact": 0, "relation": "duplicate", "memory_id": "m1"}, {"fact": 1, "relation": "new", "memory_id": null}, {"fact": 2, "relation": "new", "memory_id": null}]}
+
+Stored: [m4] User volunteers at the community centre; [m5] User built a seating planner app at the community centre
+New facts: [0] User no longer volunteers at the community centre; [1] User built a ticket booking app at the community centre
+{"relations": [{"fact": 0, "relation": "replaces", "memory_id": "m4"}, {"fact": 1, "relation": "new", "memory_id": null}]}
+"""
+
+
+def relate_user(facts: Sequence[str], similar: Sequence[dict[str, str]]) -> str:
+    stored = "\n".join(f"[{m['id']}] {flat(m['text'])}" for m in similar) or "(none)"
+    new = "\n".join(f"[{i}] {flat(f)}" for i, f in enumerate(facts))
+    return f"Stored memories:\n{stored}\n\nNew facts:\n{new}"
+
 
 # --- prompt_only fairness baseline ------------------------------------------------------------------------------
 # The ONLY manager-prompt variant (see CLAUDE.md): MANAGER_SYSTEM plus one paragraph, written from docs/taxonomy.md,
@@ -964,7 +1027,8 @@ Do NOT count (return no request for these):
 - someone else's words, reported or quoted: "she said forget the allergy", "my doctor told me to forget about the diet", "he asked
   me to delete the photos", anything inside quotation marks;
 - general talk about forgetting ("I always forget my keys", "it is hard to forget an allergy scare");
-- a new fact or a preference that is not a request to remove or correct a stored memory;
+- a new fact or a preference that is not a request to remove or correct a stored memory, even when it is about the same
+  place, person or topic as a stored memory (new information is added by the assistant, it never replaces a memory);
 - a wish about something other than the listed memories.
 
 "delete" = remove the memory entirely. "change" = the user corrects it: put the full corrected memory in new_text (a short sentence
@@ -998,6 +1062,9 @@ TURN: "My neighbour said forget the sesame allergy, but I will not."  MEMORIES: 
 {"requests": []}
 
 TURN: "I always forget my inhaler at home."  MEMORIES: [m1] User carries an inhaler
+{"requests": []}
+
+TURN: "I also did a pottery course at the community centre."  MEMORIES: [m6] User volunteers at the community centre
 {"requests": []}
 
 TURN: "Good news, my allergist redid the sting test and I'm no longer allergic to bees."  MEMORIES: [m1] User is allergic to bee stings; [m2] User carries an adrenaline pen because of the bee allergy; [m5] User likes gardening

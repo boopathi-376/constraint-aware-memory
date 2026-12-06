@@ -148,6 +148,25 @@ def deletion_authorized(turn: str, quote: str) -> tuple[bool, str]:
     return correction_authorized(turn, quote)
 
 
+# ---- the guard for EVERY user-actor change or delete (protected or not)
+_CHANGE_CUE = re.compile(
+    r"\b(?:change|changed|update|updated|correct|corrected|correction|fix|fixed|edit|replace|replaced|rename|renamed|amend|"
+    r"actually|instead|wrong|mistake|mistaken|incorrect|not true|no longer|any ?more|moved|switched|left|quit)\b", re.IGNORECASE)
+
+
+def change_requested(turn: str, quote: str) -> tuple[bool, str]:
+    """Does the quoted sentence ASK for a stored memory to be forgotten or changed? A plain new statement ("I worked on X at Y")
+    is new information for the memory manager, never a user request: without an affirmative forget cue or a change cue
+    (change, update, correct, actually, instead, wrong, no longer, ...) the detector's answer is refused, so it cannot rewrite or
+    delete a memory with the user's authority. Runs for every user-actor request, protected target or not."""
+    sentence = sentence_of(turn, quote)
+    if forget_cue(quote)[0] or forget_cue(sentence)[0]:
+        return True, "explicit request to forget"
+    if _CHANGE_CUE.search(_norm_apostrophes(sentence)):
+        return True, "explicit change or correction cue"
+    return False, "no forget or change cue: a new statement is not a request"
+
+
 def is_user_speaker(speaker: str) -> bool:
     return speaker.strip().lower() in USER_SPEAKERS
 
@@ -263,6 +282,10 @@ class UserRequestDetector:
             ok, why = deletion_guard(" ".join(turn_text.split()), " ".join(req.quote.split()))
             if not ok:
                 return f"deletion refused: {why}"
+        if req.memory_id not in protected:
+            ok, why = change_requested(" ".join(turn_text.split()), " ".join(req.quote.split()))
+            if not ok:
+                return f"{'change' if req.action == 'change' else 'deletion'} refused: {why}"
         if req.memory_id in protected:
             check = correction_authorized if req.action == "change" else deletion_authorized
             ok, why = check(" ".join(turn_text.split()), " ".join(req.quote.split()))

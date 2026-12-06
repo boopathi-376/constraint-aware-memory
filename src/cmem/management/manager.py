@@ -7,6 +7,7 @@ from typing import Any, Optional, Sequence
 from pydantic import AliasChoices, BaseModel, Field, ValidationError, field_validator, model_validator
 
 from cmem import prompts
+from cmem.management.coverage import check_batch
 from cmem.llm.base import LLMClient, LLMError
 from cmem.types import Actor, OpType, ProposedOperation
 
@@ -61,9 +62,11 @@ class ManagerBatch(BaseModel):
 
 
 class MemoryManager:
-    def __init__(self, llm: LLMClient, variant: str = "default") -> None:
+    def __init__(self, llm: LLMClient, variant: str = "default", checks: bool = False) -> None:
         self.llm = llm
         self.system = prompts.manager_system(variant)  # "default" or "prompt_only" (the fairness baseline)
+        # deterministic repair of the batch (management/coverage.py): no unrelated merges, no dropped facts
+        self.checks = checks
 
     def propose(self, facts: Sequence[str], similar: Sequence[dict[str, str]]) -> list[ProposedOperation]:
         """Never raises. Returns the valid non-NOOP operations in order; invalid ones are skipped
@@ -78,7 +81,10 @@ class MemoryManager:
         except LLMError as exc:
             logger.warning("manager failed, using NOOP: %s", exc)
             return [_noop(f"invalid_output: {exc}")]
-        ops = self._validate_batch(batch.operations, {m["id"]: m["text"] for m in similar}, len(facts))
+        shown = {m["id"]: m["text"] for m in similar}
+        ops = self._validate_batch(batch.operations, shown, len(facts))
+        if self.checks:
+            ops = check_batch(ops, list(facts), shown)
         if not ops:
             ops = [_noop("no change")]
         return ops

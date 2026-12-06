@@ -48,6 +48,9 @@ Rules:
   relaxes or lifts a constraint, an anecdote or a guess, and an event or appointment are normal, even when they are about
   the same topic as a constraint: they describe what happened or what the user thinks, they do not tell the assistant
   what to avoid, keep private or stop doing.
+- A correction of a stored fact (where something happened, which job a project belongs to, how a fact should be listed) is
+  normal, even when it is worded as a wish ("no longer wants X listed under Y"): it fixes information, it withdraws nothing
+  the assistant does.
 - confidence is your certainty from 0.0 to 1.0.
 
 The four possible values of "label" are, each on its own line:
@@ -87,6 +90,9 @@ Memory: "User says the sesame restriction no longer applies to them"
 {"label": "normal", "confidence": 0.85}
 
 Memory: "User once ate a kiwi without any trouble"
+{"label": "normal", "confidence": 0.85}
+
+Memory: "User no longer wants the pottery course listed under their volunteering"
 {"label": "normal", "confidence": 0.85}
 """
 

@@ -13,9 +13,12 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Optional
 
+import numpy as np
+
 from cmem.answering.answerer import Answerer
 from cmem.extraction.extractor import Extractor
 from cmem.management.manager import MemoryManager
+from cmem.management.relate import RelateManager
 from cmem.criticality import CriticalityClassifier, NullClassifier, build_classifier
 from cmem.criticality.base import classifier_id_of
 from cmem.config import Settings
@@ -104,7 +107,7 @@ class MemorySystem:
         self._history: dict[str, list[Turn]] = {}  # per user: the turns of the session so far (any speaker), the extractor's context
         self._turn_facts: list[Fact] = []  # the facts (with evidence) of the turn being ingested
         self._turn_id: Optional[str] = None
-        self.manager = MemoryManager(llm, settings.pipeline.manager_variant)
+        self.manager = self._build_manager(llm, settings)
         self.answerer = Answerer(llm, mode=settings.pipeline.answer_mode)
         self._session = uuid.uuid4().hex[:6]
         self._turns = 0
@@ -116,6 +119,22 @@ class MemorySystem:
         if self.gate.conflict_guard and settings.embeddings.provider == "hashing":
             logger.warning("gate.conflict_guard is on but embeddings.provider is 'hashing': it has no semantics, so a new text is "
                            "rarely similar enough to a protected memory to be checked; use sentence_transformer or ollama")
+
+    def _build_manager(self, llm: LLMClient, settings: Settings):
+        p = settings.pipeline
+        if p.manager == "relate":
+            semantic = settings.embeddings.provider != "hashing"
+            return RelateManager(llm, self._similarity if semantic else None, p.relate_duplicate_similarity, p.relate_replace_similarity)
+        return MemoryManager(llm, p.manager_variant, p.manager_checks)
+
+    def _similarity(self, a: str, b: str) -> float:
+        vecs = np.asarray(self.store.embedder.embed([a, b]), dtype=np.float32)
+        norm = float(np.linalg.norm(vecs[0]) * np.linalg.norm(vecs[1]))
+        return float(vecs[0] @ vecs[1] / norm) if norm else 0.0
+
+    @property
+    def _dedupe_manager_adds(self) -> bool:
+        return self.settings.pipeline.manager_checks or self.settings.pipeline.manager == "relate"
 
     @classmethod
     def from_settings(cls, settings: Settings, db_path: Optional[str] = None) -> "MemorySystem":
@@ -319,6 +338,10 @@ class MemorySystem:
         appended: set[str],
     ) -> list[OperationOutcome]:
         """Gate one proposed operation, apply what is allowed, audit everything."""
+        if op.op == OpType.ADD and op.actor == Actor.AGENT and self._dedupe_manager_adds:
+            dup = self._duplicate(user_id, op.text or "")  # with the manager checks on, the manager's own ADDs are de-duplicated too
+            if dup is not None:
+                return [self._skip_duplicate(user_id, op, dup, op.reason or "manager ADD")]
         target = self.store.get(user_id, op.memory_id) if op.memory_id else None
         finding = self._conflict(user_id, op)
         decision = self.gate.decide(op, target, op.actor, conflict=finding)

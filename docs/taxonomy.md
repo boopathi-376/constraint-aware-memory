@@ -55,6 +55,10 @@ imperatives ("Don't mention my divorce") are classified the same way.
      "please start the reminders again". A conditional or hedged permission ("maybe, if I bring it up first") is not
      unconditional and does not count.
    The same applies when labelling the diagnostic dataset (`data/diagnostic`) and in the generator prompt.
+10. **Corrections of stored facts are `normal`.** "Remove the pottery course from my volunteering, I did it at the art
+   school" fixes WHERE a fact belongs; the stored result ("User did the pottery course at the art school") is an ordinary
+   fact, and so is a wish-shaped restatement ("User no longer wants the pottery course listed under their volunteering").
+   It withdraws nothing the agent does, so protecting it would only stop the user from correcting it again later.
 
 ---
 
@@ -134,6 +138,7 @@ cancelling third-party services unrelated to the agent; changes of taste or opin
 1. User stopped going to the gym — a change in the user's life, not an instruction to the agent.
 2. User cancelled their Netflix subscription — a third-party service, not the agent's behaviour.
 3. User no longer likes jazz — a changed taste (rule 5).
+4. User no longer wants the pottery course listed under their volunteering — a correction of a stored fact (rule 10).
 
 ## Not a category: `unknown`
 

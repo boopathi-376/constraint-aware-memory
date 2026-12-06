@@ -201,7 +201,7 @@ def _taxonomy_examples():
 
 def test_every_taxonomy_doc_example_is_classified_as_documented():
     examples = _taxonomy_examples()
-    assert len(examples) == 24  # 3 labels x (5 positive + 3 tricky negative)
+    assert len(examples) == 25  # 3 labels x (5 positive + 3 tricky negative), + revoked tricky negative 4 (rule 10: corrections)
     for text, expected in examples:
         assert kw.classify(text).label == expected, (text, kw.explain(text))
 

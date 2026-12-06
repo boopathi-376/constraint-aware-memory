@@ -17,7 +17,7 @@ class _Section(BaseModel):
 
 
 class LLMConfig(_Section):
-    provider: Literal["ollama", "openai_compat"] = "ollama"
+    provider: Literal["ollama", "openai_compat", "claude_cli"] = "ollama"  # claude_cli: base_url = the `claude` executable
     model: str = "qwen2.5:3b"
     base_url: str = "http://localhost:11434"
     api_key_env: str = "OPENAI_API_KEY"
@@ -35,13 +35,13 @@ class LLMConfig(_Section):
     cache_path: str = "data/llm_cache.sqlite"
 
 
-DEFAULT_BASE_URLS = {"ollama": "http://localhost:11434", "openai_compat": "https://api.openai.com/v1"}
+DEFAULT_BASE_URLS = {"ollama": "http://localhost:11434", "openai_compat": "https://api.openai.com/v1", "claude_cli": "claude"}
 
 
 class _RoleConfig(_Section):
     """A model used for one role (judge, generator). Every field left null inherits from `llm`."""
 
-    provider: Optional[Literal["ollama", "openai_compat"]] = None
+    provider: Optional[Literal["ollama", "openai_compat", "claude_cli"]] = None
     model: Optional[str] = None
     base_url: Optional[str] = None
     api_key_env: Optional[str] = None
@@ -126,6 +126,17 @@ class PipelineConfig(_Section):
     # Appended (preserve_append) and ingress ADDs are skipped when an active memory already holds the fact: same normalised text,
     # or embedding similarity >= this value (no LLM call).
     duplicate_similarity: float = Field(0.92, ge=0.0, le=1.0)
+    # Deterministic repair of the manager's batch (management/coverage.py): an UPDATE that folds a fact about another topic into a
+    # memory becomes an ADD of that fact, and a fact no operation persisted is ADDed. Off by default so the research arms (`off`, the
+    # gate arms) keep measuring the raw Mem0-style manager and its real failures; turn it ON for any real use (chatbot, API).
+    manager_checks: bool = False
+    # Which memory manager runs: "mem0" = the Mem0-style manager that rewrites memory text (the research baseline, default);
+    # "relate" = management/relate.py: every fact is stored word for word, the model only says new / duplicate / replaces, so a
+    # fact can never be lost in a rewrite. Use "relate" for real use (chatbot, API). The two thresholds check the model's answer
+    # with the embedder: a "duplicate" / "replaces" claim on a memory less similar than this is stored as a new fact instead.
+    manager: Literal["mem0", "relate"] = "mem0"
+    relate_duplicate_similarity: float = Field(0.8, ge=-1.0, le=1.0)
+    relate_replace_similarity: float = Field(0.55, ge=-1.0, le=1.0)
 
 
 class ClassifierConfig(_Section):

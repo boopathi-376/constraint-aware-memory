@@ -88,6 +88,7 @@ pipeline:
   max_facts_per_turn: 10        # extractor: at most this many facts per turn (extra ones are dropped as over_limit)
   user_requests: false          # true = a USER turn that explicitly asks to forget/delete/change a stored memory runs as Actor.USER (authorized, audited); own detector prompt
   duplicate_similarity: 0.92    # an appended / ingress ADD is skipped when an active memory has the same text or embedding similarity >= this
+  manager_checks: false         # true = repair the manager's batch: no merging of unrelated facts, no dropped facts (turn on for the chatbot)
 
 classifier:
   type: keyword                 # "keyword", "llm" or "transformer"

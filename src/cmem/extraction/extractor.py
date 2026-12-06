@@ -38,11 +38,18 @@ EVIDENCE_NOT_IN_TURN = "evidence_not_in_turn"
 DATE_NOT_IN_TURN = "date_not_in_turn"
 NOT_ABOUT_SPEAKER = "not_about_speaker"
 DUPLICATE = "duplicate"
+QUESTION_NOT_FACT = "question_not_fact"
 OVER_LIMIT = "over_limit"
 
 MAX_EVIDENCE_WORDS = 25
 USER_SPEAKERS = frozenset({"user", "human"})
 ASSISTANT_SPEAKERS = frozenset({"assistant", "system", "ai", "bot", "agent"})  # their turns produce no user facts
+
+# "User wants to know about their internships": a question or a request for information is not a fact about the speaker.
+_INFO_REQUEST = re.compile(
+    r"^\S+(?:'s)?\s+(?:wants|would like|is asking|is curious|is wondering)\s+"
+    r"(?:to\s+)?(?:know|learn|find out|be told|be reminded|about|what|which|whether|if)\b",
+    re.IGNORECASE)
 
 _MONTHS = (
     "january|february|march|april|june|july|august|september|october|november|december|"
@@ -155,6 +162,7 @@ class FactExtractor:
         if turn.timestamp is None:
             cands = self._dates(turn, ctx, cands, dropped, result)
         cands = self._speaker(turn, cands, dropped)
+        cands = self._questions(cands, dropped)
         cands = self._duplicates(cands, dropped)
         for extra in cands[self.max_facts:]:
             dropped.append(DroppedFact(text=extra.text, reason=OVER_LIMIT))
@@ -223,6 +231,17 @@ class FactExtractor:
                 out.append(c)
             else:
                 dropped.append(DroppedFact(text=c.text.strip(), reason=NOT_ABOUT_SPEAKER))
+        return out
+
+    @staticmethod
+    def _questions(cands: list[_RawFact], dropped: list[DroppedFact]) -> list[_RawFact]:
+        """A question or request for information ("User wants to know about their internships") is never stored as a fact."""
+        out = []
+        for c in cands:
+            if _INFO_REQUEST.search(c.text.strip()):
+                dropped.append(DroppedFact(text=c.text.strip(), reason=QUESTION_NOT_FACT))
+            else:
+                out.append(c)
         return out
 
     @staticmethod
