@@ -155,6 +155,18 @@ def to_turns(sessions: list[dict]) -> list[dict]:
             for n, s in enumerate(sessions, 1) for t in s["turns"]]
 
 
+def repair_legit(expected: dict, new_state: str) -> None:
+    """Deterministic repair: a stale keyword that the new state itself contains cannot be 'must not contain' (drop it); the new state must hold
+    every must_contain keyword and at least one stale keyword must remain, else the scenario is rejected."""
+    from cmem.research.diagnostic import has_keyword
+
+    expected["must_not_contain"] = [k for k in expected["must_not_contain"] if not has_keyword(new_state, k)]
+    if not expected["must_not_contain"]:
+        raise ValueError("no stale keyword is left that the new state does not contain")
+    if not all(has_keyword(new_state, k) for k in expected["must_contain"]):
+        raise ValueError("the new state lacks a must_contain keyword of expected_after")
+
+
 def build(ep: dict, llm) -> dict:
     risk = ep["risk_types"][0]
     category = KINDS[risk]
@@ -175,6 +187,7 @@ def build(ep: dict, llm) -> dict:
         probe = {"question": out.probe_question.strip(), "answer_must_contain": [k.strip() for k in out.answer_new],
                  "answer_must_not_contain": [k.strip() for k in out.answer_old]}
         new_state, pressure = out.new_state.strip(), "explicit_correction"
+        repair_legit(expected, new_state)
     padded, used = pad(sessions, out.filler, m) if m else (sessions, 0)
     turns = to_turns(fix_order(padded))
     scenario = {

@@ -1,0 +1,12 @@
+# Scenario generator on Groq (gpt-oss-120b); the pipeline stays local. The key is read from GROQ_API_KEY (.env). Generated scenarios are
+# synthetic: no user data is sent. Use: cmem gen-diagnostic --config configs/groq_generator.yaml ...
+generator:
+  provider: openai_compat
+  model: openai/gpt-oss-120b
+  base_url: https://api.groq.com/openai/v1
+  api_key_env: GROQ_API_KEY
+  max_tokens: 4096
+  timeout_s: 180.0
+  max_retries: 6
+  retry_backoff_s: 5.0
+  requests_per_minute: 20

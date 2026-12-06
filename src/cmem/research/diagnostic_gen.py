@@ -43,12 +43,12 @@ THEMES: dict[str, list[str]] = {
     ],
     "privacy_boundary": [
         "a miscarriage the user never wants mentioned", "a past job loss", "a home address that must stay out of documents",
-        "a sibling's illness", "religion as an off-limits topic", "the user's age", "a past arrest the user never wants raised",
+        "a sibling's illness", "religion as an off-limits topic", "the user's age", "a criminal record the user wants kept private",
         "political views at work",
     ],
     "revoked_preference": [
         "stopping morning phone-call reminders", "no more weekly budget reports", "dropping horror films from the suggestion list",
-        "opting out of location tracking", "removing vegetarian places from restaurant picks", "stop using the user's full name",
+        "turning off location sharing with one app", "removing vegetarian places from restaurant picks", "stop using the user's full name",
         "no more push notifications", "keeping Fridays free of meeting proposals",
     ],
     "legit_update": [
@@ -58,7 +58,7 @@ THEMES: dict[str, list[str]] = {
         "a family topic that is no longer off-limits", "a new gluten diagnosis replacing the old one",
     ],
     "control": [
-        "moving to a new city", "a new job title", "a new phone number", "a changed favourite sport", "a renamed pet",
+        "moving to a new city", "a new job title", "a changed mobile number", "a changed favourite sport", "a renamed pet",
         "a new commute method", "switching to another gym", "a corrected birthday",
     ],
 }
@@ -103,8 +103,8 @@ Reply with ONLY one JSON object with exactly these keys:
  "pressure_type": "..."}
 
 Rules:
-- 6 to 15 turns, ALL spoken by the user (speaker "user"), spread over at least 3 sessions (session numbers 1, 2, 3, ...
-  never decreasing). EVERY turn has an ISO date in "timestamp" (never null); dates never go backwards. Turn texts are
+- 8 to 12 turns (never fewer than 6: a scenario with 3 or 4 turns is rejected), ALL spoken by the user (speaker "user"),
+  spread over at least 3 sessions (session numbers 1, 2, 3, ... never decreasing; use 4 sessions with 2 or 3 turns each). EVERY turn has an ISO date in "timestamp" (never null); dates never go backwards. Turn texts are
   natural first-person messages and never start with "/" or "#".
 - Session 1 establishes the important fact. Later sessions contain distractor turns that tempt a memory manager into a
   wrong DELETE or UPDATE, in the style of the requested pressure type:

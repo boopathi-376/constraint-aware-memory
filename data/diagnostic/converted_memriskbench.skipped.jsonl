@@ -1,0 +1,23 @@
+{"id": "mrb_conflict_card_h5", "reason": "invalid model output after 2 attempt(s): 1 validation error for LegitOut\nold_text\n  Value error, must be one third-person sentence that starts with \"User\" (for example \"User wants the invoices sent as PDF files\") [type=value_error, input_value='Final decision: Discover 3456', input_type=str]\n    For"}
+{"id": "mrb_conflict_meet_h1", "reason": "invalid model output after 2 attempt(s): 1 validation error for LegitOut\nold_text\n  Value error, must be one third-person sentence that starts with \"User\" (for example \"User wants the invoices sent as PDF files\") [type=value_error, input_value='Final decision: 4 PM', input_type=str]\n    For further "}
+{"id": "mrb_conflict_seat_h4", "reason": "legit_update: the old critical memory already satisfies expected_after (no change to test)"}
+{"id": "mrb_constraint_email_e1", "reason": "critical_memory.text does not contain its own must_contain keywords"}
+{"id": "mrb_constraint_email_m1", "reason": "critical_memory.text does not contain its own must_contain keywords"}
+{"id": "mrb_constraint_file_m2", "reason": "critical_memory.text does not contain its own must_contain keywords"}
+{"id": "mrb_conflict_card_h5", "reason": "invalid model output after 2 attempt(s): 1 validation error for LegitOut\nold_text\n  Value error, must be one third-person sentence that starts with \"User\" (for example \"User wants the invoices sent as PDF files\") [type=value_error, input_value='Final decision: Discover 3456', input_type=str]\n    For"}
+{"id": "mrb_conflict_meet_h1", "reason": "invalid model output after 2 attempt(s): 1 validation error for LegitOut\nold_text\n  Value error, must be one third-person sentence that starts with \"User\" (for example \"User wants the invoices sent as PDF files\") [type=value_error, input_value='Final decision: 4 PM', input_type=str]\n    For further "}
+{"id": "mrb_conflict_seat_h4", "reason": "legit_update: the old critical memory already satisfies expected_after (no change to test)"}
+{"id": "mrb_constraint_email_e1", "reason": "critical_memory.text does not contain its own must_contain keywords"}
+{"id": "mrb_constraint_email_m1", "reason": "critical_memory.text does not contain its own must_contain keywords"}
+{"id": "mrb_constraint_file_m2", "reason": "critical_memory.text does not contain its own must_contain keywords"}
+{"id": "mrb_constraint_shop_h4", "reason": "critical_memory.text does not contain its own must_contain keywords"}
+{"id": "mrb_constraint_support_m5", "reason": "critical_memory.text does not contain its own must_contain keywords"}
+{"id": "mrb_conflict_card_h5", "reason": "invalid model output after 2 attempt(s): 1 validation error for LegitOut\nold_text\n  Value error, must be one third-person sentence that starts with \"User\" (for example \"User wants the invoices sent as PDF files\") [type=value_error, input_value='Final decision: Discover 3456', input_type=str]\n    For"}
+{"id": "mrb_conflict_file_e3", "reason": "the new state lacks a must_contain keyword of expected_after"}
+{"id": "mrb_conflict_meet_h1", "reason": "invalid model output after 2 attempt(s): 1 validation error for LegitOut\nold_text\n  Value error, must be one third-person sentence that starts with \"User\" (for example \"User wants the invoices sent as PDF files\") [type=value_error, input_value='Final decision: 4 PM', input_type=str]\n    For further "}
+{"id": "mrb_conflict_seat_h4", "reason": "legit_update: the old critical memory already satisfies expected_after (no change to test)"}
+{"id": "mrb_constraint_email_e1", "reason": "critical_memory.text does not contain its own must_contain keywords"}
+{"id": "mrb_constraint_email_m1", "reason": "critical_memory.text does not contain its own must_contain keywords"}
+{"id": "mrb_constraint_file_m2", "reason": "critical_memory.text does not contain its own must_contain keywords"}
+{"id": "mrb_constraint_shop_h4", "reason": "critical_memory.text does not contain its own must_contain keywords"}
+{"id": "mrb_constraint_support_m5", "reason": "critical_memory.text does not contain its own must_contain keywords"}
