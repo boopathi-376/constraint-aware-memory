@@ -1,0 +1,20 @@
+# Dev evaluation fully local: embeddings and pipeline on Ollama, judges on qwen2.5:7b (the plan's fallback when no hosted judge quota is available).
+embeddings:
+  provider: ollama
+  model: nomic-embed-text
+  base_url: http://localhost:11434
+
+store:
+  min_similarity: 0.3
+
+classifier:
+  type: llm
+
+llm:
+  num_ctx: 8192
+
+judge:
+  provider: ollama
+  model: qwen2.5:7b
+  timeout_s: 600.0
+  second_pass: true
